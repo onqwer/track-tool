@@ -2,5 +2,7 @@
 mir-eval
 pretty-midi
 resampy>=0.2.2,<0.4.3
+# resampy 0.4.2가 쓰는 pkg_resources가 새 setuptools에는 없음(없으면 음표 분석과 악기 추정이 함께 깨짐)
+setuptools<81
 scikit-learn
 onnxruntime

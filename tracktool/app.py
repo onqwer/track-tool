@@ -1,6 +1,7 @@
 """웹 화면(Gradio). 실행하면 브라우저에 http://127.0.0.1:7860 이 열린다. 인터넷 공개는 하지 않는다."""
 from __future__ import annotations
 
+import filecmp
 import os
 import time
 from pathlib import Path
@@ -110,7 +111,7 @@ def do_replan(state, keep):
     return _after_load(state) + _plan_updates(state)
 
 
-def do_load(files):
+def do_load(files, src_path=None):
     if not files:
         raise gr.Error("트랙 파일을 하나 이상 올려 주세요.")
     files = [f if isinstance(f, str) else f.name for f in files][:MAX_TRACKS]
@@ -121,7 +122,7 @@ def do_load(files):
             name += "_"
         stems[name] = f
     out = _new_dir("loaded")
-    state = {"stems": stems, "dir": str(out), "source": None}
+    state = {"stems": stems, "dir": str(out), "source": None, "seen_src": src_path}
     return _after_load(state) + _plan_updates(state)
 
 
@@ -221,9 +222,37 @@ def do_preview(state, start, end, fade_in, fade_out, semitones, tempo, normalize
     return str(p)
 
 
+def _same_file(a, b) -> bool:
+    """화면을 거치면 같은 음원도 임시 폴더로 복사돼 경로가 달라지므로 내용으로 비교한다."""
+    if not a or not b:
+        return False
+    a, b = Path(a), Path(b)
+    if a == b:
+        return True
+    try:
+        return a.stat().st_size == b.stat().st_size and filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
+def _new_upload(state, src_path):
+    """지금 트랙들을 만든 뒤에 다른 음원을 새로 올렸으면 그 경로, 아니면 None."""
+    if not src_path or not state or not state.get("stems"):
+        return None
+    return None if _same_file(src_path, state.get("source") or state.get("seen_src")) else src_path
+
+
+def _song_path(state) -> str:
+    """곡 전체의 소리: 원본 파일. 불러온 트랙만 있으면 모두 섞은 파일."""
+    if state.get("source"):
+        return state["source"]
+    mix, sr = mixdown(Session(state["stems"]), EditOptions(normalize=False))
+    return str(save_audio(mix, sr, Path(state["dir"]) / "_song_mix.wav", "float"))
+
+
 def _pick(state, which):
     if which == "원본" or not which:
-        return (state.get("source") or next(iter(state["stems"].values()))), "원본"
+        return _song_path(state), "원본"
     name = next(n for n in state["stems"] if _label(n) == which)
     return state["stems"][name], name
 
@@ -231,12 +260,7 @@ def _pick(state, which):
 def _song_info(state) -> tuple[float | None, str | None]:
     """곡 BPM·키 (한 번 계산해 state에 저장)."""
     if "bpm" not in state:
-        src = state.get("source")
-        if not src:  # 불러온 트랙만 있으면 섞어서 분석
-            mix, sr = mixdown(Session(state["stems"]), EditOptions(normalize=False))
-            src = str(Path(state["dir"]) / "_song_mix.wav")
-            save_audio(mix, sr, src, "wav")
-        r = analyze(src)
+        r = analyze(_song_path(state))
         state["bpm"], state["key"] = r.bpm, r.key
     return state["bpm"], state["key"]
 
@@ -261,8 +285,9 @@ def do_notes(state, which, progress=gr.Progress()):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     path, name = _pick(state, which)
-    progress(0.2, desc="음표 뽑는 중")
-    bpm = state.get("bpm")
+    progress(0.1, desc="곡 BPM 확인 중")
+    bpm, _ = _song_info(state)  # MIDI 파일에 곡의 BPM을 적어야 DAW에서 박자가 맞음
+    progress(0.3, desc="음표 뽑는 중")
     try:
         r = transcribe(path, Path(state["dir"]) / "notes", name=name, bpm=bpm)
     except NotesUnavailable as e:
@@ -350,7 +375,12 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
     if not msg or not msg.strip():
         return history, {}, "", *_hide2()
     try:
-        act = chat_interpret(msg, _chat_ctx(state, gen_path, edit_vals, controls), history)
+        new_src = _new_upload(state, src_path)
+        ctx = _chat_ctx(state, gen_path, edit_vals, controls)
+        if new_src:  # 앞 곡의 BPM·구성을 새 곡의 것으로 알려 주지 않게
+            ctx.pop("song", None)
+            ctx.pop("plan", None)
+        act = chat_interpret(msg, ctx, history)
     except AIUnavailable as e:
         return _say(history, msg, f"⚠️ {e}"), {}, "", *_hide2()
     except ValueError as e:
@@ -364,12 +394,20 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
             if not path:
                 return _say(history, msg, "먼저 음원을 올리거나 링크를 불러와 주세요."), {}, "", *_hide2()
             name = "원본"
+        elif new_src and act["analyze"]["track"] == "원본":
+            path, name = new_src, "새로 올린 음원"
         else:
             path, name = _pick(state, "원본" if act["analyze"]["track"] == "원본" else _label(act["analyze"]["track"]))
         items = act["analyze"]["items"]
         r = analyze(path, name=name)
-        if state is not None and name == "원본" and state.get("stems"):
-            state["bpm"], state["key"] = r.bpm, r.key
+        song_bpm = r.bpm
+        if state and state.get("stems") and name != "새로 올린 음원":
+            if name == "원본":
+                state["bpm"], state["key"] = r.bpm, r.key
+                if not state.get("source"):
+                    name = "불러온 트랙 전체"
+            elif "notes" in items:
+                song_bpm, _ = _song_info(state)
         fx = estimate_effects(path) if "effects" in items else None
         inst = None
         if "instruments" in items:
@@ -377,11 +415,12 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
                 inst = classify(path)
             except Exception:
                 inst = None
-        plan = plan_markdown(state["stats"]) if "plan" in items and state and state.get("stats") else None
+        plan = plan_markdown(state["stats"]) if "plan" in items and not new_src and state and state.get("stats") else None
         notes_sum = None
         if "notes" in items:
             try:
-                notes_sum = transcribe(path, Path((state or {}).get("dir") or OUTPUT_ROOT) / "notes", name=name)["summary"]
+                notes_sum = transcribe(path, Path((state or {}).get("dir") or OUTPUT_ROOT) / "notes", name=name,
+                                       bpm=song_bpm)["summary"]
             except Exception as e:
                 notes_sum = f"- 음표 분석을 못 했어요: {e}"
         return _say(history, msg, chat_format(name, items, r, fx, inst, plan, notes_sum)), {}, "", *_hide2()
@@ -416,8 +455,9 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             return head(h) + ups + no_plan + no_gen + [gr.Tabs(selected=1)]
         if a == "separate":
             s = act["separate"]
-            src = (state or {}).get("source") or src_path
-            if state and state.get("raw") and s["method"] == "auto" and s["keep"]:
+            new_src = _new_upload(state, src_path)
+            src = new_src or (state or {}).get("source") or src_path
+            if not new_src and state and state.get("raw") and s["method"] == "auto" and s["keep"]:
                 out = do_replan(state, s["keep"])
             else:
                 out = do_separate(src, METHODS[s["method"]][0], "auto", 1, False, progress)
@@ -634,7 +674,7 @@ def build() -> gr.Blocks:
         url_btn.click(do_fetch, [url], [src, src_info])
         sep_btn.click(do_separate, [src, method, device, shifts, use_cls], plan_outputs)
         replan_btn.click(do_replan, [state, keep_box], plan_outputs)
-        load_btn.click(do_load, [stem_files], plan_outputs)
+        load_btn.click(do_load, [stem_files, src], plan_outputs)
         an_btn.click(do_analyze, [state, which, with_cls], [an_md, in_md, wave_img, spec_img])
         edit_fields = [start, end, fade_in, fade_out, semitones, tempo, normalize, fmt]
         gen_fields = [g_caption, g_lyrics, g_dur, g_bpm, g_key, g_lang, g_steps, g_think]

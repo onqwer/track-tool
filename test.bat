@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 set PYTHONUTF8=1
 set NO_PROXY=127.0.0.1,localhost
-for %%T in (test_pipeline test_auto_fetch test_ai_insight test_extras test_generate test_chat) do (
+for %%T in (test_pipeline test_auto_fetch test_ai_insight test_extras test_generate test_chat test_app) do (
   echo === %%T
   .venv\Scripts\python.exe tests\%%T.py %* || goto :fail
 )

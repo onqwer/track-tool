@@ -135,12 +135,14 @@ def export_all(session: Session, out_dir: str | os.PathLike, opt: EditOptions | 
     if stems_too:
         arrays, sr = session.load()
         stem_opt = EditOptions(**{**opt.__dict__, "normalize": False})
-        for name in session.stems:
-            s = session.settings[name]
-            if name not in active_tracks(session.settings):
-                continue
-            a = apply_edit(apply_track(arrays[name], s), sr, stem_opt, final=False)
-            files[name] = save_audio(a, sr, out_dir / f"{basename}_{name}.{ext}", fmt)
+        active = active_tracks(session.settings)
+        edited = {name: apply_edit(apply_track(arrays[name], session.settings[name]), sr, stem_opt, final=False)
+                  for name in session.stems if name in active}
+        # 하나라도 0 dBFS를 넘으면 저장할 때 잘려 찌그러지므로, 트랙끼리의 비율이 그대로이게 모두 같은 만큼 줄인다
+        peak = max((float(np.max(np.abs(a))) for a in edited.values() if a.size), default=0.0)
+        scale = 10 ** (opt.target_peak_db / 20) / peak if peak > 1.0 else 1.0
+        for name, a in edited.items():
+            files[name] = save_audio(a * scale, sr, out_dir / f"{basename}_{name}.{ext}", fmt)
         zpath = out_dir / f"{basename}_all.zip"
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
             for k, p in files.items():

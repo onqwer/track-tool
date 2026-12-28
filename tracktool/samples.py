@@ -130,9 +130,12 @@ def role_from_name(name: str) -> str | None:
 def bpm_from_name(name: str) -> float | None:
     """파일 이름에 적힌 BPM(예: 'loop_120bpm', 'Am_128')이 있으면 그 값을 쓴다(샘플 팩 관례)."""
     import re
-    m = re.search(r"(?<!\d)(\d{2,3})\s*(?:bpm)?(?!\d)", name.lower())
-    if m and 60 <= int(m.group(1)) <= 200:
-        return float(m.group(1))
+    low = name.lower()
+    # 'bpm'이 붙은 숫자를 먼저 보고, 없으면 60~200 사이의 첫 숫자를 쓴다('loop_01_120', '808_bass_140'의 01·808은 건너뜀)
+    for pat in (r"(?<!\d)(\d{2,3})[\s_-]*bpm", r"bpm[\s_-]*(\d{2,3})(?!\d)", r"(?<!\d)(\d{2,3})(?!\d)"):
+        for m in re.finditer(pat, low):
+            if 60 <= int(m.group(1)) <= 200:
+                return float(m.group(1))
     return None
 
 

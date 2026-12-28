@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tracktool.audio_io import save_audio  # noqa: E402
 from tracktool.dawproject import check_dawproject, export_dawproject  # noqa: E402
 from tracktool.edit import EditOptions, Session, TrackSettings  # noqa: E402
+from tracktool.notes import NotesUnavailable, transcribe  # noqa: E402
 from tracktool.samples import (ClapEmbedder, bpm_match, build_index, key_match, load_index,  # noqa: E402
                                recommend, search)
 
@@ -31,16 +32,15 @@ def run():
     mel = tmp / "melody.wav"
     save_audio(tone([220.0, 261.63, 329.63, 392.0, 440.0] * 2, 5.0), SR, mel, "wav")
     try:
-        from tracktool.notes import transcribe
         r = transcribe(mel, tmp / "notes", bpm=120)
         got = [p for _, _, p, _ in r["notes"]]
         print(r["summary"].splitlines()[3:6])
         assert {57, 60, 64, 67, 69} <= set(got), got
         assert r["midi"].stat().st_size > 50 and r["png"].exists()
         notes = r["notes"]
-    except ImportError:
+    except NotesUnavailable:
         print("Basic Pitch 미설치 → 음표 분석 건너뜀 (install_extra.bat)")
-        notes = [(0.0, 0.5, 57, 0.8), (0.5, 1.0, 60, 0.7)]
+        notes = [(0.0, 0.5, 57, 0.8), (0.5, 1.0, 60, 0.7), (1.5, 2.0, 64, 0.7)]
 
     # 2) 샘플 색인·검색·추천 (작은 시험 CLAP 모델: 결과 품질이 아니라 코드 경로 검증)
     from transformers import ClapAudioConfig, ClapConfig, ClapFeatureExtractor, ClapModel, ClapTextConfig

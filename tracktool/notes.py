@@ -37,12 +37,13 @@ def midi_name(n: int) -> str:
 
 def transcribe(path: str | os.PathLike, out_dir: str | os.PathLike, name: str | None = None,
                onset: float = 0.5, frame: float = 0.3, min_ms: float = 80, bpm: float | None = None) -> dict:
+    model = _model()  # 설치 안 됐으면 여기서 NotesUnavailable로 안내한다
     from basic_pitch.inference import predict
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = name or Path(path).stem
-    _, midi, events = predict(str(path), _model(), onset_threshold=onset, frame_threshold=frame,
+    _, midi, events = predict(str(path), model, onset_threshold=onset, frame_threshold=frame,
                               minimum_note_length=min_ms, midi_tempo=bpm or 120)
     notes = sorted(((float(s), float(e), int(p), float(v)) for s, e, p, v, *_ in events), key=lambda x: (x[0], x[2]))
     mid = out_dir / f"{name}.mid"
