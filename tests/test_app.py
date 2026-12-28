@@ -120,6 +120,50 @@ def test_bpm_from_name():
         assert bpm_from_name(name) == want, (name, bpm_from_name(name))
 
 
+def test_reopen_recent():
+    """연결이 끊겨도 output에 남은 분리 결과를 다시 열 수 있고, 폴더 밖 경로는 열리지 않는다."""
+    d = app.OUTPUT_ROOT / "phone_song"
+    for n, bpm in (("zz", 90), ("bass", 100), ("vocals", 120)):
+        (d / "stems").mkdir(parents=True, exist_ok=True)
+        clicks(d / "stems" / f"{n}.wav", bpm, sec=1)
+    (app.OUTPUT_ROOT / "empty" / "stems").mkdir(parents=True, exist_ok=True)
+    jobs = app.recent_jobs()
+    assert jobs[0] == "phone_song" and "empty" not in jobs, jobs
+    st = app.do_reopen("phone_song")[0]
+    assert set(st["stems"]) == {"vocals", "bass", "zz"} and list(st["stems"])[-1] == "zz", st["stems"]
+    assert app.do_preview(st, 0, 0, 0, 0, 0, 1, True, *([0, 0, False, False] * 6))
+    for bad in (None, "empty", "../phone_song", str(d)):
+        try:
+            app.do_reopen(bad)
+        except app.gr.Error:
+            continue
+        raise AssertionError(bad)
+
+
+def test_webapp():
+    """홈 화면에 설치할 수 있는 설정(manifest·아이콘)과 외부 공유 버튼이 없는지."""
+    from fastapi.testclient import TestClient
+    seen = {}
+    real = app.gr.Blocks.launch
+    app.gr.Blocks.launch = lambda self, **k: seen.update(k, demo=self)
+    try:
+        app.launch(inbrowser=False)
+    finally:
+        app.gr.Blocks.launch = real
+    demo = seen.pop("demo")
+    assert seen["pwa"] and seen["server_name"] == "127.0.0.1"
+    demo.favicon_path = seen["favicon_path"]
+    c = TestClient(app.gr.routes.App.create_app(demo))
+    m = c.get("/manifest.json").json()
+    assert m["name"] == "TrackTool" and m["display"] == "standalone", m
+    for i in m["icons"]:
+        r = c.get(i["src"])
+        assert r.status_code == 200 and r.content[:4] == b"\x89PNG", i
+    shared = [b for b in demo.blocks.values() if type(b).__name__ in ("Audio", "Image", "Chatbot")
+              and (b.buttons is None or "share" in b.buttons)]
+    assert not shared, shared
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

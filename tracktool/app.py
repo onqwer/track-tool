@@ -21,6 +21,7 @@ from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE
 from .generate import health as gen_health
 from .notes import NotesUnavailable, transcribe
 from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
+from .mobile import CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
 from .plan import apply_plan, plan_markdown
 from .separate import METHODS, STEM_KO, separate, separate_auto
@@ -123,6 +124,30 @@ def do_load(files, src_path=None):
         stems[name] = f
     out = _new_dir("loaded")
     state = {"stems": stems, "dir": str(out), "source": None, "seen_src": src_path}
+    return _after_load(state) + _plan_updates(state)
+
+
+def recent_jobs(limit: int = 20) -> list[str]:
+    """output 폴더에 남아 있는 분리 결과의 폴더 이름, 최신순."""
+    if not OUTPUT_ROOT.is_dir():
+        return []
+    dirs = [d for d in OUTPUT_ROOT.iterdir() if d.is_dir() and any((d / "stems").glob("*.wav"))]
+    return [d.name for d in sorted(dirs, key=lambda d: d.stat().st_mtime, reverse=True)[:limit]]
+
+
+def do_recent():
+    jobs = recent_jobs()
+    return gr.update(choices=jobs, value=jobs[0] if jobs else None)
+
+
+def do_reopen(name, src_path=None):
+    """폰 화면이 꺼져 연결이 끊겨도 분리 결과는 PC에 남으므로 다시 불러온다."""
+    if not name or name not in recent_jobs():
+        raise gr.Error("다시 열 작업이 없어요. 페이지를 새로고침한 뒤 골라 주세요.")
+    d = OUTPUT_ROOT / name
+    order = list(STEM_KO)
+    files = sorted((d / "stems").glob("*.wav"), key=lambda f: (order.index(f.stem) if f.stem in order else len(order), f.stem))
+    state = {"stems": {f.stem: str(f) for f in files[:MAX_TRACKS]}, "dir": str(d), "source": None, "seen_src": src_path}
     return _after_load(state) + _plan_updates(state)
 
 
@@ -525,13 +550,13 @@ def do_recommend(state, folder):
 
 
 def build() -> gr.Blocks:
-    with gr.Blocks(title="TrackTool - 트랙 분리·분석·편집", analytics_enabled=False) as demo:
+    with gr.Blocks(title="TrackTool", analytics_enabled=False) as demo:
         state = gr.State({})
         gr.Markdown("# 🎚️ TrackTool\n음원을 트랙으로 나누고, 트랙별로 분석·편집해서 다시 섞어 내보냅니다.")
         status = gr.Markdown("")
         with gr.Accordion("🤖 AI 대화 — 분리·분석·편집·생성을 말로 지시하세요 (내 PC의 로컬 AI만 사용)", open=True):
             chat_status = gr.Markdown()
-            chat = gr.Chatbot(height=280, label="AI 대화", show_label=False,
+            chat = gr.Chatbot(height=280, label="AI 대화", show_label=False, elem_id="tt-chat", buttons=["copy"],
                               placeholder="예: 보컬만 분리해 줘 · BPM이랑 키 알려 줘 · 베이스 3dB 올리고 1분까지 잘라 줘 · 이 곡 스타일로 30초 만들어 줘")
             with gr.Row():
                 chat_box = gr.Textbox(show_label=False, placeholder="여기에 지시를 쓰고 Enter", scale=6)
@@ -550,7 +575,7 @@ def build() -> gr.Blocks:
                             url_btn = gr.Button("링크 불러오기", scale=1)
                         gr.Markdown(NOTICE)
                         src = gr.Audio(label="음원 (파일을 올리거나 링크를 불러오면 여기서 들을 수 있어요)",
-                                       type="filepath")
+                                       type="filepath", buttons=["download"])
                         src_info = gr.Markdown()
                         method = gr.Dropdown([v[0] for v in METHODS.values()], value=METHODS["auto"][0],
                                              label="분리 방식")
@@ -560,6 +585,8 @@ def build() -> gr.Blocks:
                         use_cls = gr.Checkbox(False, label="악기 인식으로 자동 판단 보정 (처음 한 번 약 350MB 모델 다운로드)")
                         sep_btn = gr.Button("트랙 분리 시작", variant="primary")
                     with gr.Column():
+                        recent = gr.Dropdown([], label="최근 작업 (분리 중 화면이 꺼졌거나 연결이 끊겼을 때)")
+                        reopen_btn = gr.Button("이 작업 다시 열기")
                         gr.Markdown("**이미 분리된 트랙 불러오기** (WAV/FLAC/MP3 여러 개)")
                         stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들")
                         load_btn = gr.Button("트랙 불러오기")
@@ -567,13 +594,13 @@ def build() -> gr.Blocks:
                 keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 트랙은 기타 반주에 합쳐짐)", visible=False)
                 replan_btn = gr.Button("이 구성으로 다시 만들기", visible=False)
 
-            with gr.Tab("2. 트랙 편집·믹스", id=1):
+            with gr.Tab("2. 편집", id=1):
                 gr.Markdown("트랙마다 볼륨(dB)·좌우 위치(팬)·뮤트·솔로를 정한 뒤 아래에서 미리듣기나 내보내기를 누르세요.")
                 rows, controls, players = [], [], []
                 for i in range(MAX_TRACKS):
                     with gr.Group(visible=False) as g:
                         with gr.Row():
-                            pl = gr.Audio(type="filepath", interactive=False, scale=3)
+                            pl = gr.Audio(type="filepath", interactive=False, buttons=["download"], scale=3)
                             with gr.Column(scale=2):
                                 gain = gr.Slider(-30, 12, value=0, step=0.5, label="볼륨 (dB)")
                                 pan = gr.Slider(-1, 1, value=0, step=0.05, label="팬 (왼쪽 -1 ~ 오른쪽 +1)")
@@ -589,14 +616,14 @@ def build() -> gr.Blocks:
                     end = gr.Number(0, label="끝 (초, 0이면 끝까지)")
                     fade_in = gr.Number(0, label="페이드 인 (초)")
                     fade_out = gr.Number(0, label="페이드 아웃 (초)")
-                with gr.Row():
+                with gr.Row(elem_classes="tt-stack"):
                     semitones = gr.Slider(-12, 12, value=0, step=1, label="피치 (반음)")
                     tempo = gr.Slider(0.5, 1.5, value=1.0, step=0.05, label="템포 배율")
                     normalize = gr.Checkbox(True, label="노멀라이즈 (피크 -1 dBFS)")
                 edit_inputs = [state, start, end, fade_in, fade_out, semitones, tempo, normalize]
                 prev_btn = gr.Button("믹스 미리듣기")
-                prev_out = gr.Audio(label="미리듣기", type="filepath", interactive=False)
-                with gr.Row():
+                prev_out = gr.Audio(label="미리듣기", type="filepath", interactive=False, buttons=["download"])
+                with gr.Row(elem_classes="tt-stack"):
                     fmt = gr.Dropdown(["wav", "wav16", "flac", "mp3"], value="wav", label="내보내기 형식")
                     stems_too = gr.Checkbox(True, label="편집된 개별 트랙도 함께 저장")
                     daw = gr.Checkbox(True, label="DAWproject로도 내보내기 (Bitwig·Studio One·Cubase 14+)")
@@ -610,15 +637,15 @@ def build() -> gr.Blocks:
                 with gr.Row():
                     an_md = gr.Markdown()
                     in_md = gr.Markdown()
-                wave_img = gr.Image(label="파형 (세로선 = 4박마다)", type="filepath")
-                spec_img = gr.Image(label="스펙트로그램", type="filepath")
+                wave_img = gr.Image(label="파형 (세로선 = 4박마다)", type="filepath", buttons=["download", "fullscreen"])
+                spec_img = gr.Image(label="스펙트로그램", type="filepath", buttons=["download", "fullscreen"])
                 gr.Markdown("### 음표 분석 (MIDI)")
                 notes_btn = gr.Button("이 트랙의 음표 뽑기")
                 notes_md = gr.Markdown()
-                roll_img = gr.Image(label="피아노롤", type="filepath")
+                roll_img = gr.Image(label="피아노롤", type="filepath", buttons=["download", "fullscreen"])
                 notes_files = gr.File(label="MIDI · 음표 목록(CSV)", file_count="multiple")
 
-            with gr.Tab("4. 샘플 검색·추천", id=3):
+            with gr.Tab("4. 샘플", id=3):
                 gr.Markdown("내 샘플 폴더를 한 번 색인하면, 트랙과 비슷한 소리를 찾거나 곡에 어울리는 소스를 추천받을 수 있어요. "
                             "(처음 한 번 CLAP 음악 모델 약 800MB 다운로드, 색인은 output 폴더에만 저장)")
                 with gr.Row():
@@ -638,7 +665,7 @@ def build() -> gr.Blocks:
                                        interactive=False, wrap=True)
                 with gr.Row():
                     s_pick = gr.Dropdown([], label="미리듣기할 샘플")
-                    s_audio = gr.Audio(type="filepath", interactive=False, label="미리듣기")
+                    s_audio = gr.Audio(type="filepath", interactive=False, buttons=["download"], label="미리듣기")
 
 
             with gr.Tab("5. 생성", id=4):
@@ -660,7 +687,7 @@ def build() -> gr.Blocks:
                         g_steps = gr.Slider(4, 64, value=8, step=1, label="생성 단계 (높을수록 느리고 정교함)")
                         g_think = gr.Checkbox(False, label="AI가 곡 구성을 먼저 생각하게 하기 (느려짐)")
                 gen_btn = gr.Button("곡 만들기", variant="primary")
-                gen_audio = gr.Audio(label="만든 곡", type="filepath", interactive=False)
+                gen_audio = gr.Audio(label="만든 곡", type="filepath", interactive=False, buttons=["download"])
                 gen_info = gr.Markdown()
                 with gr.Row():
                     gen_to_sep = gr.Button("분리 탭으로 보내기")
@@ -672,7 +699,9 @@ def build() -> gr.Blocks:
 
         plan_outputs = load_outputs + [plan_md, keep_box, replan_btn]
         url_btn.click(do_fetch, [url], [src, src_info])
-        sep_btn.click(do_separate, [src, method, device, shifts, use_cls], plan_outputs)
+        sep_btn.click(do_separate, [src, method, device, shifts, use_cls], plan_outputs).then(do_recent, None, recent)
+        reopen_btn.click(do_reopen, [recent, src], plan_outputs)
+        demo.load(do_recent, None, recent)
         replan_btn.click(do_replan, [state, keep_box], plan_outputs)
         load_btn.click(do_load, [stem_files, src], plan_outputs)
         an_btn.click(do_analyze, [state, which, with_cls], [an_md, in_md, wave_img, spec_img])
@@ -704,4 +733,4 @@ def build() -> gr.Blocks:
 def launch(port: int = 7860, inbrowser: bool = True):
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     build().queue().launch(server_name="127.0.0.1", server_port=port, inbrowser=inbrowser,
-                           allowed_paths=[str(OUTPUT_ROOT)])
+                           allowed_paths=[str(OUTPUT_ROOT)], css=CSS, head=HEAD, favicon_path=str(ICON), pwa=True)

@@ -1,7 +1,7 @@
 # PyInstaller 설정 (build_exe.bat가 사용). 윈도우 실기 빌드는 아직 검증 전.
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 
-datas, binaries, hidden = [], [], []
+datas, binaries, hidden = [("tracktool/assets", "tracktool/assets")], [], []
 for pkg in ["gradio", "gradio_client", "safehttpx", "groovy", "demucs", "librosa", "soundfile",
             "lameenc", "julius", "einops", "sphn", "safetensors", "huggingface_hub", "transformers",
             "tokenizers", "yt_dlp", "imageio_ffmpeg", "basic_pitch", "onnxruntime", "pretty_midi", "mir_eval"]:
