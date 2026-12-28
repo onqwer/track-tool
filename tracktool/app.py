@@ -1,0 +1,667 @@
+"""웹 화면(Gradio). 실행하면 브라우저에 http://127.0.0.1:7860 이 열린다. 인터넷 공개는 하지 않는다."""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # 외부로 사용 통계 보내지 않음
+
+import gradio as gr  # noqa: E402
+
+from .analyze import analyze, plot_spectrogram, plot_waveform
+from .edit import EditOptions, Session, TrackSettings, export_all, mixdown
+from .audio_io import save_audio
+from .ai_chat import describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
+from .ai_edit import OLLAMA_MODEL, AIUnavailable, interpret, ollama_status
+from .dawproject import export_dawproject
+from .fetch import NOTICE, FetchError, fetch
+from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE, GenUnavailable, generate as gen_song
+from .generate import health as gen_health
+from .notes import NotesUnavailable, transcribe
+from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
+from .insight import classify, estimate_effects, insight_markdown, metadata
+from .plan import apply_plan, plan_markdown
+from .separate import METHODS, STEM_KO, separate, separate_auto
+
+MAX_TRACKS = 6
+OUTPUT_ROOT = Path(os.environ.get("TRACKTOOL_OUTPUT", Path.cwd() / "output"))
+MODEL_DIR = os.environ.get("TRACKTOOL_MODELS")  # 오프라인용 모델 폴더(선택)
+
+
+def _label(name: str) -> str:
+    return f"{STEM_KO.get(name, name)} ({name})"
+
+
+def _new_dir(stem: str) -> Path:
+    d = OUTPUT_ROOT / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _track_updates(stems: dict[str, Path]):
+    """트랙 줄(최대 6개)의 화면 갱신값: 줄마다 [그룹, 플레이어, 볼륨, 팬, 뮤트, 솔로]."""
+    ups = []
+    names = list(stems)
+    for i in range(MAX_TRACKS):
+        if i < len(names):
+            n = names[i]
+            ups += [gr.update(visible=True), gr.update(value=str(stems[n]), label=_label(n)),
+                    gr.update(value=0), gr.update(value=0), gr.update(value=False), gr.update(value=False)]
+        else:
+            ups += [gr.update(visible=False), gr.update(value=None), gr.update(), gr.update(),
+                    gr.update(), gr.update()]
+    return ups
+
+
+def _after_load(state: dict):
+    choices = ["원본"] + [_label(n) for n in state["stems"]] if state.get("source") else [_label(n) for n in state["stems"]]
+    msg = f"트랙 {len(state['stems'])}개 준비됨 · 저장 폴더: {state['dir']}"
+    dd = gr.update(choices=choices, value=choices[0])
+    return [state, msg, dd, dd] + _track_updates(state["stems"])
+
+
+def _plan_updates(state):
+    if state.get("stats"):
+        return [gr.update(value=plan_markdown(state["stats"]), visible=True),
+                gr.update(choices=[(f"{STEM_KO.get(s.name, s.name)} ({s.name})", s.name) for s in state["stats"]],
+                          value=[s.name for s in state["stats"] if s.keep], visible=True),
+                gr.update(visible=True)]
+    return [gr.update(value="", visible=False), gr.update(visible=False), gr.update(visible=False)]
+
+
+def do_fetch(url, progress=gr.Progress()):
+    try:
+        wav, title = fetch(url, OUTPUT_ROOT / "downloads", progress=lambda f, m: progress(f, desc=m))
+    except FetchError as e:
+        raise gr.Error(str(e))
+    r = analyze(wav, name=title)
+    return str(wav), r.to_markdown()
+
+
+def do_separate(file, method_label, device, shifts, use_cls=False, progress=gr.Progress()):
+    if not file:
+        raise gr.Error("먼저 음원 파일을 올리거나 링크를 불러와 주세요.")
+    method = next(k for k, v in METHODS.items() if v[0] == method_label)
+    out = _new_dir(Path(file).stem)
+    cb = lambda f, m: progress(f, desc=m)  # noqa: E731
+    state = {"dir": str(out), "source": str(file)}
+    if method == "auto":
+        stems, raw, stats = separate_auto(file, out / "stems", device=device, shifts=int(shifts),
+                                          model_dir=MODEL_DIR, progress=cb, use_classifier=bool(use_cls))
+        state.update(raw={k: str(v) for k, v in raw.items()}, stats=stats)
+    else:
+        stems = separate(file, out / "stems", method=method, device=device, shifts=int(shifts),
+                         model_dir=MODEL_DIR, progress=cb)
+    state["stems"] = {k: str(v) for k, v in stems.items()}
+    return _after_load(state) + _plan_updates(state)
+
+
+def do_replan(state, keep):
+    if not state or not state.get("raw"):
+        raise gr.Error("자동 분리를 먼저 해 주세요.")
+    stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
+    keep_set = set(stems)
+    for s in state["stats"]:
+        if (s.name in keep_set) != s.keep:
+            s.keep = s.name in keep_set
+            s.reason = "직접 바꿈"
+    state["stems"] = {k: str(v) for k, v in stems.items()}
+    return _after_load(state) + _plan_updates(state)
+
+
+def do_load(files):
+    if not files:
+        raise gr.Error("트랙 파일을 하나 이상 올려 주세요.")
+    files = [f if isinstance(f, str) else f.name for f in files][:MAX_TRACKS]
+    stems = {}
+    for f in files:
+        name = Path(f).stem
+        while name in stems:
+            name += "_"
+        stems[name] = f
+    out = _new_dir("loaded")
+    state = {"stems": stems, "dir": str(out), "source": None}
+    return _after_load(state) + _plan_updates(state)
+
+
+def do_analyze(state, which, with_cls=False, progress=gr.Progress()):
+    if not state or not state.get("stems"):
+        raise gr.Error("분리하거나 트랙을 불러온 뒤에 분석할 수 있어요.")
+    if which == "원본":
+        path, name = state["source"], "원본"
+    else:
+        name = next(n for n in state["stems"] if _label(n) == which)
+        path = state["stems"][name]
+    r = analyze(path, name=_label(name) if name != "원본" else "원본")
+    d = Path(state["dir"]) / "analysis"
+    w = plot_waveform(path, d / f"{name}_wave.png", r.beat_times)
+    s = plot_spectrogram(path, d / f"{name}_spec.png")
+    progress(0.6, desc="효과 특성 추정 중")
+    inst = None
+    if with_cls:
+        progress(0.7, desc="악기 추정 중 (처음엔 모델 다운로드)")
+        try:
+            inst = classify(path)
+        except Exception as e:  # 모델을 못 받았을 때도 나머지 분석은 보여 줌
+            gr.Warning(f"악기 추정 모델을 불러오지 못했습니다: {str(e)[:120]}")
+    meta = metadata(state["source"] if name == "원본" else path)
+    return r.to_markdown(), insight_markdown(inst, estimate_effects(path), meta), str(w), str(s)
+
+
+def _current(state, start, end, fade_in, fade_out, semitones, tempo, normalize, fmt, controls) -> dict:
+    tracks = {}
+    for i, n in enumerate(state.get("stems", {})):
+        g, pn, m, so = controls[i * 4: i * 4 + 4]
+        tracks[n] = {"gain_db": g, "pan": pn, "mute": m, "solo": so}
+    return {"tracks": tracks, "start_sec": start, "end_sec": end, "fade_in_sec": fade_in,
+            "fade_out_sec": fade_out, "semitones": semitones, "tempo": tempo, "normalize": normalize,
+            "format": fmt}
+
+
+def do_ai_status():
+    ok, models = ollama_status()
+    if not ok:
+        return ("🔴 로컬 AI(Ollama)가 꺼져 있어 AI 대화는 쓸 수 없어요. 나머지 기능은 그대로 됩니다. "
+                "설치 방법은 README의 'AI 대화'를 보세요.")
+    has = any(m == OLLAMA_MODEL or m.startswith(OLLAMA_MODEL + ":") for m in models)
+    if not has:
+        return f"🟡 Ollama는 켜져 있지만 '{OLLAMA_MODEL}' 모델이 없어요. 명령창에서 `ollama pull {OLLAMA_MODEL}` 을 실행하세요."
+    return f"🟢 로컬 AI 준비됨 ({OLLAMA_MODEL})"
+
+
+def do_ai(state, prompt, start, end, fade_in, fade_out, semitones, tempo, normalize, fmt, *controls):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
+    cur = _current(state, start, end, fade_in, fade_out, semitones, tempo, normalize, fmt, controls)
+    try:
+        plan = interpret(prompt, list(state["stems"]), cur)
+    except (AIUnavailable, ValueError) as e:
+        raise gr.Error(str(e))
+    return plan, plan, f"**AI 해석:** {plan.get('summary') or '(설명 없음)'} — 아래 값을 확인하고 '적용'을 누르세요."
+
+
+def do_ai_apply(state, plan):
+    if not plan:
+        raise gr.Error("먼저 'AI로 해석'을 눌러 주세요.")
+    ups = []
+    names = list(state.get("stems", {}))
+    for i in range(MAX_TRACKS):
+        t = plan.get("tracks", {}).get(names[i], {}) if i < len(names) else {}
+        ups += [gr.update(value=t["gain_db"]) if "gain_db" in t else gr.update(),
+                gr.update(value=t["pan"]) if "pan" in t else gr.update(),
+                gr.update(value=t["mute"]) if "mute" in t else gr.update(),
+                gr.update(value=t["solo"]) if "solo" in t else gr.update()]
+    for k in ("start_sec", "end_sec", "fade_in_sec", "fade_out_sec", "semitones", "tempo", "normalize", "format"):
+        ups.append(gr.update(value=plan[k]) if k in plan else gr.update())
+    return ups + ["✅ 적용했어요. '믹스 미리듣기'로 확인해 보세요."]
+
+
+def _session(state, controls) -> Session:
+    names = list(state["stems"])
+    settings = {}
+    for i, n in enumerate(names):
+        gain, pan, mute, solo = controls[i * 4: i * 4 + 4]
+        settings[n] = TrackSettings(gain_db=float(gain), pan=float(pan), mute=bool(mute), solo=bool(solo))
+    return Session(state["stems"], settings)
+
+
+def _opts(start, end, fade_in, fade_out, semitones, tempo, normalize) -> EditOptions:
+    return EditOptions(start_sec=float(start or 0), end_sec=float(end) if end else None,
+                       fade_in_sec=float(fade_in or 0), fade_out_sec=float(fade_out or 0),
+                       semitones=float(semitones or 0), tempo=float(tempo or 1), normalize=bool(normalize))
+
+
+def do_preview(state, start, end, fade_in, fade_out, semitones, tempo, normalize, *controls):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙이 없습니다.")
+    mix, sr = mixdown(_session(state, controls), _opts(start, end, fade_in, fade_out, semitones, tempo, normalize))
+    p = Path(state["dir"]) / f"preview_{int(time.time())}.wav"
+    save_audio(mix, sr, p, "wav16")
+    return str(p)
+
+
+def _pick(state, which):
+    if which == "원본" or not which:
+        return (state.get("source") or next(iter(state["stems"].values()))), "원본"
+    name = next(n for n in state["stems"] if _label(n) == which)
+    return state["stems"][name], name
+
+
+def _song_info(state) -> tuple[float | None, str | None]:
+    """곡 BPM·키 (한 번 계산해 state에 저장)."""
+    if "bpm" not in state:
+        src = state.get("source")
+        if not src:  # 불러온 트랙만 있으면 섞어서 분석
+            mix, sr = mixdown(Session(state["stems"]), EditOptions(normalize=False))
+            src = str(Path(state["dir"]) / "_song_mix.wav")
+            save_audio(mix, sr, src, "wav")
+        r = analyze(src)
+        state["bpm"], state["key"] = r.bpm, r.key
+    return state["bpm"], state["key"]
+
+
+def do_export(state, start, end, fade_in, fade_out, semitones, tempo, normalize, fmt, stems_too, daw, *controls):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙이 없습니다.")
+    opt = _opts(start, end, fade_in, fade_out, semitones, tempo, normalize)
+    sess = _session(state, controls)
+    out = Path(state["dir"]) / "export"
+    files = export_all(sess, out, opt, fmt=fmt, basename="mix", stems_too=bool(stems_too))
+    paths = [str(p) for p in files.values()]
+    if daw:
+        bpm, _ = _song_info(state)
+        notes = {k: v for k, v in state.get("notes", {}).items() if k in state["stems"]}
+        paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes,
+                                           title=Path(state["dir"]).name)))
+    return paths, f"저장 완료: {out}", state
+
+
+def do_notes(state, which, progress=gr.Progress()):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
+    path, name = _pick(state, which)
+    progress(0.2, desc="음표 뽑는 중")
+    bpm = state.get("bpm")
+    try:
+        r = transcribe(path, Path(state["dir"]) / "notes", name=name, bpm=bpm)
+    except NotesUnavailable as e:
+        raise gr.Error(str(e))
+    if name != "원본":
+        state.setdefault("notes", {})[name] = r["notes"]
+    md = r["summary"] + ("\n\n내보내기에서 DAWproject를 고르면 이 음표가 MIDI 트랙으로 함께 들어가요." if name != "원본" else "")
+    return md, str(r["png"]), [str(r["midi"]), str(r["csv"])], state
+
+
+def _preview(path):
+    """샘플 폴더의 파일은 화면에서 바로 열 수 없어 output\\_preview에 복사해 들려준다."""
+    if not path:
+        return None
+    import hashlib
+    import shutil
+    d = OUTPUT_ROOT / "_preview"
+    d.mkdir(parents=True, exist_ok=True)
+    dst = d / (hashlib.sha1(str(path).encode()).hexdigest()[:12] + Path(path).suffix)
+    if not dst.exists():
+        shutil.copy2(path, dst)
+    return str(dst)
+
+
+def _samples_table(rows):
+    data = []
+    for i, (s, score, why) in enumerate(rows, 1):
+        data.append([i, s.name, ROLES.get(s.role, (s.role,))[0], s.kind, s.bpm or "-", s.key or "-",
+                     f"{s.duration:.1f}s", f"{score:.2f}", why])
+    choices = [(f"{i}. {s.name}", s.path) for i, (s, _, _) in enumerate(rows, 1)]
+    return data, gr.update(choices=choices, value=choices[0][1] if choices else None), _preview(rows[0][0].path if rows else None)
+
+
+def do_gen_status():
+    if gen_health():
+        return "🟢 생성 서버(ACE-Step 1.5) 준비됨"
+    return ("🔴 생성 서버가 꺼져 있어요. install_gen.bat으로 설치한 뒤 start_gen.bat을 실행하고 이 탭을 다시 열어 주세요. "
+            "나머지 기능은 그대로 됩니다.")
+
+
+def do_generate(caption, lyrics, dur, bpm, key, lang, steps, think, progress=gr.Progress()):
+    try:
+        path = gen_song(OUTPUT_ROOT / "generated", progress=lambda f, m: progress(f, desc=m),
+                        caption=caption, lyrics=lyrics, duration=dur, bpm=bpm, key=key,
+                        language=GEN_LANGS.get(lang, "ko"), steps=steps, thinking=think)
+    except (GenUnavailable, ValueError) as e:
+        raise gr.Error(str(e))
+    r = analyze(path, name=path.stem)
+    return str(path), r.to_markdown()
+
+
+def do_gen_to_sep(path):
+    if not path:
+        raise gr.Error("먼저 곡을 만들어 주세요.")
+    return gr.update(value=path), gr.Tabs(selected=0)
+
+
+def do_gen_auto(path, progress=gr.Progress()):
+    if not path:
+        raise gr.Error("먼저 곡을 만들어 주세요.")
+    return [gr.update(value=path)] + do_separate(path, METHODS["auto"][0], "auto", 1, False, progress) + [gr.Tabs(selected=1)]
+
+
+def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
+    ctx = {"tracks": list((state or {}).get("stems", {})), "generate_ready": bool(gen_path)}
+    if state and state.get("stems"):
+        ctx["current"] = _current(state, *edit_vals, controls)
+        if "bpm" in state:
+            ctx["song"] = {"bpm": state["bpm"], "key": state["key"]}
+        if state.get("stats"):
+            ctx["plan"] = {s.name: ("따로" if s.keep else "합침") for s in state["stats"]}
+    return ctx
+
+
+def _say(history, user, bot):
+    return (history or []) + [{"role": "user", "content": user}, {"role": "assistant", "content": bot}]
+
+
+def _hide2():
+    return gr.update(visible=False), gr.update(visible=False)
+
+
+def do_chat_send(msg, history, state, src_path, gen_path, *rest):
+    edit_vals, controls = rest[:8], rest[8:]
+    if not msg or not msg.strip():
+        return history, {}, "", *_hide2()
+    try:
+        act = chat_interpret(msg, _chat_ctx(state, gen_path, edit_vals, controls), history)
+    except AIUnavailable as e:
+        return _say(history, msg, f"⚠️ {e}"), {}, "", *_hide2()
+    except ValueError as e:
+        return _say(history, msg, str(e)), {}, "", *_hide2()
+    a = act["action"]
+    if a == "answer":
+        return _say(history, msg, act["reply"] or "네."), {}, "", *_hide2()
+    if a == "analyze":
+        if not state or not (state.get("stems") or state.get("source")):
+            path = src_path
+            if not path:
+                return _say(history, msg, "먼저 음원을 올리거나 링크를 불러와 주세요."), {}, "", *_hide2()
+            name = "원본"
+        else:
+            path, name = _pick(state, "원본" if act["analyze"]["track"] == "원본" else _label(act["analyze"]["track"]))
+        items = act["analyze"]["items"]
+        r = analyze(path, name=name)
+        if state is not None and name == "원본" and state.get("stems"):
+            state["bpm"], state["key"] = r.bpm, r.key
+        fx = estimate_effects(path) if "effects" in items else None
+        inst = None
+        if "instruments" in items:
+            try:
+                inst = classify(path)
+            except Exception:
+                inst = None
+        plan = plan_markdown(state["stats"]) if "plan" in items and state and state.get("stats") else None
+        notes_sum = None
+        if "notes" in items:
+            try:
+                notes_sum = transcribe(path, Path((state or {}).get("dir") or OUTPUT_ROOT) / "notes", name=name)["summary"]
+            except Exception as e:
+                notes_sum = f"- 음표 분석을 못 했어요: {e}"
+        return _say(history, msg, chat_format(name, items, r, fx, inst, plan, notes_sum)), {}, "", *_hide2()
+    if a in ("edit",) and not (state and state.get("stems")):
+        return _say(history, msg, "먼저 곡을 분리하거나 트랙을 불러와 주세요."), {}, "", *_hide2()
+    if a == "separate" and not (src_path or (state or {}).get("source")):
+        return _say(history, msg, "분리할 음원을 먼저 올리거나 링크를 불러와 주세요."), {}, "", *_hide2()
+    tail = "" if "적용" in act["reply"] else "\n\n**적용**을 누르면 반영돼요."
+    text = (act["reply"] + "\n\n" if act["reply"] else "") + chat_describe(act) + tail
+    return _say(history, msg, text), act, "", gr.update(visible=True), gr.update(visible=True)
+
+
+def do_chat_cancel(history):
+    return (history or []) + [{"role": "assistant", "content": "취소했어요."}], {}, *_hide2()
+
+
+N_EDIT = MAX_TRACKS * 4 + 8
+
+
+def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
+    no_edit = [gr.update()] * N_EDIT
+    no_plan = [state] + [gr.update()] * 42
+    no_gen = [gr.update()] * 2 + [gr.update()] * 8
+    head = lambda h: [h, {}, *_hide2()]  # noqa: E731
+    if not act:
+        return head(history) + no_edit + no_plan + no_gen + [gr.update()]
+    a = act["action"]
+    try:
+        if a == "edit":
+            ups = do_ai_apply(state, act["edit"])[:-1]
+            h = history + [{"role": "assistant", "content": "✅ 적용했어요. 편집 탭에서 '믹스 미리듣기'로 확인해 보세요."}]
+            return head(h) + ups + no_plan + no_gen + [gr.Tabs(selected=1)]
+        if a == "separate":
+            s = act["separate"]
+            src = (state or {}).get("source") or src_path
+            if state and state.get("raw") and s["method"] == "auto" and s["keep"]:
+                out = do_replan(state, s["keep"])
+            else:
+                out = do_separate(src, METHODS[s["method"]][0], "auto", 1, False, progress)
+                if s["keep"] and out[0].get("raw"):
+                    out = do_replan(out[0], s["keep"])
+            st = out[0]
+            h = history + [{"role": "assistant", "content": f"✅ 분리했어요: {', '.join(_label(n) for n in st['stems'])}"}]
+            return head(h) + no_edit + out + no_gen + [gr.Tabs(selected=1)]
+        if a == "generate":
+            g = act["generate"]
+            lang = next((k for k, v in GEN_LANGS.items() if v == g["language"]), "한국어")
+            key = g["key"] if g["key"] in GEN_KEYS else "자동"
+            path, md = do_generate(g["caption"], g["lyrics"], g["duration"], g["bpm"], key, lang, 8, False, progress)
+            h = history + [{"role": "assistant", "content": "✅ 곡을 만들었어요. 생성 탭에서 들어 보고 '바로 자동 분리하기'를 누를 수 있어요."}]
+            fields = [gr.update(value=v) for v in (g["caption"], g["lyrics"], g["duration"], g["bpm"], key, lang)] + [gr.update()] * 2
+            return head(h) + no_edit + no_plan + [path, md] + fields + [gr.Tabs(selected=4)]
+    except gr.Error as e:
+        h = history + [{"role": "assistant", "content": f"⚠️ {e.message if hasattr(e, 'message') else e}"}]
+        return head(h) + no_edit + no_plan + no_gen + [gr.update()]
+    return head(history) + no_edit + no_plan + no_gen + [gr.update()]
+
+
+def do_index(folder, progress=gr.Progress()):
+    try:
+        infos, _ = build_index(folder.strip().strip('"'), OUTPUT_ROOT, progress=lambda f, m: progress(f, desc=m))
+    except SamplesUnavailable as e:
+        raise gr.Error(str(e))
+    by_role = {}
+    for i in infos:
+        by_role[ROLES.get(i.role, (i.role,))[0]] = by_role.get(ROLES.get(i.role, (i.role,))[0], 0) + 1
+    return f"샘플 {len(infos)}개 색인 완료 · " + ", ".join(f"{k} {v}" for k, v in sorted(by_role.items()))
+
+
+def _index_or_error(folder):
+    infos, vecs = load_index(folder.strip().strip('"'), OUTPUT_ROOT)
+    if not infos:
+        raise gr.Error("먼저 샘플 폴더를 색인해 주세요.")
+    return infos, vecs
+
+
+def do_search(state, folder, which, start, end, top_n):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
+    infos, vecs = _index_or_error(folder)
+    path, _ = _pick(state, which)
+    try:
+        res = search(path, infos, vecs, start=float(start or 0), end=float(end) if end else None, top_n=int(top_n))
+    except SamplesUnavailable as e:
+        raise gr.Error(str(e))
+    return _samples_table([(s, sc, "소리 유사도") for s, sc in res])
+
+
+def do_recommend(state, folder):
+    if not state or not state.get("stems"):
+        raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
+    infos, vecs = _index_or_error(folder)
+    bpm, key = _song_info(state)
+    present = {STEM_ROLE[n] for n in state["stems"] if n in STEM_ROLE}
+    try:
+        recs = recommend(bpm, key, present, infos, vecs, song_clip=state.get("source"))
+    except SamplesUnavailable as e:
+        raise gr.Error(str(e))
+    head = f"곡 BPM {bpm or '?'} · 키 {key or '?'} · 곡에 있는 역할: {', '.join(ROLES[r][0] for r in present) or '없음'}"
+    return (*_samples_table([(c["sample"], c["score"], c["reason"]) for c in recs]), head, state)
+
+
+def build() -> gr.Blocks:
+    with gr.Blocks(title="TrackTool - 트랙 분리·분석·편집", analytics_enabled=False) as demo:
+        state = gr.State({})
+        gr.Markdown("# 🎚️ TrackTool\n음원을 트랙으로 나누고, 트랙별로 분석·편집해서 다시 섞어 내보냅니다.")
+        status = gr.Markdown("")
+        with gr.Accordion("🤖 AI 대화 — 분리·분석·편집·생성을 말로 지시하세요 (내 PC의 로컬 AI만 사용)", open=True):
+            chat_status = gr.Markdown()
+            chat = gr.Chatbot(height=280, label="AI 대화", show_label=False,
+                              placeholder="예: 보컬만 분리해 줘 · BPM이랑 키 알려 줘 · 베이스 3dB 올리고 1분까지 잘라 줘 · 이 곡 스타일로 30초 만들어 줘")
+            with gr.Row():
+                chat_box = gr.Textbox(show_label=False, placeholder="여기에 지시를 쓰고 Enter", scale=6)
+                chat_send = gr.Button("보내기", scale=1)
+                chat_apply = gr.Button("적용", variant="primary", scale=1, visible=False)
+                chat_cancel = gr.Button("취소", scale=1, visible=False)
+            chat_pending = gr.State({})
+
+        with gr.Tabs() as tabs:
+            with gr.Tab("1. 분리", id=0):
+                with gr.Row():
+                    with gr.Column():
+                        with gr.Row():
+                            url = gr.Textbox(label="스트리밍 링크 (유튜브·사운드클라우드·직접 오디오 주소)",
+                                             placeholder="https://…", scale=4)
+                            url_btn = gr.Button("링크 불러오기", scale=1)
+                        gr.Markdown(NOTICE)
+                        src = gr.Audio(label="음원 (파일을 올리거나 링크를 불러오면 여기서 들을 수 있어요)",
+                                       type="filepath")
+                        src_info = gr.Markdown()
+                        method = gr.Dropdown([v[0] for v in METHODS.values()], value=METHODS["auto"][0],
+                                             label="분리 방식")
+                        with gr.Row():
+                            device = gr.Dropdown(["auto", "cpu", "cuda"], value="auto", label="연산 장치")
+                            shifts = gr.Slider(1, 5, value=1, step=1, label="정밀도(shifts, 높을수록 느림)")
+                        use_cls = gr.Checkbox(False, label="악기 인식으로 자동 판단 보정 (처음 한 번 약 350MB 모델 다운로드)")
+                        sep_btn = gr.Button("트랙 분리 시작", variant="primary")
+                    with gr.Column():
+                        gr.Markdown("**이미 분리된 트랙 불러오기** (WAV/FLAC/MP3 여러 개)")
+                        stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들")
+                        load_btn = gr.Button("트랙 불러오기")
+                plan_md = gr.Markdown(visible=False)
+                keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 트랙은 기타 반주에 합쳐짐)", visible=False)
+                replan_btn = gr.Button("이 구성으로 다시 만들기", visible=False)
+
+            with gr.Tab("2. 트랙 편집·믹스", id=1):
+                gr.Markdown("트랙마다 볼륨(dB)·좌우 위치(팬)·뮤트·솔로를 정한 뒤 아래에서 미리듣기나 내보내기를 누르세요.")
+                rows, controls, players = [], [], []
+                for i in range(MAX_TRACKS):
+                    with gr.Group(visible=False) as g:
+                        with gr.Row():
+                            pl = gr.Audio(type="filepath", interactive=False, scale=3)
+                            with gr.Column(scale=2):
+                                gain = gr.Slider(-30, 12, value=0, step=0.5, label="볼륨 (dB)")
+                                pan = gr.Slider(-1, 1, value=0, step=0.05, label="팬 (왼쪽 -1 ~ 오른쪽 +1)")
+                                with gr.Row():
+                                    mute = gr.Checkbox(label="뮤트")
+                                    solo = gr.Checkbox(label="솔로")
+                    rows.append(g)
+                    players.append(pl)
+                    controls += [gain, pan, mute, solo]
+                gr.Markdown("### 구간·효과")
+                with gr.Row():
+                    start = gr.Number(0, label="시작 (초)")
+                    end = gr.Number(0, label="끝 (초, 0이면 끝까지)")
+                    fade_in = gr.Number(0, label="페이드 인 (초)")
+                    fade_out = gr.Number(0, label="페이드 아웃 (초)")
+                with gr.Row():
+                    semitones = gr.Slider(-12, 12, value=0, step=1, label="피치 (반음)")
+                    tempo = gr.Slider(0.5, 1.5, value=1.0, step=0.05, label="템포 배율")
+                    normalize = gr.Checkbox(True, label="노멀라이즈 (피크 -1 dBFS)")
+                edit_inputs = [state, start, end, fade_in, fade_out, semitones, tempo, normalize]
+                prev_btn = gr.Button("믹스 미리듣기")
+                prev_out = gr.Audio(label="미리듣기", type="filepath", interactive=False)
+                with gr.Row():
+                    fmt = gr.Dropdown(["wav", "wav16", "flac", "mp3"], value="wav", label="내보내기 형식")
+                    stems_too = gr.Checkbox(True, label="편집된 개별 트랙도 함께 저장")
+                    daw = gr.Checkbox(True, label="DAWproject로도 내보내기 (Bitwig·Studio One·Cubase 14+)")
+                exp_btn = gr.Button("내보내기", variant="primary")
+                exp_files = gr.File(label="결과 파일", file_count="multiple")
+
+            with gr.Tab("3. 분석", id=2):
+                which = gr.Dropdown([], label="분석할 트랙")
+                with_cls = gr.Checkbox(True, label="악기 추정 포함 (처음 한 번 약 350MB 모델 다운로드)")
+                an_btn = gr.Button("분석하기", variant="primary")
+                with gr.Row():
+                    an_md = gr.Markdown()
+                    in_md = gr.Markdown()
+                wave_img = gr.Image(label="파형 (세로선 = 4박마다)", type="filepath")
+                spec_img = gr.Image(label="스펙트로그램", type="filepath")
+                gr.Markdown("### 음표 분석 (MIDI)")
+                notes_btn = gr.Button("이 트랙의 음표 뽑기")
+                notes_md = gr.Markdown()
+                roll_img = gr.Image(label="피아노롤", type="filepath")
+                notes_files = gr.File(label="MIDI · 음표 목록(CSV)", file_count="multiple")
+
+            with gr.Tab("4. 샘플 검색·추천", id=3):
+                gr.Markdown("내 샘플 폴더를 한 번 색인하면, 트랙과 비슷한 소리를 찾거나 곡에 어울리는 소스를 추천받을 수 있어요. "
+                            "(처음 한 번 CLAP 음악 모델 약 800MB 다운로드, 색인은 output 폴더에만 저장)")
+                with gr.Row():
+                    folder = gr.Textbox(label="샘플 폴더 경로", placeholder=r"D:\Samples", scale=4)
+                    idx_btn = gr.Button("색인 만들기·갱신", scale=1)
+                idx_msg = gr.Markdown()
+                with gr.Row():
+                    which2 = gr.Dropdown([], label="기준 트랙")
+                    s_start = gr.Number(0, label="구간 시작(초)")
+                    s_end = gr.Number(0, label="구간 끝(초, 0=끝까지)")
+                    top_n = gr.Slider(3, 30, value=10, step=1, label="개수")
+                with gr.Row():
+                    srch_btn = gr.Button("비슷한 샘플 찾기", variant="primary")
+                    rec_btn = gr.Button("어울리는 소스 추천", variant="primary")
+                rec_head = gr.Markdown()
+                s_table = gr.Dataframe(headers=["#", "파일", "역할", "종류", "BPM", "키", "길이", "점수", "이유"],
+                                       interactive=False, wrap=True)
+                with gr.Row():
+                    s_pick = gr.Dropdown([], label="미리듣기할 샘플")
+                    s_audio = gr.Audio(type="filepath", interactive=False, label="미리듣기")
+
+
+            with gr.Tab("5. 생성", id=4):
+                gr.Markdown("가사와 스타일 설명으로 보컬이 들어간 곡을 만들어요. **ACE-Step 1.5**(오픈소스)를 내 PC에서 돌립니다. "
+                            "먼저 install_gen.bat으로 설치하고 start_gen.bat을 켜 두세요. NVIDIA 그래픽카드(VRAM 6GB 이상)를 권장합니다.")
+                gen_status = gr.Markdown()
+                gr.Markdown(GEN_NOTICE)
+                with gr.Row():
+                    with gr.Column(scale=3):
+                        g_caption = gr.Textbox(label="스타일 설명", lines=2,
+                                               placeholder="예: 잔잔한 시티팝, 여성 보컬, 신스 베이스, 따뜻한 일렉 피아노")
+                        g_lyrics = gr.Textbox(label="가사 ([verse] [chorus] 같은 구간 표시 가능, 비우면 연주곡)", lines=10,
+                                              placeholder="[verse]\n노을 진 강변을 걸어\n...\n[chorus]\n...")
+                    with gr.Column(scale=2):
+                        g_dur = gr.Slider(10, 600, value=120, step=5, label="길이 (초)")
+                        g_bpm = gr.Number(0, label="BPM (0이면 자동)")
+                        g_key = gr.Dropdown(GEN_KEYS, value="자동", label="키")
+                        g_lang = gr.Dropdown(list(GEN_LANGS), value="한국어", label="가사 언어")
+                        g_steps = gr.Slider(4, 64, value=8, step=1, label="생성 단계 (높을수록 느리고 정교함)")
+                        g_think = gr.Checkbox(False, label="AI가 곡 구성을 먼저 생각하게 하기 (느려짐)")
+                gen_btn = gr.Button("곡 만들기", variant="primary")
+                gen_audio = gr.Audio(label="만든 곡", type="filepath", interactive=False)
+                gen_info = gr.Markdown()
+                with gr.Row():
+                    gen_to_sep = gr.Button("분리 탭으로 보내기")
+                    gen_auto = gr.Button("바로 자동 분리하기", variant="primary")
+        track_outputs = []
+        for g, pl, i in zip(rows, players, range(MAX_TRACKS)):
+            track_outputs += [g, pl] + controls[i * 4: i * 4 + 4]
+        load_outputs = [state, status, which, which2] + track_outputs
+
+        plan_outputs = load_outputs + [plan_md, keep_box, replan_btn]
+        url_btn.click(do_fetch, [url], [src, src_info])
+        sep_btn.click(do_separate, [src, method, device, shifts, use_cls], plan_outputs)
+        replan_btn.click(do_replan, [state, keep_box], plan_outputs)
+        load_btn.click(do_load, [stem_files], plan_outputs)
+        an_btn.click(do_analyze, [state, which, with_cls], [an_md, in_md, wave_img, spec_img])
+        edit_fields = [start, end, fade_in, fade_out, semitones, tempo, normalize, fmt]
+        gen_fields = [g_caption, g_lyrics, g_dur, g_bpm, g_key, g_lang, g_steps, g_think]
+        chat_in = [chat_box, chat, state, src, gen_audio] + edit_fields + controls
+        for ev in (chat_send.click, chat_box.submit):
+            ev(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
+        chat_apply.click(do_chat_apply, [chat_pending, chat, state, src],
+                         [chat, chat_pending, chat_apply, chat_cancel] + controls + edit_fields + plan_outputs
+                         + [gen_audio, gen_info] + gen_fields + [tabs])
+        chat_cancel.click(do_chat_cancel, [chat], [chat, chat_pending, chat_apply, chat_cancel])
+        demo.load(do_ai_status, None, chat_status)
+        demo.load(do_gen_status, None, gen_status)
+        gen_btn.click(do_generate, [g_caption, g_lyrics, g_dur, g_bpm, g_key, g_lang, g_steps, g_think],
+                      [gen_audio, gen_info])
+        gen_to_sep.click(do_gen_to_sep, [gen_audio], [src, tabs])
+        gen_auto.click(do_gen_auto, [gen_audio], [src] + plan_outputs + [tabs])
+        prev_btn.click(do_preview, edit_inputs + controls, prev_out)
+        exp_btn.click(do_export, edit_inputs + [fmt, stems_too, daw] + controls, [exp_files, status, state])
+        notes_btn.click(do_notes, [state, which], [notes_md, roll_img, notes_files, state])
+        idx_btn.click(do_index, [folder], idx_msg)
+        srch_btn.click(do_search, [state, folder, which2, s_start, s_end, top_n], [s_table, s_pick, s_audio])
+        rec_btn.click(do_recommend, [state, folder], [s_table, s_pick, s_audio, rec_head, state])
+        s_pick.change(_preview, s_pick, s_audio)
+    return demo
+
+
+def launch(port: int = 7860, inbrowser: bool = True):
+    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    build().queue().launch(server_name="127.0.0.1", server_port=port, inbrowser=inbrowser,
+                           allowed_paths=[str(OUTPUT_ROOT)])

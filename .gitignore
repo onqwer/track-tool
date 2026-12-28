@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# 빌드 산출물 (PyInstaller)
+build/
+dist/
+
+# 실행 결과물·모델 캐시
+output/
+models/
+.cache/
+huggingface/
+*.pt
+*.onnx
+*.safetensors
+*.ckpt
+
+# 오디오·MIDI 산출물
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.mid
+*.midi
+*.dawproject
+
+# 환경·기타
+.env
+.DS_Store
+Thumbs.db

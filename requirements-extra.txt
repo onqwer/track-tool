@@ -1,0 +1,6 @@
+# 음표 분석(Basic Pitch) — install_extra.bat이 basic-pitch를 --no-deps로 따로 설치(TensorFlow 없이 ONNX로 동작)
+mir-eval
+pretty-midi
+resampy>=0.2.2,<0.4.3
+scikit-learn
+onnxruntime

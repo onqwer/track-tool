@@ -1,0 +1,135 @@
+"""스트리밍 링크에서 음원 받기.
+
+- 직접 오디오 주소(…/song.mp3 등)는 그대로 내려받는다.
+- 그 밖의 공개 링크(유튜브, 사운드클라우드, 밴드캠프 무료 곡 등)는 오픈소스 yt-dlp로 받는다.
+- Spotify·멜론·Apple Music처럼 DRM으로 보호된 서비스는 지원하지 않는다(보호를 우회하지 않음).
+받은 파일은 output 폴더 안에만 저장된다. 권리가 있거나 개인 연습·분석용 음원에만 쓰세요.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DRM_HOSTS = {
+    "spotify.com": "Spotify", "music.apple.com": "Apple Music", "melon.com": "멜론", "genie.co.kr": "지니",
+    "music.bugs.co.kr": "벅스", "bugs.co.kr": "벅스", "flo.com": "FLO", "music-flo.com": "FLO",
+    "vibe.naver.com": "바이브", "tidal.com": "TIDAL", "deezer.com": "Deezer", "music.amazon": "Amazon Music",
+    "music.youtube.com": "YouTube Music", "netflix.com": "Netflix",
+}
+AUDIO_EXT = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".webm")
+
+NOTICE = ("⚠️ 본인이 권리를 가진 음원이나 개인 연습·분석용으로만 쓰세요. "
+          "DRM으로 보호된 서비스(Spotify, 멜론, Apple Music 등)는 지원하지 않습니다.")
+
+
+class FetchError(Exception):
+    pass
+
+
+def ffmpeg_exe() -> str | None:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def to_wav(src: str | Path, dst: str | Path) -> Path:
+    """ffmpeg로 아무 오디오 형식이나 44.1kHz 스테레오 WAV로 바꾼다."""
+    exe = ffmpeg_exe()
+    if not exe:
+        raise FetchError("ffmpeg가 없습니다. install.bat을 다시 실행해 주세요.")
+    dst = Path(dst)
+    r = subprocess.run([exe, "-y", "-v", "error", "-i", str(src), "-ac", "2", "-ar", "44100", str(dst)],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not dst.exists():
+        raise FetchError(f"오디오 변환 실패: {r.stderr.strip()[:300]}")
+    return dst
+
+
+def check_url(url: str) -> str:
+    url = (url or "").strip()
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ("http", "https") or not u.netloc:
+        raise FetchError("http:// 또는 https:// 로 시작하는 링크를 넣어 주세요.")
+    host = u.netloc.lower().split(":")[0]
+    for h, name in DRM_HOSTS.items():
+        if host == h or host.endswith("." + h) or (h.endswith("amazon") and "music.amazon." in host):
+            raise FetchError(f"{name}은(는) DRM으로 보호된 서비스라 지원하지 않습니다. "
+                             "가지고 있는 음원 파일을 직접 올려 주세요.")
+    return url
+
+
+def _safe(name: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" .")
+    return name[:80] or "stream"
+
+
+def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None) -> tuple[Path, str]:
+    """링크의 음원을 out_dir에 WAV로 받아 (경로, 제목)을 돌려준다."""
+    url = check_url(url)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = progress or (lambda f, m: None)
+    path = urllib.parse.urlparse(url).path.lower()
+
+    if path.endswith(AUDIO_EXT):
+        title = _safe(Path(urllib.parse.unquote(path)).stem)
+        raw = out_dir / f"{title}_download{Path(path).suffix}"
+        report(0.1, "음원 내려받는 중")
+        req = urllib.request.Request(url, headers={"User-Agent": "TrackTool/0.2"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(raw, "wb") as f:
+            limit = 500 * 1024 * 1024
+            done = 0
+            while chunk := r.read(1 << 16):
+                done += len(chunk)
+                if done > limit:
+                    raise FetchError("파일이 500MB를 넘어 중단했습니다.")
+                f.write(chunk)
+    else:
+        try:
+            import yt_dlp
+        except ImportError as e:
+            raise FetchError("yt-dlp가 설치되지 않았습니다. install.bat을 다시 실행해 주세요.") from e
+
+        def hook(d):
+            if d.get("status") == "downloading" and d.get("total_bytes"):
+                report(0.1 + 0.7 * d["downloaded_bytes"] / d["total_bytes"], "음원 내려받는 중")
+
+        opts = {"format": "bestaudio/best", "noplaylist": True, "quiet": True, "no_warnings": True,
+                "outtmpl": str(out_dir / "%(title).80s_download.%(ext)s"), "progress_hooks": [hook],
+                "allow_unplayable_formats": False}
+        report(0.05, "링크 확인 중")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if info.get("_type") == "playlist":
+                    raise FetchError("재생목록이 아니라 곡 하나의 링크를 넣어 주세요.")
+                dur = info.get("duration") or 0
+                if dur and dur > max_minutes * 60:
+                    raise FetchError(f"{max_minutes:.0f}분이 넘는 음원은 받지 않습니다 ({dur / 60:.0f}분).")
+                if info.get("is_live"):
+                    raise FetchError("실시간 방송은 지원하지 않습니다.")
+                info = ydl.process_ie_result(info, download=True)
+                raw = Path(ydl.prepare_filename(info))
+        except FetchError:
+            raise
+        except Exception as e:
+            msg = str(e)
+            if "DRM" in msg:
+                raise FetchError("DRM으로 보호된 음원이라 받을 수 없습니다.") from e
+            raise FetchError(f"이 링크에서 음원을 받지 못했습니다: {msg[:300]}") from e
+        title = _safe(info.get("title") or "stream")
+
+    report(0.85, "WAV로 변환 중")
+    wav = to_wav(raw, out_dir / f"{title}.wav")
+    raw.unlink(missing_ok=True)
+    report(1.0, "완료")
+    return wav, title

@@ -1,0 +1,111 @@
+"""음표 분석(실제 Basic Pitch 모델), 유사 샘플 검색·추천(학습 안 된 작은 CLAP 모델로 코드 경로),
+DAWproject 내보내기 구조 점검 테스트.   python tests/test_extras.py"""
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tracktool.audio_io import save_audio  # noqa: E402
+from tracktool.dawproject import check_dawproject, export_dawproject  # noqa: E402
+from tracktool.edit import EditOptions, Session, TrackSettings  # noqa: E402
+from tracktool.samples import (ClapEmbedder, bpm_match, build_index, key_match, load_index,  # noqa: E402
+                               recommend, search)
+
+SR = 44100
+
+
+def tone(freqs, sec, sr=SR, step=0.5):
+    t = np.arange(int(sr * step)) / sr
+    out = np.concatenate([0.3 * np.sin(2 * np.pi * f * t) * np.exp(-t * 3) for f in freqs])
+    return np.stack([out, out])[:, : int(sr * sec)]
+
+
+def run():
+    tmp = Path(tempfile.mkdtemp(prefix="tracktool_extra_"))
+    # 1) 음표 분석: A3 C4 E4 G4 A4 순서
+    mel = tmp / "melody.wav"
+    save_audio(tone([220.0, 261.63, 329.63, 392.0, 440.0] * 2, 5.0), SR, mel, "wav")
+    try:
+        from tracktool.notes import transcribe
+        r = transcribe(mel, tmp / "notes", bpm=120)
+        got = [p for _, _, p, _ in r["notes"]]
+        print(r["summary"].splitlines()[3:6])
+        assert {57, 60, 64, 67, 69} <= set(got), got
+        assert r["midi"].stat().st_size > 50 and r["png"].exists()
+        notes = r["notes"]
+    except ImportError:
+        print("Basic Pitch 미설치 → 음표 분석 건너뜀 (install_extra.bat)")
+        notes = [(0.0, 0.5, 57, 0.8), (0.5, 1.0, 60, 0.7)]
+
+    # 2) 샘플 색인·검색·추천 (작은 시험 CLAP 모델: 결과 품질이 아니라 코드 경로 검증)
+    from transformers import ClapAudioConfig, ClapConfig, ClapFeatureExtractor, ClapModel, ClapTextConfig
+    cfg = ClapConfig(text_config=ClapTextConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=2,
+                                                intermediate_size=64, vocab_size=100, projection_dim=16).to_dict(),
+                     audio_config=ClapAudioConfig(depths=[1, 1, 1, 1], num_attention_heads=[1, 1, 1, 1],
+                                                  patch_embeds_hidden_size=16, hidden_size=128,
+                                                  projection_dim=16).to_dict(), projection_dim=16)
+    emb = ClapEmbedder(model=ClapModel(cfg), processor=ClapFeatureExtractor(truncation="rand_trunc"))
+    sd = tmp / "samples"
+    t = np.arange(int(SR * 4)) / SR
+    kick = np.zeros_like(t)
+    for k in np.arange(0, 4, 0.5):
+        i = int(k * SR); n = int(0.12 * SR); tt = np.arange(n) / SR
+        kick[i:i + n] += np.sin(2 * np.pi * (50 + 90 * np.exp(-tt * 30)) * tt) * np.exp(-tt * 20)
+    save_audio(np.stack([kick, kick]) * 0.6, SR, sd / "Drums" / "kick_loop_120.wav", "wav")
+    save_audio(tone([220.0, 261.63, 329.63, 392.0] * 2, 4.0), SR, sd / "Keys" / "piano_Am_120.wav", "wav")
+    save_audio(tone([440.0], 0.5), SR, sd / "pluck_oneshot.wav", "wav")
+    save_audio(tone([155.56, 185.0, 233.08] * 3, 4.0), SR, sd / "pad_Ebm.wav", "wav")
+    infos, vecs = build_index(sd, tmp / "out", embedder=emb)
+    print("색인:", [(i.name, i.role, i.role_by, i.kind, i.bpm, i.key) for i in infos])
+    assert len(infos) == 4 and vecs.shape == (4, 16)
+    roles = {i.name: i.role for i in infos}
+    assert roles["kick_loop_120.wav"] == "drums" and roles["piano_Am_120.wav"] == "keys" and roles["pad_Ebm.wav"] == "pad"
+    infos2, _ = build_index(sd, tmp / "out", embedder=emb)  # 다시 해도 바뀐 파일만 계산
+    assert [i.path for i in infos2] == [i.path for i in infos]
+    li, lv = load_index(sd, tmp / "out")
+    res = search(sd / "Keys" / "piano_Am_120.wav", li, lv, embedder=emb, top_n=2)
+    assert res[0][0].name == "piano_Am_120.wav" and res[0][1] > 0.99, res  # 자기 자신이 1등
+    print("검색 1등:", res[0][0].name, f"{res[0][1]:.3f}")
+    assert key_match("A 단조", "C 장조")[0] == 0.85 and key_match("A 단조", "A 단조")[0] == 1.0
+    assert bpm_match(120, 60, "loop")[0] == 1.0 and bpm_match(120, 97, "loop")[0] == 0.0
+    recs = recommend(120, "A 단조", {"drums", "bass", "vocals"}, li, lv, song_clip=mel, embedder=emb)
+    for c in recs[:4]:
+        print(f"  추천 {c['sample'].name:22s} {c['score']:.2f}  {c['reason']}")
+    names = [c["sample"].name for c in recs]
+    assert names.index("piano_Am_120.wav") < names.index("pad_Ebm.wav"), "키가 맞는 건반이 다른 키 패드보다 앞"
+
+    # 3) DAWproject
+    stems = {}
+    for k, f in {"vocals": 440, "bass": 55, "drums": None}.items():
+        a = tone([f], 6.0, step=6.0) if f else np.stack([kick[: SR * 4]] * 2)
+        stems[k] = save_audio(a, SR, tmp / "stems" / f"{k}.wav", "float")
+    sess = Session(stems, {"vocals": TrackSettings(gain_db=-6, pan=-0.5, mute=True),
+                           "bass": TrackSettings(gain_db=3, solo=True)})
+    dp = export_dawproject(sess, tmp / "song.dawproject", EditOptions(start_sec=1, end_sec=4), bpm=118.5,
+                           notes={"vocals": notes}, title="시험 곡")
+    probs = check_dawproject(dp)
+    assert not probs, probs
+    with zipfile.ZipFile(dp) as z:
+        names = z.namelist()
+        root = ET.fromstring(z.read("project.xml"))
+    print("DAWproject 파일:", names)
+    tr = {t.get("name"): t for t in root.iter("Track")}
+    assert set(tr) == {"vocals", "bass", "drums", "vocals (MIDI)", "Master"}
+    v = tr["vocals"].find("Channel")
+    assert v.find("Mute").get("value") == "true" and abs(float(v.find("Pan").get("value")) - 0.25) < 1e-6
+    assert abs(float(v.find("Volume").get("value")) - 10 ** (-6 / 20)) < 1e-5
+    assert tr["bass"].find("Channel").get("solo") == "true"
+    assert root.find("Transport/Tempo").get("value") == "118.500"
+    clip_d = [float(c.get("duration")) for c in root.iter("Clip") if c.find("Audio") is not None]
+    assert all(abs(d - 3.0) < 1e-3 for d in clip_d), clip_d  # 1~4초 구간
+    print("DAWproject 구조 점검 통과 (트랙", len(tr), "개, 음표", len(list(root.iter("Note"))), "개)")
+    print("\n모든 테스트 통과. 결과 폴더:", tmp)
+
+
+if __name__ == "__main__":
+    run()
