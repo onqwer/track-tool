@@ -4,6 +4,8 @@
 import http.server
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -18,7 +20,7 @@ os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 from tracktool.fetch import FetchError, fetch, to_wav  # noqa: E402
 from tracktool import mega  # noqa: E402
-from tracktool.plan import MIX_FILE, STATS_FILE, apply_plan, load_stats, plan_markdown  # noqa: E402
+from tracktool.plan import MIX_FILE, STATS_FILE, apply_plan, choose_stems, load_stats, plan_markdown  # noqa: E402
 from tracktool.separate import CHUNK, STEM_KO, STEP, separate  # noqa: E402
 from fake_model import FakeModel  # noqa: E402
 
@@ -50,10 +52,11 @@ def check_separation(tmp: Path):
             assert keep == {"bass", "vocals", "drums"}, (sec, keep)   # 킥은 드럼과 겹치므로 빠짐
             kick = next(s for s in stats if s.name == "kick")
             assert "겹치는" in kick.reason and "strings" not in raw and "flute" not in raw, (kick, list(raw))
-            # 나머지 = 가짜 모델의 guitar 대역. 조각 이음매에서도 곡 전체를 한 번에 거른 값과 같아야 한다
+            # 원곡에서 고른 트랙을 빼면 가짜 모델의 guitar 대역만 남는다. 조각 이음매에서도 곡 전체를 한 번에 거른 값과 같아야 한다
             hz = np.fft.rfftfreq(mix.shape[1], 1 / 44100)
             want = np.fft.irfft(np.fft.rfft(mix) * ((hz >= 100) & (hz < 380)), n=mix.shape[1])
-            assert np.abs(load_audio(final["other"])[0] - want)[:, 44100:-44100].max() < 1e-3, sec
+            left = mix - sum(load_audio(raw[k])[0] * 2 for k in keep)
+            assert np.abs(left - want)[:, 44100:-44100].max() < 1e-3, sec
     print(plan_markdown(stats))
 
     out = tmp / "out33.30"
@@ -79,6 +82,9 @@ def check_separation(tmp: Path):
         save_audio(a / 2, 44100, g / f"{k}.flac", "flac")
     save_audio(song, 44100, g / MIX_FILE, "float")
     big = {k: g / f"{k}.flac" for k in ("vocals", "lead-vocal", "back-vocal", "bass")}
+    # 셋 다 같은 잡음이라 음색으로 주인을 가릴 수 없다. 여기서는 크기 계산만 보려고 되돌리기를 끈다(test_app이 따로 검사)
+    from tracktool import restore
+    real, restore.give_back = restore.give_back, lambda tracks, rest, *a: rest
     f4 = apply_plan(big, list(big), tmp / "big")
     t = {k: load_audio(p)[0] for k, p in f4.items()}
     corr = lambda a, b: float(np.sum(a * b) / np.sqrt(np.sum(a * a) * np.sum(b * b)))  # noqa: E731
@@ -87,6 +93,18 @@ def check_separation(tmp: Path):
     assert np.allclose(t["back-vocal"], 0.6 * back, atol=1e-3) and corr(t["vocals"], back) > 0.9  # 덜 뽑힌 코러스는 묶음에 남음
     only = load_audio(apply_plan(big, ["lead-vocal", "bass"], tmp / "big")["lead-vocal"])[0]  # 묶음 없이 골라도
     assert np.abs(only - lead).max() < 0.01
+    restore.give_back = real
+
+    # '건반' 묶음에 다른 악기 둘이 들어 있으면 따로 두고, 하나뿐이면 묶음을 쓴다
+    def pick(parts):
+        x = np.stack([*parts.values()]).reshape(len(parts), -1).astype(np.float64)
+        mix, fr = x[-1], lambda v: np.sqrt((v[:, : v.shape[1] // 4410 * 4410].reshape(len(v), -1, 4410) ** 2).mean(-1))
+        x = x[:-1]
+        st = choose_stems(list(parts)[:-1], x @ x.T, x @ mix, float(mix @ mix), fr(x), fr(mix[None])[0], mix.size // 2)
+        return {s.name for s in st if s.keep}
+    assert pick({"keys": lead + bass, "piano": lead, "harpsichord": bass, "mix": lead + bass}) == {"piano", "harpsichord"}
+    assert pick({"keys": lead, "piano": lead, "digital-piano": 0.9 * lead, "mix": lead + bass}) == {"keys"}
+    assert pick({"vocals": lead + back, "lead-vocal": lead, "back-vocal": back, "mix": lead + back}) == {"vocals"}
 
     # 예전 작업(판단 표 없음)도 소리에서 같은 표를 다시 만든다
     final, raw, stats = separate(make_song(tmp / "old.wav"), tmp / "old", model=FakeModel())
@@ -177,6 +195,7 @@ def serve(directory: Path):
 
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_auto_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
     check_separation(tmp)
     check_model(tmp)
     song_wav = tmp / "song.wav"

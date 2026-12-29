@@ -4,6 +4,8 @@
 """
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -44,6 +46,7 @@ def make_song(path: Path, sr=44100, sec=12.0, bpm=120):
 
 def run(real=False):
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_test_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
     song = tmp / "song.wav"
     make_song(song)
     print("시험 음원:", song)

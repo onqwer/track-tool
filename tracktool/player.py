@@ -6,6 +6,7 @@ Gradio의 오디오 상자는 화면을 열 때 모든 트랙의 원본 WAV를 �
 from __future__ import annotations
 
 import html
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,7 +23,7 @@ SKIP_FROM = 3               # 앞의 무음이 이보다 길면 소리가 나는
 MP3_LEVEL = 0.4             # 192kbps
 
 
-def _url(path: Path) -> str:
+def file_url(path: Path) -> str:
     return f"/gradio_api/file={quote(str(path.resolve()).replace(os.sep, '/'), safe='/')}?v={path.stat().st_mtime_ns}"
 
 
@@ -65,15 +66,26 @@ def player_html(label: str, wav: str | os.PathLike, listen_dir: Path) -> str:
         note, at = f"{start // 60}:{start % 60:02d}부터 소리가 나서 거기서 재생을 시작해요.", f"#t={start}"
     name = html.escape(label)
     return (f'<div class="tt-player"><div class="tt-head"><b>{name}</b>'
-            f'<a href="{_url(wav)}" download="{html.escape(wav.name)}">원본 받기</a></div>{_wave_svg(audio)}'
-            f'<audio controls preload="none" aria-label="{name} 재생" src="{_url(mp3)}{at}"></audio>'
+            f'<a href="{file_url(wav)}" download="{html.escape(wav.name)}">원본 받기</a></div>{_wave_svg(audio)}'
+            f'<audio controls preload="none" aria-label="{name} 재생" src="{file_url(mp3)}{at}"></audio>'
             + (f"<small>{note}</small>" if note else "") + "</div>")
+
+
+def mp3_path(work_dir: str | os.PathLike, index: int, wav: str | os.PathLike) -> Path:
+    # 불러온 트랙은 폴더가 달라도 파일 이름이 같을 수 있어 트랙마다 폴더를 나눈다
+    return Path(work_dir) / "stems" / "listen" / f"{index:02d}" / f"{Path(wav).stem}.mp3"
+
+
+def score_html(score: dict, labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike) -> str:
+    """노트 보기 자리. 그리는 일은 assets/score.js가 한다."""
+    d = Path(work_dir)
+    audio = {"": file_url(d / "score_mix.mp3")} | {k: file_url(mp3_path(d, i, p)) for i, (k, p) in enumerate(stems.items())}
+    conf = {"data": file_url(d / "score.json"), "audio": audio, "labels": labels, "dir": d.name}
+    return f'<div class="tt-score" data-conf="{html.escape(json.dumps(conf, ensure_ascii=False))}"></div>'
 
 
 def players(labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike) -> list[str]:
     """트랙 순서대로 플레이어 HTML. 듣기용 파일은 작업 폴더의 stems/listen에 둔다."""
-    listen = Path(work_dir) / "stems" / "listen"
-    # 불러온 트랙은 폴더가 달라도 파일 이름이 같을 수 있어 트랙마다 폴더를 나눈다
-    jobs = [(labels[n], p, listen / f"{i:02d}") for i, (n, p) in enumerate(stems.items())]
+    jobs = [(labels[n], p, mp3_path(work_dir, i, p).parent) for i, (n, p) in enumerate(stems.items())]
     with ThreadPoolExecutor(4) as ex:
         return list(ex.map(lambda j: player_html(*j), jobs))

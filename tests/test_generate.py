@@ -4,6 +4,8 @@ import http.server
 import json
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -58,6 +60,7 @@ def fake_server(wav: Path, calls: list):
 
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_gen_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
     t = np.arange(44100 * 12) / 44100
     save_audio(np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2), 44100, tmp / "fake.wav", "wav")
     calls = []

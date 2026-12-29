@@ -2,13 +2,15 @@
 from pathlib import Path
 
 ICON = Path(__file__).parent / "assets" / "icon.png"
+SCORE_JS = (Path(__file__).parent / "assets" / "score.js").read_text(encoding="utf-8")
 
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
         '<link rel="apple-touch-icon" href="/pwa_icon/192">'
         # 트랙 하나를 재생하면 듣던 트랙은 멈춘다
         '<script>document.addEventListener("play",e=>document.querySelectorAll(".tt-player audio")'
-        '.forEach(a=>{if(a!==e.target)a.pause()}),true)</script>')
+        '.forEach(a=>{if(a!==e.target)a.pause()}),true)</script>'
+        f'<script>{SCORE_JS}</script>')
 
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
@@ -19,6 +21,16 @@ input[type=range] { touch-action: pan-y; }
 .tt-player .tt-wave path { stroke: #f97316; stroke-width: .6; fill: none; }
 .tt-player audio { display: block; width: 100%; height: 44px; }
 .tt-player small { display: block; margin-top: 4px; }
+/* 노트 보기 */
+.tt-score button { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color-primary);
+  background: var(--button-secondary-background-fill); color: var(--button-secondary-text-color); font-size: 13px; min-height: 36px; white-space: nowrap; }
+.tt-score .tt-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+.tt-score button[aria-pressed=true] { background: #f97316; border-color: #f97316; color: #111827; }
+.tt-score .tt-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.tt-score .tt-roll { position: relative; overflow-x: auto; overflow-y: hidden; background: #111827; border-radius: 6px; }
+.tt-score .tt-roll canvas { position: sticky; left: 0; display: block; }
+#tt-note-sel, #tt-mix-ask, #tt-mix-out { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+  opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
   margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }

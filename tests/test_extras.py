@@ -1,6 +1,8 @@
 """음표 분석(실제 Basic Pitch 모델), 유사 샘플 검색·추천(학습 안 된 작은 CLAP 모델로 코드 경로),
 DAWproject 내보내기 구조 점검 테스트.   python tests/test_extras.py"""
 import sys
+import atexit
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -10,10 +12,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tracktool.audio_io import save_audio  # noqa: E402
+from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 from tracktool.dawproject import check_dawproject, export_dawproject  # noqa: E402
 from tracktool.edit import EditOptions, Session, TrackSettings  # noqa: E402
 from tracktool.notes import NotesUnavailable, transcribe  # noqa: E402
+from tracktool.score import build_score, load_score, move_notes, notes_by_track  # noqa: E402
 from tracktool.samples import (ClapEmbedder, bpm_match, build_index, key_match, load_index,  # noqa: E402
                                recommend, search)
 
@@ -28,6 +31,7 @@ def tone(freqs, sec, sr=SR, step=0.5):
 
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_extra_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
     # 1) 음표 분석: A3 C4 E4 G4 A4 순서
     mel = tmp / "melody.wav"
     save_audio(tone([220.0, 261.63, 329.63, 392.0, 440.0] * 2, 5.0), SR, mel, "wav")
@@ -41,6 +45,38 @@ def run():
     except NotesUnavailable:
         print("Basic Pitch 미설치 → 음표 분석 건너뜀 (install_extra.bat)")
         notes = [(0.0, 0.5, 57, 0.8), (0.5, 1.0, 60, 0.7), (1.5, 2.0, 64, 0.7)]
+
+    # 1-2) 노트 보기: 자료 만들기 → 음표 하나를 다른 트랙으로 옮기기
+    d = tmp / "song"
+    tt = np.arange(SR * 8) / SR
+    note = lambda f, a, b: 0.25 * np.sin(2 * np.pi * f * tt) * ((tt >= a) & (tt < b)) * np.exp(-np.maximum(tt - a, 0))  # noqa: E731
+    lead, stray = sum(note(f, i, i + 0.9) for i, f in enumerate([440.0, 523.25, 659.25, 523.25] * 2)), note(1046.5, 2, 2.9)
+    low = sum(note(f, i * 2, i * 2 + 1.9) for i, f in enumerate([220.0, 174.61, 130.81, 196.0]))
+    song = {"synth": lead, "bass": low + stray, "drums": 0.2 * np.sin(2 * np.pi * 60 * tt) * np.exp(-(tt % 0.5) * 25)}
+    paths = {k: str(save_audio(np.stack([v, v]), SR, d / "stems" / f"{k}.wav", "float")) for k, v in song.items()}
+    try:
+        s = build_score(paths, d)
+        assert load_score(paths, d) == s and (d / "score_mix.mp3").exists() and not notes_by_track(s).get("drums")
+        pick = [i for i, n in enumerate(s["notes"]) if n["t"] == "bass" and n["p"] == 84 and abs(n["s"] - 2) < 0.1]
+        assert pick, s["notes"]
+        s2, changed = move_notes(paths, d, pick, "synth")
+        assert changed == {"synth", "bass"} and s2["notes"][pick[0]]["t"] == "synth" and load_score(paths, d) == s2
+        now = {k: load_audio(p)[0][0] for k, p in paths.items()}
+        assert np.abs(now["synth"] + now["bass"] - lead - low - stray).max() < 1e-4  # 합은 그대로
+        left = np.sum((now["bass"] - low) ** 2) / np.sum(stray ** 2)
+        assert left < 0.1 and np.sum((now["synth"] - lead - stray) ** 2) / np.sum(stray ** 2) < 0.1, left
+        for bad in (([], "synth"), (pick, "synth"), ([0], "없음")):
+            try:
+                move_notes(paths, d, *bad)
+            except ValueError:
+                continue
+            raise AssertionError(bad)
+        gone, _ = move_notes(paths, d, pick, None)  # 지우기
+        after = load_audio(paths["synth"])[0][0]
+        assert len(gone["notes"]) == len(s["notes"]) - 1 and np.sum((after - lead) ** 2) / np.sum(stray ** 2) < 0.1
+        print(f"노트 보기: 음표 {len(s['notes'])}개, 화음 {[c['n'] for c in s['easy']]}, 옮기고 남은 소리 {left:.1%}")
+    except NotesUnavailable:
+        print("Basic Pitch 미설치 → 노트 보기 건너뜀")
 
     # 2) 샘플 색인·검색·추천 (작은 시험 CLAP 모델: 결과 품질이 아니라 코드 경로 검증)
     from transformers import ClapAudioConfig, ClapConfig, ClapFeatureExtractor, ClapModel, ClapTextConfig

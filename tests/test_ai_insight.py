@@ -4,6 +4,8 @@
 import json
 import subprocess
 import sys
+import atexit
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -39,6 +41,7 @@ def plucks(sec=10, rev=0.0, drive=0.0, decay=25.0):
 
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_ai_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
     tracks = ["drums", "bass", "other", "vocals"]
     cur = {"tracks": {k: {"gain_db": 0, "pan": 0, "mute": False, "solo": False} for k in tracks}}
 

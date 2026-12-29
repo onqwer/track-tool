@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -17,9 +18,10 @@ from .audio_io import load_audio, save_audio
 
 MERGE_TARGET = "other"
 MIX_FILE = "_mix.wav"
-STATS_FILE = "_plan.json"
+STATS_FILE = "_plan2.json"  # 고르는 규칙이 바뀌면 이름을 바꿔 다시 계산하게 한다
 RAW_GAIN = 0.5        # 고를 수 있는 전체 트랙(raw)은 FLAC이라 1을 넘으면 잘리므로 절반 크기로 저장
 FRAME_SEC = 0.1
+MAX_GROW = 3.0        # 작게 나온 트랙을 키우는 한도(배). 근거 없이 정한 안전값
 MAX_AUTO = 15         # '나머지'까지 16트랙 (화면의 줄 수)
 MIN_GAIN = 0.01       # 남은 소리를 원곡의 1% 이상 줄여야 따로 둠
 MIN_ACTIVE = 0.05     # 곡의 5% 이상에서 들려야 따로 둠
@@ -37,6 +39,10 @@ CHILDREN = {
     "wind": ["brass", "woodwind", "trumpet", "trombone", "french-horn", "tuba", "saxophone", "flute", "clarinet", "oboe",
              "bassoon", "harmonica"],
 }
+SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
+# 세부가 서로 다른 악기인 묶음. 보컬·드럼의 세부는 한 연주의 부분이라 자동으로는 쪼개지 않는다
+NO_BASS = {"bass", "drums", "kick", "snare", "hh", "toms", "vocals", "lead-vocal", "back-vocal"}  # 베이스를 빼지 않는 트랙
+MIXED = ("percussion", "guitar", "keys", "bowed_strings", "wind")
 PARENT = {c: p for p, cs in CHILDREN.items() for c in cs}
 
 
@@ -70,6 +76,12 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
         if up in names and gain[names.index(up)] >= PARENT_BIAS * gain[i]:
             i = names.index(up)
         kept.append(i)
+    kept = _split_mixed(names, kept, gram, dot, energy, active)
+    # 신디 베이스는 '신스' 안에도 들어 있어 겹친다고 빠지기 쉽다. 베이스는 곡의 기둥이라 들리면 늘 따로 두고,
+    # 겹친 만큼은 apply_plan이 다른 트랙에서 뺀다
+    b = names.index("bass") if "bass" in names else -1
+    if b >= 0 and b not in kept and active[b] >= MIN_ACTIVE and own[b] >= MIN_GAIN * energy:
+        kept = kept[:MAX_AUTO - 1] + [b]
 
     stats = []
     for i, k in enumerate(names):
@@ -87,6 +99,26 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
         rms = 10 * np.log10(max(own[i] / (2 * samples), 1e-18))
         stats.append(StemStat(k, round(float(share), 4), round(float(active[i]), 3), round(float(rms), 1), i in kept, why))
     return sorted(stats, key=lambda s: -s.share)
+
+
+def _split_mixed(names, kept, gram, dot, energy, active) -> list[int]:
+    """묶음 하나에 다른 악기가 둘 이상 들어 있으면 묶음 대신 그 악기들을 따로 둔다(피아노+기타가 '건반'이 되는 것 방지).
+    원곡에서 설명하지 못하는 소리가 1% 넘게 늘면 묶음을 그대로 둔다."""
+    left = lambda ks: energy - 2 * dot[ks].sum() + gram[np.ix_(ks, ks)].sum()  # noqa: E731
+    for up in MIXED:
+        if up not in names or names.index(up) not in kept:
+            continue
+        p = names.index(up)
+        inside = [names.index(c) for c in CHILDREN[up] if c in names]
+        base, pick = [k for k in kept if k != p and k not in inside], []
+        while len(base) + len(pick) < MAX_AUTO:
+            rest = [(left(base + pick) - left(base + pick + [c]), c) for c in inside if c not in pick and active[c] >= MIN_ACTIVE]
+            if not rest or max(rest)[0] < MIN_GAIN * energy:
+                break
+            pick.append(max(rest)[1])
+        if len(pick) >= 2 and left(base + pick) <= left(kept) + MIN_GAIN * energy:
+            kept = base + pick
+    return kept
 
 
 def save_stats(stats: list[StemStat], raw_dir: str | os.PathLike) -> None:
@@ -123,6 +155,7 @@ def load_stats(raw: dict[str, str | os.PathLike]) -> list[StemStat]:
 
 def mark_kept(stats: list[StemStat], kept) -> None:
     """실제로 따로 둔 트랙에 맞춰 판단 표를 고친다."""
+    kept = {SPLIT_NAME.sub("", k) for k in kept}  # 겹으로 나눈 트랙(synth-1…)은 원래 트랙을 따로 둔 것
     for s in stats:
         if (s.name in kept) != s.keep:
             s.keep, s.reason = s.name in kept, "직접 바꿈"
@@ -141,6 +174,13 @@ def _split_groups(tracks: dict[str, np.ndarray], mix: np.ndarray) -> None:
     모델은 세부 트랙을 원곡보다 크게 내놓기도 한다(실제 곡에서 리드 보컬이 1.9배). 그대로 빼면 묶음에
     세부 트랙이 뒤집힌 소리로 남는다. 그래서 원곡에 맞는 크기보다 크면 줄이고, 묶음에서 빼는 양은
     묶음 안에 실제로 든 만큼을 넘지 않게 한다. 어느 경우에도 남는 차이는 '나머지'로 가서 합은 원곡이다."""
+    bass = tracks.get("bass")
+    if bass is not None:
+        for k in tracks:
+            if k not in NO_BASS:
+                share = float(_fit([bass], tracks[k])[0])
+                if share > 0.3:  # 우연히 비슷한 정도가 아니라 실제로 들어 있을 때만
+                    tracks[k] = tracks[k] - bass * np.float32(min(share, 1))
     children = [k for k in tracks if k in PARENT]
     if not children:
         return
@@ -157,6 +197,25 @@ def _split_groups(tracks: dict[str, np.ndarray], mix: np.ndarray) -> None:
             tracks[c] = tracks[c] * np.float32(max(size[c], 0))
 
 
+def _grow(tracks: dict[str, np.ndarray], mix: np.ndarray) -> None:
+    """모델이 원곡보다 작게 내놓은 트랙을 원곡에 맞는 크기로 키운다.
+
+    그대로 두면 모자란 만큼 같은 악기가 '나머지'에도 남는다(실제 곡에서 신스가 절반 이하로 나옴).
+    드럼과 킥처럼 서로 겹치는 트랙을 함께 고른 경우는 크기를 가를 수 없어 건드리지 않는다."""
+    if not tracks:
+        return
+    for k, size in zip(list(tracks), _fit(list(tracks.values()), mix)):
+        family = {PARENT.get(k), *CHILDREN.get(k, [])} | set(CHILDREN.get(PARENT.get(k), [])) - {k}
+        if size > 1 and not family & set(tracks):
+            tracks[k] = tracks[k] * np.float32(min(size, MAX_GROW))
+
+
+def _rivals(raw, tracks) -> dict[str, np.ndarray]:
+    """따로 두지 않기로 한 악기. 그 소리는 다른 트랙에 주지 말고 '나머지'에 남겨야 한다."""
+    family = {x for k in tracks for x in (k, PARENT.get(k), *CHILDREN.get(k, []), *CHILDREN.get(PARENT.get(k), []))}
+    return {s.name: load_audio(raw[s.name])[0] / RAW_GAIN for s in load_stats(raw) if s.keep and s.name not in family}
+
+
 def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str | os.PathLike) -> dict[str, Path]:
     """keep의 트랙을 out_dir에 저장하고, 원곡에서 그 트랙들을 뺀 소리를 '나머지'로 저장한다(raw는 그대로 둠)."""
     out_dir = Path(out_dir)
@@ -168,8 +227,12 @@ def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str 
         tracks[k] = a / RAW_GAIN
     rest, sr = load_audio(Path(next(iter(raw.values()))).parent / MIX_FILE if raw else out_dir / "raw" / MIX_FILE)
     _split_groups(tracks, rest)
+    _grow(tracks, rest)
     for a in tracks.values():
         rest = rest - a
+    if tracks:
+        from .restore import give_back
+        rest = give_back(tracks, rest, sr, _rivals(raw, tracks))
     for old in out_dir.glob("*.wav"):
         old.unlink()
     return {k: save_audio(a, sr, out_dir / f"{k}.wav", fmt="float") for k, a in {**tracks, MERGE_TARGET: rest}.items()}
