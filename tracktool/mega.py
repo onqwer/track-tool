@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -37,10 +38,18 @@ class ModelError(Exception):
     pass
 
 
+def default_folder() -> Path:
+    """모델을 두는 곳: 환경변수 TRACKTOOL_MODELS, 없으면 프로그램 폴더 안의 models."""
+    if os.environ.get("TRACKTOOL_MODELS"):
+        return Path(os.environ["TRACKTOOL_MODELS"])
+    home = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    return (home.parent if home.is_file() else home) / "models"
+
+
 def cached_model(model_dir: str | os.PathLike | None = None, progress=None, url: str = URL, sha256: str = SHA256,
                  size: int = SIZE) -> Path:
     """모델 파일 경로. 없으면 받아서 해시를 확인한다(중간에 끊기면 다음에 이어 받음)."""
-    folder = Path(model_dir) if model_dir else Path.home() / ".cache" / "tracktool"
+    folder = Path(model_dir) if model_dir else default_folder()
     path = folder / url.rsplit("/", 1)[-1]
     if path.is_file():
         return path

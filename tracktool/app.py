@@ -31,7 +31,6 @@ from .separate import STEM_KO, pick_device, separate
 
 MAX_TRACKS = MAX_AUTO + 1  # '나머지' 트랙까지
 OUTPUT_ROOT = Path(os.environ.get("TRACKTOOL_OUTPUT", Path.cwd() / "output"))
-MODEL_DIR = os.environ.get("TRACKTOOL_MODELS")  # 오프라인용 모델 폴더(선택)
 
 
 def _label(name: str) -> str:
@@ -95,7 +94,7 @@ def do_separate(file, device="auto", progress=gr.Progress()):
         gr.Warning("NVIDIA 그래픽카드를 못 쓰고 있어 오래 걸려요. install_gpu.bat을 한 번 실행하면 훨씬 빨라집니다.")
     out = _new_dir(Path(file).stem)
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device, model_dir=MODEL_DIR,
+        stems, raw, stats = separate(file, out / "stems", device=device,
                                      progress=lambda f, m: progress(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))

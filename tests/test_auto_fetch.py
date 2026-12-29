@@ -82,6 +82,15 @@ def check_model(tmp: Path):
     assert len(mega.STEMS) == 53 and sum(mega.BANDS) == 1025 and STEP * 2 == CHUNK
     assert {("vocals" if s == "vocal" else s) for s in mega.STEMS} - {"strings"} == set(STEM_KO) - {"other"}
 
+    # 모델 위치: 기본은 프로그램 폴더 안의 models, 환경변수가 있으면 그곳
+    old = os.environ.pop("TRACKTOOL_MODELS", None)
+    assert mega.default_folder() == Path(__file__).resolve().parents[1] / "models"
+    os.environ["TRACKTOOL_MODELS"] = str(tmp / "else")
+    assert mega.default_folder() == tmp / "else"
+    del os.environ["TRACKTOOL_MODELS"]
+    if old is not None:
+        os.environ["TRACKTOOL_MODELS"] = old
+
     # 모델 받기: 이어받기, 해시 확인 (내 PC 안 임시 서버)
     import hashlib
     data = np.random.default_rng(0).bytes(3_000_000)

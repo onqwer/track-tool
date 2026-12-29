@@ -30,8 +30,8 @@
    - `install_gen.bat` — 곡 생성(ACE-Step 1.5). Git이 필요하고, 설치 후 `start_gen.bat`을 켜 둔 채로 씁니다. 아래 '곡 생성' 참고.
    - `install_gpu.bat` — NVIDIA 그래픽카드로 분리 가속(강력 추천). 주소는 https://pytorch.org/get-started/locally/ 에서 내 CUDA 버전에 맞게 바꿀 수 있어요.
 
-처음 쓸 때 한 번만 받는 모델: 분리 모델 약 1.4GB (`%USERPROFILE%\.cache\tracktool`), 악기 추정 약 350MB, CLAP 약 800MB (`%USERPROFILE%\.cache\huggingface`).
-오프라인 PC는 이 두 폴더를 복사해 두면 됩니다.
+처음 쓸 때 한 번만 받는 모델: 분리 모델 약 1.4GB (이 폴더 안의 `models`), 악기 추정 약 350MB, CLAP 약 800MB (`%USERPROFILE%\.cache\huggingface`).
+오프라인 PC는 이 두 폴더를 복사해 두면 됩니다. 분리 모델을 다른 곳에 두려면 환경변수 `TRACKTOOL_MODELS` 에 폴더 경로를 넣으세요.
 
 ## 실행
 
