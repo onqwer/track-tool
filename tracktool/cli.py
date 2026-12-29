@@ -1,7 +1,7 @@
 """명령줄 사용법:
   python -m tracktool app                       # 화면(웹 UI) 실행
   python -m tracktool fetch "https://링크" [-o output]          # 스트리밍 링크에서 음원 받기
-  python -m tracktool separate 노래.mp3 [-m auto|htdemucs|htdemucs_6s|htdemucs_ft|hpss] [-o output]
+  python -m tracktool separate 노래.mp3 [-o output] [--keep vocals drums]
   python -m tracktool analyze 트랙.wav [--plots 폴더]
   python -m tracktool mix 트랙폴더 -o mix.mp3 [--gain vocals=-6] [--pan bass=-0.3] [--mute drums] [--solo vocals]
                          [--start 10 --end 40 --fade-in 1 --fade-out 2 --semitones -2 --tempo 0.9]
@@ -32,10 +32,9 @@ def main(argv=None):
 
     s = sub.add_parser("separate", help="트랙 분리")
     s.add_argument("input")
-    s.add_argument("-m", "--method", default="auto")
     s.add_argument("-o", "--out", default="output")
     s.add_argument("--device", default="auto")
-    s.add_argument("--shifts", type=int, default=1)
+    s.add_argument("--keep", nargs="*", help="따로 둘 트랙 이름(예: vocals drums kick). 안 쓰면 자동")
     s.add_argument("--model-dir", default=None)
 
     fe = sub.add_parser("fetch", help="스트리밍 링크에서 음원 받기")
@@ -78,17 +77,22 @@ def main(argv=None):
         return 0
 
     if args.cmd == "separate":
-        from .separate import separate, separate_auto
+        from .mega import ModelError
+        from .plan import apply_plan, plan_markdown
+        from .separate import separate
         out = Path(args.out) / Path(args.input).stem
         prog = lambda f, msg: print(f"\r[{f * 100:5.1f}%] {msg}", end="", flush=True)  # noqa: E731
-        if args.method == "auto":
-            from .plan import plan_markdown
-            res, _raw, stats = separate_auto(args.input, out, device=args.device, shifts=args.shifts,
-                                             model_dir=args.model_dir, progress=prog)
-            print("\n" + plan_markdown(stats))
-        else:
-            res = separate(args.input, out, method=args.method, device=args.device, shifts=args.shifts,
-                           model_dir=args.model_dir, progress=prog)
+        try:
+            res, raw, stats = separate(args.input, out, device=args.device, model_dir=args.model_dir, progress=prog)
+        except ModelError as e:
+            print("\n" + str(e), file=sys.stderr)
+            return 1
+        print("\n" + plan_markdown(stats))
+        if args.keep:
+            missing = [k for k in args.keep if k not in raw]
+            if missing:
+                print("이 곡에서 찾지 못한 트랙:", ", ".join(missing), file=sys.stderr)
+            res = apply_plan(raw, args.keep, out)
         print()
         for k, v in res.items():
             print(f"{k}: {v}")

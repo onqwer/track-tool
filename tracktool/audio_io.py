@@ -54,24 +54,5 @@ def save_audio(audio: np.ndarray, sr: int, path: str | os.PathLike, fmt: str = "
         return path
     audio = np.clip(audio, -1.0, 1.0)
     container, subtype = EXPORT_FORMATS[fmt]
-    if fmt == "mp3":
-        try:
-            sf.write(str(path), audio.T, sr, format=container, subtype=subtype)
-            return path
-        except Exception:
-            return _save_mp3_lameenc(audio, sr, path)
     sf.write(str(path), audio.T, sr, format=container, subtype=subtype)
-    return path
-
-
-def _save_mp3_lameenc(audio: np.ndarray, sr: int, path: Path) -> Path:
-    import lameenc  # Demucs 설치 시 함께 설치됨
-    stereo = to_stereo(audio)
-    pcm = (stereo.T * 32767).astype("<i2").tobytes()
-    enc = lameenc.Encoder()
-    enc.set_bit_rate(320)
-    enc.set_in_sample_rate(sr)
-    enc.set_channels(2)
-    enc.set_quality(2)
-    path.write_bytes(enc.encode(pcm) + enc.flush())
     return path

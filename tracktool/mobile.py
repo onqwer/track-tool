@@ -10,8 +10,18 @@ HEAD = ('<meta name="theme-color" content="#1f2937">'
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
 input[type=range] { touch-action: pan-y; }
+/* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
+#tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
+  margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }
+#tt-jobs .tt-job { background: #1f2937; color: #f9fafb; font-size: 14px; line-height: 1.5; padding: 10px 16px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom)); overflow-wrap: anywhere; }
+#tt-jobs .tt-job b { color: inherit; }
+#tt-jobs .bar { height: 6px; margin-top: 6px; border-radius: 3px; background: #4b5563; overflow: hidden; }
+#tt-jobs .bar i { display: block; height: 100%; border-radius: 3px; background: #f97316; transition: width .5s; }
+#tt-jobs .bar i.wait { width: 100%; opacity: .5; }
+.gradio-container .main.fillable { padding-bottom: 96px !important; }
 @media (max-width: 640px) {
-  .gradio-container .main.fillable { padding: 12px !important; }
+  .gradio-container .main.fillable { padding: 12px 12px 96px !important; }
   /* 16px보다 작으면 아이폰·아이패드가 입력할 때 화면을 확대한다 */
   .gradio-container input:not([type=range]):not([type=checkbox]), .gradio-container textarea { font-size: 16px !important; }
   .gradio-container input[type=checkbox] { width: 22px; height: 22px; }

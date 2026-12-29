@@ -1,27 +1,39 @@
-"""트랙(스템) 분리. 기본은 Meta의 Demucs(MIT 라이선스), 모델 없이 쓰는 HPSS 분리도 지원."""
+"""트랙(스템) 분리. MVSep Mega 53 모델로 53가지 소리를 찾은 뒤, 곡에 있는 악기만 겹치지 않게 골라 저장한다."""
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
 from .audio_io import load_audio, save_audio, to_stereo
+from .plan import FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems
 
-# 이름: (설명, 결과 트랙)
-METHODS = {
-    "auto": ("자동 — 곡을 분석해 필요한 트랙만 분리 (추천)", []),
-    "htdemucs": ("Demucs 4트랙 (보컬·드럼·베이스·기타) — 기본", ["drums", "bass", "other", "vocals"]),
-    "htdemucs_6s": ("Demucs 6트랙 (+기타·피아노)", ["drums", "bass", "other", "vocals", "guitar", "piano"]),
-    "htdemucs_ft": ("Demucs 4트랙 고품질 (4배 느림)", ["drums", "bass", "other", "vocals"]),
-    "hpss": ("모델 없이 빠른 분리 (화성음/타악음 2트랙)", ["harmonic", "percussive"]),
-}
-
+# 트랙 이름: 한글 이름 (화면에 나오는 순서)
 STEM_KO = {
-    "drums": "드럼", "bass": "베이스", "other": "기타 반주", "vocals": "보컬",
-    "guitar": "기타", "piano": "피아노", "harmonic": "화성음", "percussive": "타악음",
+    "vocals": "보컬", "lead-vocal": "리드 보컬", "back-vocal": "코러스",
+    "drums": "드럼", "kick": "킥", "snare": "스네어", "hh": "하이햇", "toms": "탐",
+    "percussion": "타악기", "congas": "콩가", "tambourine": "탬버린", "triangle": "트라이앵글", "timpani": "팀파니",
+    "bells": "벨", "glockenspiel": "글로켄슈필", "marimba": "마림바", "wind-chimes": "윈드차임",
+    "bass": "베이스", "double-bass": "콘트라베이스",
+    "guitar": "기타", "acoustic-guitar": "통기타", "electric-guitar": "일렉 기타",
+    "ukulele": "우쿨렐레", "mandolin": "만돌린", "banjo": "밴조", "dobro": "도브로", "sitar": "시타르", "harp": "하프",
+    "keys": "건반", "piano": "피아노", "digital-piano": "디지털 피아노", "organ": "오르간", "harpsichord": "하프시코드",
+    "accordion": "아코디언", "synth": "신스",
+    "bowed_strings": "현악기", "violin": "바이올린", "viola": "비올라", "cello": "첼로",
+    "wind": "관악기", "brass": "금관악기", "trumpet": "트럼펫", "trombone": "트롬본", "french-horn": "호른", "tuba": "튜바",
+    "woodwind": "목관악기", "saxophone": "색소폰", "flute": "플루트", "clarinet": "클라리넷", "oboe": "오보에",
+    "bassoon": "바순", "harmonica": "하모니카",
+    "other": "나머지",
 }
+# 모델의 strings는 기타·우쿨렐레까지 합친 묶음이라 다른 트랙과 늘 겹친다. 쓰지 않는다.
+SKIP = {"strings"}
+RENAME = {"vocal": "vocals"}
+
+CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
+STEP = CHUNK // 2
 
 ProgressCB = Callable[[float, str], None]
 
@@ -30,123 +42,125 @@ def pick_device(device: str = "auto") -> str:
     import torch
     if device != "auto":
         return device
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def _load_demucs(name: str, model_dir: str | None):
-    from demucs.pretrained import get_model
-    repo = Path(model_dir) if model_dir else None
-    # model_dir 안에 받아 둔 모델 파일이 있으면 인터넷 없이 불러온다
-    if repo is not None and not repo.is_dir():
-        repo = None
-    model = get_model(name, repo=repo)
-    model.eval()
-    return model
-
-
-def separate(
-    path: str | os.PathLike,
-    out_dir: str | os.PathLike,
-    method: str = "htdemucs",
-    device: str = "auto",
-    shifts: int = 1,
-    model_dir: str | None = None,
-    progress: ProgressCB | None = None,
-    model=None,
-) -> dict[str, Path]:
-    """음원을 분리해 out_dir에 트랙별 WAV(32비트 float)로 저장하고 {트랙이름: 경로}를 돌려준다.
-
-    model 인자는 테스트용(이미 불러온 Demucs 모델을 직접 넘길 때).
-    """
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    report = progress or (lambda p, m: None)
-
-    if method == "hpss":
-        return _separate_hpss(path, out_dir, report)
-    if method == "auto":
-        return separate_auto(path, out_dir, device=device, shifts=shifts, model_dir=model_dir,
-                             progress=progress, model=model)[0]
-
+def _blocks(model, mix: np.ndarray):
+    """긴 곡을 겹쳐 가며 분리해 (시작 위치, 트랙×2×샘플) 조각을 차례로 내놓는다. 곡 길이와 상관없이 메모리를 일정하게 쓴다."""
     import torch
-    from demucs.apply import apply_model
-
-    report(0.02, "모델 불러오는 중 (처음 한 번은 다운로드)")
-    if model is None:
-        model = _load_demucs(method, model_dir)
-    dev = pick_device(device)
-
-    report(0.08, "음원 읽는 중")
-    audio, sr = load_audio(path, sr=model.samplerate)
-    audio = to_stereo(audio) if model.audio_channels == 2 else audio[:1]
-    wav = torch.from_numpy(audio)
-
-    ref = wav.mean(0)
-    mean, std = ref.mean(), ref.std()
-    if std < 1e-8:
-        std = torch.tensor(1.0)
-    wav_n = (wav - mean) / std
-
-    n_models = len(getattr(model, "models", [model]))
-
-    def cb(d: dict):
-        length = d.get("audio_length") or wav.shape[-1]
-        frac = (d.get("model_idx_in_bag", 0) + d.get("segment_offset", 0) / max(length, 1)) / n_models
-        report(0.1 + 0.85 * min(frac, 1.0), "트랙 분리 중")
-
-    with torch.no_grad():
-        sources = apply_model(model, wav_n[None], device=dev, shifts=shifts, split=True,
-                              overlap=0.25, progress=False, callback=cb)[0]
-    sources = sources * std + mean
-
-    report(0.96, "트랙 저장 중")
-    result: dict[str, Path] = {}
-    for name, src in zip(model.sources, sources):
-        p = out_dir / f"{name}.wav"
-        save_audio(src.cpu().numpy(), sr, p, fmt="float")
-        result[name] = p
-    report(1.0, "완료")
-    return result
+    n = mix.shape[1]
+    x = torch.from_numpy(np.ascontiguousarray(mix, dtype=np.float32))
+    pad = STEP if n > CHUNK else 0
+    if pad:
+        x = torch.nn.functional.pad(x, (pad, pad), mode="reflect")
+    total = x.shape[1]
+    fade = CHUNK // 10
+    base = torch.ones(CHUNK)
+    base[:fade], base[-fade:] = torch.linspace(0, 1, fade), torch.linspace(1, 0, fade)
+    acc, weight = None, torch.zeros(CHUNK)
+    for i in range(0, total, STEP):
+        part = x[:, i:i + CHUNK]
+        k = part.shape[1]
+        if k < CHUNK:
+            part = torch.nn.functional.pad(part, (0, CHUNK - k), mode="reflect" if k > CHUNK // 2 else "constant")
+        win = base.clone()
+        if i == 0:
+            win[:fade] = 1
+        if i + STEP >= total:
+            win[-fade:] = 1
+        y = model.separate_chunk(part)
+        if acc is None:
+            acc = torch.zeros_like(y)
+        acc += y * win
+        weight += win
+        lo, hi = max(i, pad), min(i + STEP, pad + n)
+        if hi > lo:  # 이 구간은 뒤 조각이 더 겹치지 않으므로 끝난 값
+            yield lo - pad, (acc[..., lo - i:hi - i] / weight[lo - i:hi - i].clamp_min(1e-8)).numpy()
+        acc = torch.cat([acc[..., STEP:], torch.zeros_like(acc[..., :STEP])], -1)
+        weight = torch.cat([weight[STEP:], torch.zeros(STEP)])
+        if i + STEP >= pad + n:
+            break
 
 
-def _separate_hpss(path, out_dir: Path, report: ProgressCB) -> dict[str, Path]:
-    import librosa
-
-    report(0.1, "음원 읽는 중")
-    audio, sr = load_audio(path)
-    harm, perc = [], []
-    for i, ch in enumerate(audio):
-        report(0.2 + 0.7 * i / len(audio), "화성/타악 분리 중")
-        stft = librosa.stft(ch)
-        h, p = librosa.decompose.hpss(stft, margin=1.0)  # margin=1: 두 트랙을 더하면 원본이 됨
-        harm.append(librosa.istft(h, length=len(ch)))
-        perc.append(librosa.istft(p, length=len(ch)))
-    result = {}
-    for name, arr in (("harmonic", harm), ("percussive", perc)):
-        p = out_dir / f"{name}.wav"
-        save_audio(np.stack(arr), sr, p, fmt="float")
-        result[name] = p
-    report(1.0, "완료")
-    return result
+def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
+    """(트랙, 2, 샘플) → (트랙, 구간) 모노 음량"""
+    mono = block.mean(1)
+    k = max(1, mono.shape[1] // frame)
+    mono = mono[:, :k * frame]
+    return np.sqrt((mono.reshape(len(mono), k, -1) ** 2).mean(-1))
 
 
-def separate_auto(path, out_dir, device="auto", shifts=1, model_dir=None, progress=None, model=None,
-                  use_classifier=False, classify_fn=None):
-    """6트랙으로 분리 → 트랙별 소리 분석 → 필요한 트랙만 남기고 나머지는 '기타 반주'에 합침.
-    돌려주는 값: (최종 트랙 {이름: 경로}, 원본 6트랙 {이름: 경로}, 분석 결과 목록)"""
-    from .plan import analyze_stems, apply_plan
+def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = "auto",
+             model_dir: str | None = None, progress: ProgressCB | None = None,
+             model=None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
+    """음원을 분리해 out_dir에 트랙별 WAV(32비트 float)로 저장한다. 저장한 트랙을 모두 더하면 원곡이 된다.
+    돌려주는 값: (최종 트랙 {이름: 경로}, 고를 수 있는 전체 트랙 {이름: 경로}, 분석 결과 목록)
+
+    model 인자는 테스트용(names와 separate_chunk가 있는 모델을 직접 넘길 때).
+    """
+    import soundfile as sf
+    import torch
+    from . import mega
+
     out_dir = Path(out_dir)
+    raw_dir = out_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
     report = progress or (lambda p, m: None)
-    raw = separate(path, out_dir / "raw", method="htdemucs_6s", device=device, shifts=shifts,
-                   model_dir=model_dir, progress=lambda f, m: report(f * 0.9, m), model=model)
-    report(0.92, "트랙별 소리 분석 중")
-    stats = analyze_stems(raw)
-    if use_classifier:
-        from .plan import refine_with_classifier
-        report(0.95, "악기 인식으로 판단 보정 중")
-        stats = refine_with_classifier(stats, raw, classify_fn)
+
+    report(0.01, "음원 읽는 중")
+    audio, sr = load_audio(path, sr=mega.SR)
+    mix = to_stereo(audio)
+    if not mix.shape[1]:
+        raise mega.ModelError("소리가 없는 파일이에요.")
+    own = model is None
+    if own:
+        weights = mega.cached_model(model_dir, progress=lambda f: report(
+            0.02 + 0.28 * f, f"분리 모델 받는 중 — 처음 한 번만 ({f * mega.SIZE / 1e9:.2f}/{mega.SIZE / 1e9:.2f}GB)"))
+        report(0.3, "분리 모델 불러오는 중")
+        model = mega.load_mega(weights, pick_device(device))
+    start = 0.35 if own else 0.05
+
+    idx = [i for i, s in enumerate(model.names) if s not in SKIP]
+    names = [RENAME.get(model.names[i], model.names[i]) for i in idx]
+    gram, dot, energy, frames, mix_frames = np.zeros((len(idx),) * 2), np.zeros(len(idx)), 0.0, [], []
+    frame = int(sr * FRAME_SEC)
+    n = mix.shape[1]
+    files = {k: raw_dir / f"{k}.flac" for k in names}
+    writers = [sf.SoundFile(str(f), "w", sr, 2, format="FLAC", subtype="PCM_24") for f in files.values()]
+    try:
+        report(start, "트랙 분리 중")
+        with ThreadPoolExecutor(8) as pool:
+            for s, block in _blocks(model, mix):
+                block = block[idx]
+                ref = mix[:, s:s + block.shape[-1]]
+                flat = block.reshape(len(idx), -1)
+                gram += flat @ flat.T
+                dot += flat @ ref.reshape(-1)
+                energy += float(np.sum(ref.astype(np.float64) ** 2))
+                frames.append(_frame_rms(block, frame))
+                mix_frames.append(_frame_rms(ref[None], frame)[0])
+                list(pool.map(lambda w, b: w.write(np.clip(b * RAW_GAIN, -1, 1).T), writers, block))
+                report(start + (0.93 - start) * (s + block.shape[-1]) / n, "트랙 분리 중")
+    except torch.cuda.OutOfMemoryError as e:
+        raise mega.ModelError("그래픽카드 메모리가 부족해요. 곡 생성 서버나 게임처럼 그래픽카드를 쓰는 프로그램을 끄고 "
+                              "다시 하거나, 연산 장치를 cpu로 바꿔 주세요(느려요).") from e
+    finally:
+        for w in writers:
+            w.close()
+        if own:
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    report(0.94, "곡에 있는 악기 고르는 중")
+    stats = choose_stems(names, gram, dot, energy, np.concatenate(frames, 1), np.concatenate(mix_frames), n)
+    listed = {s.name for s in stats}
+    for k in names:
+        if k not in listed:
+            files[k].unlink()
+    raw = {k: files[k] for k in STEM_KO if k in listed and k in files}
+    save_audio(mix, sr, raw_dir / MIX_FILE, "float")
+    report(0.95, "트랙 저장 중")
     final = apply_plan(raw, [s.name for s in stats if s.keep], out_dir)
     report(1.0, "완료")
     return final, raw, stats

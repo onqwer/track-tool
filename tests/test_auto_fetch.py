@@ -11,35 +11,100 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 from tracktool.fetch import FetchError, fetch, to_wav  # noqa: E402
-from tracktool.plan import analyze_stems, apply_plan, plan_markdown  # noqa: E402
-from tracktool.separate import separate_auto  # noqa: E402
+from tracktool import mega  # noqa: E402
+from tracktool.plan import MIX_FILE, apply_plan, plan_markdown  # noqa: E402
+from tracktool.separate import CHUNK, STEM_KO, STEP, separate  # noqa: E402
+from fake_model import FakeModel  # noqa: E402
 
 
-def stems_fixture(d: Path, sr=44100, sec=12.0):
+def make_song(path: Path, sec=12.0, sr=44100):
+    """베이스 55Hz + 간헐적인 440Hz 멜로디(보컬 자리) + 고음 타격음(드럼 자리)."""
     t = np.arange(int(sr * sec)) / sr
-    rng = np.random.default_rng(0)
-    kick = np.zeros_like(t)
-    for k in np.arange(0, sec, 0.5):
-        i = int(k * sr); n = min(int(0.15 * sr), len(t) - i); tt = np.arange(n) / sr
-        kick[i:i + n] += np.sin(2 * np.pi * (60 + 80 * np.exp(-tt * 30)) * tt) * np.exp(-tt * 18)
-    mel = 0.3 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 0.5 * t) > 0)
-    parts = {
-        "drums": 0.5 * kick,
-        "bass": 0.3 * np.sin(2 * np.pi * 55 * t),
-        "other": 0.08 * np.sin(2 * np.pi * 330 * t),
-        "vocals": mel,
-        "guitar": 0.004 * rng.standard_normal(len(t)),  # 새어 들어온 작은 소리
-        "piano": np.zeros_like(t),                       # 무음
-    }
-    out = {}
-    for k, v in parts.items():
-        out[k] = save_audio(np.stack([v, v]), sr, d / f"{k}.wav", "float")
-    return out
+    hit = np.sin(2 * np.pi * 1500 * t) * np.exp(-(t % 0.5) * 30)
+    mel = 0.3 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 0.25 * t) > 0)
+    v = 0.3 * np.sin(2 * np.pi * 55 * t) + mel + 0.4 * hit
+    return save_audio(np.stack([v, 0.8 * v]) * 0.6, sr, path, "float")
+
+
+def total(paths):
+    return sum(load_audio(p)[0] for p in paths.values())
+
+
+def check_separation(tmp: Path):
+    # 겹침 처리 경로가 다른 길이들: 아주 짧음 / 한 조각 안 / 조각 경계 / 여러 조각
+    for sec in (0.05, 12.0, CHUNK / 44100, 33.3):
+        song = make_song(tmp / f"s{sec:.2f}.wav", sec)
+        seen = []
+        final, raw, stats = separate(song, tmp / f"out{sec:.2f}", model=FakeModel(), progress=lambda f, m: seen.append(f))
+        mix = load_audio(song)[0]
+        assert np.abs(total(final) - mix).max() < 1e-5, sec  # 모두 더하면 원곡
+        assert seen == sorted(seen) and seen[-1] == 1.0
+        if sec >= 12:
+            keep = {s.name for s in stats if s.keep}
+            assert keep == {"bass", "vocals", "drums"}, (sec, keep)   # 킥은 드럼과 겹치므로 빠짐
+            kick = next(s for s in stats if s.name == "kick")
+            assert "겹치는" in kick.reason and "strings" not in raw and "flute" not in raw, (kick, list(raw))
+            # 나머지 = 가짜 모델의 guitar 대역. 조각 이음매에서도 곡 전체를 한 번에 거른 값과 같아야 한다
+            hz = np.fft.rfftfreq(mix.shape[1], 1 / 44100)
+            want = np.fft.irfft(np.fft.rfft(mix) * ((hz >= 100) & (hz < 380)), n=mix.shape[1])
+            assert np.abs(load_audio(final["other"])[0] - want)[:, 44100:-44100].max() < 1e-3, sec
+    print(plan_markdown(stats))
+
+    out = tmp / "out33.30"
+    f2 = apply_plan(raw, ["vocals"], out)
+    assert set(f2) == {"vocals", "other"} and not (out / "drums.wav").exists()
+    assert np.abs(total(f2) - mix).max() < 1e-5
+    f3 = apply_plan(raw, ["drums", "kick"], out)  # 묶음과 세부를 같이 고르면 묶음에서 세부를 뺀다
+    assert np.abs(total(f3) - mix).max() < 1e-5
+    d, k = load_audio(raw["drums"])[0] * 2, load_audio(raw["kick"])[0] * 2
+    assert np.abs(load_audio(f3["drums"])[0] - (d - k)).max() < 1e-4
+    assert set(apply_plan(raw, [], out)) == {"other"}
+    assert (out / "raw" / MIX_FILE).exists()
+
+    silent = save_audio(np.zeros((1, 44100 * 3)), 44100, tmp / "silent.wav", "wav")
+    final, raw0, stats0 = separate(silent, tmp / "silent", model=FakeModel())
+    assert set(final) == {"other"} and not stats0
+    print("겹침 합치기·자동 구성·직접 바꾸기·무음 통과")
+
+
+def check_model(tmp: Path):
+    """실제와 같은 구조의 아주 작은 모델(학습 안 됨)로 계산 경로를 확인하고, 이름표가 빠짐없는지 본다."""
+    import torch
+    m = mega.Mega(["bass", "vocal", "drums"], dim=16, depth=1, heads=2, dim_head=8).eval()
+    y = m.separate_chunk(torch.randn(2, 30000), group=2)
+    assert y.shape == (3, 2, 30000) and torch.isfinite(y).all()
+    assert len(mega.STEMS) == 53 and sum(mega.BANDS) == 1025 and STEP * 2 == CHUNK
+    assert {("vocals" if s == "vocal" else s) for s in mega.STEMS} - {"strings"} == set(STEM_KO) - {"other"}
+
+    # 모델 받기: 이어받기, 해시 확인 (내 PC 안 임시 서버)
+    import hashlib
+    data = np.random.default_rng(0).bytes(3_000_000)
+    (tmp / "srv").mkdir()
+    (tmp / "srv" / "m.ckpt").write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+    srv = serve(tmp / "srv")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/m.ckpt"
+    try:
+        (tmp / "md").mkdir()
+        (tmp / "md" / "m.part").write_bytes(data[:1_000_000])
+        p = mega.cached_model(tmp / "md", url=url, sha256=sha, size=len(data))
+        assert p.read_bytes() == data and srv.ranges == ["bytes=1000000-"], srv.ranges
+        for kw in ({"sha256": "0" * 64}, {"sha256": sha, "url": url + "x"}):
+            try:
+                mega.cached_model(tmp / "md2", **{"url": url, "size": len(data), **kw})
+                raise AssertionError("실패해야 함")
+            except mega.ModelError as e:
+                print("  안내 확인:", str(e)[:40])
+        assert not list((tmp / "md2").glob("*.ckpt"))
+    finally:
+        srv.shutdown()
+    print("모델 구조·받기 통과")
 
 
 def serve(directory: Path):
@@ -51,6 +116,15 @@ def serve(directory: Path):
             pass
 
         def do_GET(self):
+            rng = self.headers.get("Range")
+            if rng and self.path.endswith(".ckpt"):
+                srv.ranges.append(rng)
+                data = (directory / self.path[1:]).read_bytes()[int(rng[6:-1]):]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if self.path.startswith("/watch"):  # 확장자 없는 '스트리밍 페이지' 흉내
                 data = (directory / "song.mp3").read_bytes()
                 self.send_response(200)
@@ -62,34 +136,17 @@ def serve(directory: Path):
             super().do_GET()
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.ranges = []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_auto_"))
-    raw = stems_fixture(tmp / "raw")
-    stats = analyze_stems(raw)
-    print(plan_markdown(stats))
-    keep = {s.name for s in stats if s.keep}
-    assert keep == {"drums", "bass", "other", "vocals"}, keep
-    final = apply_plan(raw, list(keep), tmp / "final")
-    assert set(final) == keep
-    # 합친 뒤에도 전체 소리는 그대로여야 함
-    total_raw = sum(load_audio(p)[0] for p in raw.values())
-    total_new = sum(load_audio(p)[0] for p in final.values())
-    assert np.max(np.abs(total_raw - total_new)) < 1e-5
-    # 직접 바꾸기: 보컬도 합치기
-    final2 = apply_plan(raw, ["drums", "bass"], tmp / "final")
-    assert set(final2) == {"drums", "bass", "other"} and not (tmp / "final" / "vocals.wav").exists()
-    print("자동 구성·합치기·직접 바꾸기 통과")
-
-    # 자동 분리 전체 경로 (학습 안 된 시험 모델로 코드 경로만 확인)
-    from demucs.pretrained import get_model
+    check_separation(tmp)
+    check_model(tmp)
     song_wav = tmp / "song.wav"
-    save_audio(sum(load_audio(p)[0] for p in raw.values()) * 0.5, 44100, song_wav, "wav")
-    st, rw, ss = separate_auto(song_wav, tmp / "auto", model=get_model("demucs_unittest"))
-    print("자동 분리 경로:", list(rw), "→", list(st))
+    save_audio(load_audio(tmp / "s12.00.wav")[0], 44100, song_wav, "wav")
 
     # 링크 받기: mp3/m4a 만들어 로컬 서버로 제공
     to_wav(song_wav, tmp / "tmp.wav")

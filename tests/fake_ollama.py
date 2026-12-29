@@ -8,7 +8,7 @@ CANNED = [
     ("효과", {"action": "analyze", "reply": "분석해 볼게요.", "analyze": {"track": "베이스", "items": ["effects", "loudness"]}}),
     ("베이스", {"action": "edit", "reply": "베이스를 3dB 올리고 1분까지 자를게요. 적용을 누르면 반영돼요.",
                "edit": {"tracks": {"베이스": {"gain_db": 3}}, "end_sec": 60, "summary": "베이스 +3dB, 60초까지"}}),
-    ("보컬만", {"action": "separate", "reply": "보컬만 따로 두고 나머지는 반주로 합칠게요.", "separate": {"method": "hpss", "keep": ["보컬"]}}),
+    ("보컬만", {"action": "separate", "reply": "보컬만 따로 두고 나머지는 반주로 합칠게요.", "separate": {"keep": ["보컬"]}}),
     ("만들어", {"action": "generate", "reply": "이 곡 분위기로 30초짜리를 만들게요.",
               "generate": {"caption": "chill city pop, female vocal, 100 bpm", "lyrics": "", "duration": 30, "bpm": 100, "key": "A minor", "language": "ko"}}),
 ]

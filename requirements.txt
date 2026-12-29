@@ -1,7 +1,6 @@
-# 테스트한 버전: torch 2.16, demucs 4.1.0, librosa 1.1, soundfile 0.14, gradio 6.34, transformers 5.27,
+# 테스트한 버전: torch 2.16, librosa 1.1, soundfile 0.14, gradio 6.34, transformers 5.27,
 # yt-dlp 2026.12.12, imageio-ffmpeg (ffmpeg 포함) — Python 3.13
 torch>=2.2
-demucs>=4.1.0
 librosa>=0.10
 soundfile>=0.12.1
 numpy

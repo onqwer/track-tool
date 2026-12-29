@@ -4,7 +4,7 @@
 - answer   : 바로 답하는 질문 (사용법 등)
 - analyze  : 곡·트랙 분석 질문 → 실제로 분석을 돌려 숫자로 답함 (AI가 숫자를 지어내지 않게)
 - edit     : 볼륨·팬·뮤트·솔로·구간·페이드·피치·템포·형식 변경 → '적용'을 눌러야 반영
-- separate : 분리 지시 (방식, 따로 둘 트랙) → '적용'을 눌러야 실행
+- separate : 분리 지시 (따로 둘 트랙) → '적용'을 눌러야 실행
 - generate : 곡 생성 지시 (스타일·가사·길이·BPM·키) → '적용'을 눌러야 실행
 """
 from __future__ import annotations
@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 
 from .ai_edit import OLLAMA_MODEL, SCHEMA as EDIT_SCHEMA, AIUnavailable, _chat, _match_track, normalize_plan
+from .plan import MAX_AUTO
+from .separate import STEM_KO
 
 ACTIONS = ["answer", "analyze", "edit", "separate", "generate"]
-SEP_METHODS = ["auto", "htdemucs", "htdemucs_6s", "htdemucs_ft", "hpss"]
+SEP_NAMES = [k for k in STEM_KO if k != "other"]
 ANALYZE_ITEMS = ["bpm", "key", "duration", "loudness", "instruments", "effects", "notes", "plan"]
 
 SCHEMA = {
@@ -24,8 +26,7 @@ SCHEMA = {
         "reply": {"type": "string"},
         "edit": EDIT_SCHEMA,
         "separate": {"type": "object", "properties": {
-            "method": {"type": "string", "enum": SEP_METHODS},
-            "keep": {"type": "array", "items": {"type": "string"}}}},
+            "keep": {"type": "array", "maxItems": MAX_AUTO, "items": {"type": "string", "enum": SEP_NAMES}}}},
         "analyze": {"type": "object", "properties": {
             "track": {"type": "string"},
             "items": {"type": "array", "items": {"type": "string", "enum": ANALYZE_ITEMS}}}},
@@ -40,15 +41,40 @@ SYSTEM = """너는 음악 트랙 분리·분석·편집·생성 도구 TrackTool
 action 고르기:
 - 곡/트랙의 BPM·키·길이·음량·악기·효과·음표·트랙 구성을 묻는다 → "analyze". analyze.track은 트랙 이름(영문) 또는 "원본",
   analyze.items는 물은 것만. 숫자는 네가 지어내지 말고 reply에는 "분석해 볼게요" 정도만.
-- 볼륨·팬·뮤트·솔로·자르기·페이드·피치·템포·내보내기 형식 변경 → "edit". edit 규칙: tracks의 키는 주어진 트랙 이름(영문),
+- 이미 있는 트랙의 볼륨·팬·뮤트·솔로, 자르기·페이드·피치·템포·내보내기 형식 변경 → "edit". 트랙을 "빼/없애/꺼/~만 들려" 달라는
+  말은 분리가 아니라 edit이다. edit 규칙: tracks의 키는 주어진 트랙 이름(영문),
   gain_db는 현재값 기준 절대값(올려 N = 현재+N, 내려 N = 현재-N, 숫자 없으면 3), "빼/없애/꺼" = mute true, "~만 들려줘" = solo.
-  시간은 초(1분 30초 = 90). 언급 안 한 값은 넣지 않는다.
-- 분리 지시 → "separate". "보컬만 분리" = keep ["vocals"](나머지는 반주로 합침), "드럼이랑 베이스 따로" = keep ["drums","bass"],
-  "6트랙으로" = method "htdemucs_6s", "빠르게" = "hpss", 그 외 method "auto".
+  시간은 초(1분 30초 = 90, "~까지" = end_sec, "~부터" = start_sec). 저장·내보내기 형식 = format(wav, flac, mp3). 말한 값은 하나도 빠뜨리지 말고, 말하지 않은 값은 넣지 않는다.
+- 음원을 트랙으로 분리하라는 지시(분리·나누기·따로 뽑기) → "separate". keep은 따로 둘 트랙의 영문 이름이고, 넣지 않은 소리는 '나머지' 트랙 하나로 모인다. "보컬만 분리" = keep ["vocals"],
+  "드럼이랑 베이스 따로" = keep ["drums","bass"], "킥이랑 스네어 따로" = keep ["kick","snare"]. 사용자가 말한 악기만 한 번씩 넣는다.
+  악기 이름을 말하지 않았으면("분리해 줘", "빨리 나눠 줘", "좋은 품질로 분리") 반드시 keep [] (곡에 있는 악기를 자동으로 나눔).
+  악기 이름은 이 목록에서 한글이 같은 것을 고른다: STEM_NAMES
 - 곡을 만들어 달라 → "generate". caption은 영어 또는 한국어 스타일 설명(장르·분위기·악기·보컬), "이 곡 스타일로"면 현재 곡 정보를
   참고해 caption을 쓴다. lyrics는 사용자가 준 가사만(없으면 빈 문자열), duration 초, bpm·key("A minor" 형식)는 말했거나 "이 곡처럼"일 때만.
 - 그 밖의 질문(사용법 등) → "answer", reply에 짧게 답한다.
-reply: 무엇을 할지 한국어 한두 문장. 값을 바꾸는 지시는 "적용을 누르면 반영돼요"로 끝낸다."""
+reply: 무엇을 할지 한국어 한두 문장. 값을 바꾸는 지시는 "적용을 누르면 반영돼요"로 끝낸다.""".replace(
+    "STEM_NAMES", ", ".join(f"{k}={STEM_KO[k]}" for k in SEP_NAMES))
+
+
+# 실제 지시와 답의 예. 작은 AI는 규칙 설명만으로는 '하겠다'고 말하면서 answer로 분류하는 일이 잦아서 보여 준다.
+EXAMPLES = [
+    ("첼로만 빼내 줘", {"action": "separate", "reply": "첼로를 따로 분리할게요. 적용을 누르면 반영돼요.", "separate": {"keep": ["cello"]}}),
+    ("목소리하고 MR로 나눠", {"action": "separate", "reply": "보컬과 나머지로 분리할게요. 적용을 누르면 반영돼요.", "separate": {"keep": ["vocals"]}}),
+    ("트랙별로 쪼개 줘", {"action": "separate", "reply": "곡에 있는 악기를 찾아 분리할게요. 적용을 누르면 반영돼요.", "separate": {"keep": []}}),
+    ("드럼 4dB 내리고 2분까지만 남겨", {"action": "edit", "reply": "드럼을 4dB 낮추고 2분까지 남길게요. 적용을 누르면 반영돼요.",
+                             "edit": {"tracks": {"drums": {"gain_db": -4}}, "end_sec": 120, "summary": "드럼 -4dB, 2분까지"}}),
+    ("앞에 2초 페이드인", {"action": "edit", "reply": "앞에 2초 페이드 인을 넣을게요. 적용을 누르면 반영돼요.",
+                     "edit": {"fade_in_sec": 2, "summary": "페이드 인 2초"}}),
+    ("wav로 저장해", {"action": "edit", "reply": "형식을 wav로 바꿀게요. 적용을 누르면 반영돼요.", "edit": {"format": "wav", "summary": "wav"}}),
+    ("베이스랑 건반 나눠 줘", {"action": "separate", "reply": "베이스와 건반을 분리할게요. 적용을 누르면 반영돼요.",
+                       "separate": {"keep": ["bass", "keys"]}}),
+    ("보컬에 리버브 걸렸어?", {"action": "analyze", "reply": "분석해 볼게요.", "analyze": {"track": "vocals", "items": ["effects"]}}),
+    ("신나는 록으로 45초 곡 만들어", {"action": "generate", "reply": "45초 록 곡을 만들게요. 적용을 누르면 반영돼요.",
+                            "generate": {"caption": "energetic rock", "lyrics": "", "duration": 45, "language": "ko"}}),
+]
+SYSTEM += "\n예시:\n" + "\n".join(f"지시: {q}\n{json.dumps(a, ensure_ascii=False)}" for q, a in EXAMPLES)
+RETRY = ("방금 답은 무엇을 하겠다고 말하면서 action을 answer로 골라서 아무 일도 일어나지 않는다. "
+         "같은 지시를 edit, separate, analyze, generate 중 맞는 action과 그 값을 채워 다시 답해라.")
 
 
 def _context(ctx: dict) -> str:
@@ -67,6 +93,14 @@ def _text(content) -> str:
     return ""
 
 
+def _parse(text: str) -> dict:
+    try:
+        raw = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    except ValueError as e:  # 글이 중간에 끊겼거나 JSON이 아닐 때
+        raise AIUnavailable("AI 답을 읽지 못했어요. 조금 다르게 말해 주세요.") from e
+    return raw
+
+
 def interpret(message: str, ctx: dict, history: list[dict] | None = None, chat_fn=None, model: str | None = None) -> dict:
     """한 번의 지시 → 정리된 행동 dict: {"action", "reply", 그리고 action별 값}"""
     if not message or not message.strip():
@@ -77,35 +111,33 @@ def interpret(message: str, ctx: dict, history: list[dict] | None = None, chat_f
         if h.get("role") in ("user", "assistant") and text:
             msgs.append({"role": h["role"], "content": text[:500]})
     msgs.append({"role": "user", "content": f"현재 상태: {_context(ctx)}\n지시: {message.strip()}"})
-    fn = chat_fn or (lambda m, mdl: _chat(m, mdl, schema=SCHEMA))
-    text = fn(msgs, model or OLLAMA_MODEL)
-    try:
-        raw = json.loads(text)
-    except json.JSONDecodeError:
-        a, b = text.find("{"), text.rfind("}")
-        if a < 0 or b <= a:
-            raise AIUnavailable("AI 답을 읽지 못했어요. 조금 다르게 말해 주세요.")
-        raw = json.loads(text[a:b + 1])
+    ask = chat_fn or (lambda m, mdl, schema=SCHEMA: _chat(m, mdl, schema=schema))
+    text = ask(msgs, model or OLLAMA_MODEL)
+    raw = _parse(text)
+    if raw.get("action") == "answer" and "적용을 누르면" in str(raw.get("reply")):
+        msgs += [{"role": "assistant", "content": text}, {"role": "user", "content": RETRY}]
+        do_it = {**SCHEMA, "properties": {**SCHEMA["properties"], "action": {"type": "string", "enum": ACTIONS[1:]}}}
+        raw = _parse(ask(msgs, model or OLLAMA_MODEL, *([] if chat_fn else [do_it])))
     return normalize_action(raw, ctx.get("tracks") or [])
+
+
+NO_VALUE = "바꿀 값을 찾지 못했어요. 트랙 이름과 값을 같이 말해 주세요. 예: 베이스 3dB 올려 줘"
 
 
 def normalize_action(raw: dict, tracks: list[str]) -> dict:
     act = raw.get("action") if raw.get("action") in ACTIONS else "answer"
     out = {"action": act, "reply": str(raw.get("reply") or "").strip()[:500]}
+    if act == "answer" and "적용을 누르면" in out["reply"]:  # 누를 버튼이 없는데 누르라고 하지 않게
+        out["reply"] = NO_VALUE
     if act == "edit":
         e = normalize_plan(raw.get("edit") or {}, tracks)
         if not e["tracks"] and not (set(e) - {"tracks", "summary", "ignored_tracks"}):
-            return {"action": "answer", "reply": out["reply"] or "바꿀 값을 찾지 못했어요. 트랙 이름과 값을 같이 말해 주세요."}
+            return {"action": "answer", "reply": NO_VALUE}
         out["edit"] = e
     elif act == "separate":
         s = raw.get("separate") or {}
-        method = s.get("method") if s.get("method") in SEP_METHODS else "auto"
-        known = ["vocals", "drums", "bass", "other", "guitar", "piano", "harmonic", "percussive"]
-        keep = [k for k in (_match_track(str(x), known) for x in s.get("keep") or []) if k]
-        keep = sorted(set(keep), key=known.index)
-        if method == "hpss" and any(k not in ("harmonic", "percussive") for k in keep):
-            method = "auto"  # 보컬·드럼 같은 트랙은 Demucs로만 나눌 수 있음
-        out["separate"] = {"method": method, "keep": keep}
+        keep = {k for k in (_match_track(str(x), SEP_NAMES) for x in s.get("keep") or []) if k}
+        out["separate"] = {"keep": sorted(keep, key=SEP_NAMES.index)}
     elif act == "analyze":
         a = raw.get("analyze") or {}
         tr = str(a.get("track") or "원본")
@@ -154,8 +186,9 @@ def describe(action: dict) -> str:
         return "바뀔 내용 — " + " · ".join(parts)
     if a == "separate":
         s = action["separate"]
-        keep = ", ".join(s["keep"]) if s["keep"] else "자동 판단"
-        return f"실행할 내용 — 분리 방식: {s['method']} · 따로 둘 트랙: {keep} (나머지는 반주로 합침)"
+        if not s["keep"]:
+            return "실행할 내용 — 곡에 있는 악기를 자동으로 찾아 분리"
+        return f"실행할 내용 — 따로 둘 트랙: {', '.join(STEM_KO[k] for k in s['keep'])} (다른 소리는 '나머지' 트랙으로 모음)"
     if a == "generate":
         g = action["generate"]
         return (f"실행할 내용 — 곡 생성: {g['caption']} · {g['duration']:.0f}초"

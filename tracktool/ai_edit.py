@@ -9,8 +9,12 @@ import json
 import os
 import urllib.request
 
+from .plan import CHILDREN, PARENT
+from .separate import STEM_KO
+
 OLLAMA_URL = os.environ.get("TRACKTOOL_OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.environ.get("TRACKTOOL_OLLAMA_MODEL", "qwen3:4b")
+MAX_TOKENS = 2048  # 같은 말을 끝없이 되풀이할 때 멈추는 한도 (긴 가사도 들어가는 크기)
 FORMATS = ["wav", "wav16", "flac", "mp3"]
 
 SYSTEM = """너는 음악 편집 도구의 지시문 해석기다. 사용자의 한국어 지시를 편집 값 JSON으로만 바꾼다.
@@ -45,9 +49,14 @@ SCHEMA = {
 ALIASES = {
     "vocals": ["보컬", "목소리", "노래", "vocal", "voice"], "drums": ["드럼", "drum", "비트"],
     "bass": ["베이스", "베이스기타"], "other": ["기타반주", "반주", "나머지", "기타 반주", "accompaniment"],
-    "guitar": ["기타", "일렉기타", "어쿠스틱기타"], "piano": ["피아노", "건반", "키보드"],
-    "harmonic": ["화성음", "화성"], "percussive": ["타악음", "타악"],
+    "guitar": ["기타"], "acoustic-guitar": ["어쿠스틱기타"], "electric-guitar": ["일렉", "일렉트릭기타"],
+    "keys": ["건반", "키보드", "keyboard"], "synth": ["신디", "신디사이저", "synthesizer"],
+    "percussion": ["퍼커션"], "kick": ["킥드럼", "베이스드럼"], "hh": ["하이햇", "hihat", "hi-hat"],
+    "bowed_strings": ["스트링", "현악", "strings"], "wind": ["관악"], "brass": ["브라스"], "back-vocal": ["백보컬", "화음"],
+    "lead-vocal": ["메인보컬"], "saxophone": ["sax", "섹소폰"],
 }
+for _k, _ko in STEM_KO.items():
+    ALIASES.setdefault(_k, []).append(_ko)
 
 
 class AIUnavailable(Exception):
@@ -64,9 +73,19 @@ def ollama_status(timeout: float = 2.0) -> tuple[bool, list[str]]:
         return False, []
 
 
+def unload_model(model: str | None = None) -> None:
+    """Ollama가 그래픽카드에 올려 둔 모델을 내린다(다음 대화 때 저절로 다시 올라감). 꺼져 있으면 아무 일도 안 한다."""
+    body = json.dumps({"model": model or OLLAMA_MODEL, "keep_alive": 0}).encode()
+    try:
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=body, headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=10).close()
+    except OSError:
+        pass
+
+
 def _chat(messages: list[dict], model: str, timeout: float = 120, schema: dict | None = None) -> str:
     body = json.dumps({"model": model, "messages": messages, "stream": False, "format": schema or SCHEMA,
-                       "think": False, "options": {"temperature": 0}}).encode()
+                       "think": False, "options": {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": 8192}}).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -76,6 +95,9 @@ def _chat(messages: list[dict], model: str, timeout: float = 120, schema: dict |
         if e.code == 404:
             raise AIUnavailable(f"'{model}' 모델이 없습니다. 명령창에서 'ollama pull {model}' 을 실행해 주세요.") from e
         raise AIUnavailable(f"로컬 AI 오류: {detail}") from e
+    except TimeoutError as e:
+        raise AIUnavailable(f"로컬 AI가 {timeout:.0f}초 안에 답하지 못했어요. 다른 프로그램이 그래픽카드를 쓰고 있지 않은지 "
+                            "확인하고, 조금 다르게 다시 말해 주세요.") from e
     except Exception as e:
         raise AIUnavailable("로컬 AI(Ollama)가 실행 중이 아닙니다. Ollama를 설치·실행한 뒤 다시 눌러 주세요.") from e
 
@@ -87,7 +109,12 @@ def _match_track(name: str, tracks: list[str]) -> str | None:
     for real in tracks:
         if key == real.lower() or key in [a.replace(" ", "").lower() for a in ALIASES.get(real, [])]:
             return real
-    return None
+    # 그 악기 트랙이 없으면 그 악기가 든 묶음(피아노 → 건반), 묶음이 없으면 하나뿐인 세부 트랙(건반 → 피아노)
+    want = next((k for k in STEM_KO if key == k or key in [a.replace(" ", "").lower() for a in ALIASES[k]]), None)
+    if PARENT.get(want) in tracks:
+        return PARENT[want]
+    inside = [c for c in CHILDREN.get(want, []) if c in tracks]
+    return inside[0] if len(inside) == 1 else None
 
 
 def _num(v, lo, hi):

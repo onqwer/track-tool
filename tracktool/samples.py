@@ -33,7 +33,10 @@ ROLES = {  # 역할: (한글 이름, 파일 이름 단서, CLAP 문장)
     "fx": ("효과음", ["fx", "riser", "sweep", "impact", "noise", "transition", "downlifter", "uplifter"],
            "a sound effect riser or impact"),
 }
-STEM_ROLE = {"drums": "drums", "bass": "bass", "vocals": "vocals", "guitar": "guitar", "piano": "keys"}
+STEM_ROLE = {"drums": "drums", "bass": "bass", "vocals": "vocals", "guitar": "guitar", "piano": "keys", "keys": "keys",
+             "acoustic-guitar": "guitar", "electric-guitar": "guitar", "ukulele": "guitar", "lead-vocal": "vocals",
+             "back-vocal": "vocals", "kick": "drums", "snare": "drums", "percussion": "percussion", "digital-piano": "keys",
+             "organ": "keys", "synth": "synth", "bowed_strings": "pad"}
 
 
 @dataclass

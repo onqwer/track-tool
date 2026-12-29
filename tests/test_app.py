@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 TMP = Path(tempfile.mkdtemp(prefix="tracktool_app_"))
 os.environ["TRACKTOOL_OUTPUT"] = str(TMP / "output")
 
@@ -15,8 +16,12 @@ from tracktool import app, notes  # noqa: E402
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 from tracktool.edit import EditOptions, Session, TrackSettings, export_all  # noqa: E402
 from tracktool.samples import bpm_from_name  # noqa: E402
+from fake_model import FakeModel  # noqa: E402
 
 SR = 44100
+_separate = app.separate
+app.separate = lambda file, out, **k: _separate(file, out, **k, model=FakeModel())
+app.unload_model = lambda: None  # 테스트가 실제 Ollama를 건드리지 않게
 
 
 def clicks(path, bpm, sec=12.0, amp=0.5):
@@ -36,7 +41,7 @@ def fake_ai(action):
 
 seen: list = []
 ANALYZE = {"action": "analyze", "reply": "", "analyze": {"track": "원본", "items": ["bpm"]}}
-SEPARATE = {"action": "separate", "reply": "", "separate": {"method": "hpss", "keep": []}}
+SEPARATE = {"action": "separate", "reply": "", "separate": {"keep": []}}
 REST = [0, 0, 0, 0, 0, 1, True, "wav"] + [0, 0, False, False] * app.MAX_TRACKS
 
 
@@ -47,7 +52,7 @@ def ask(state, src):
 def test_new_upload():
     """A곡을 분리한 뒤 B곡을 올리면 AI 대화는 B곡을 다뤄야 한다."""
     a, b = clicks(TMP / "a.wav", 100), clicks(TMP / "b.wav", 140)
-    state = app.do_separate(a, app.METHODS["hpss"][0], "auto", 1)[0]
+    state = app.do_separate(a)[0]
     app._song_info(state)
     bpm_a = state["bpm"]
     fake_ai(ANALYZE)
@@ -131,13 +136,60 @@ def test_reopen_recent():
     assert jobs[0] == "phone_song" and "empty" not in jobs, jobs
     st = app.do_reopen("phone_song")[0]
     assert set(st["stems"]) == {"vocals", "bass", "zz"} and list(st["stems"])[-1] == "zz", st["stems"]
-    assert app.do_preview(st, 0, 0, 0, 0, 0, 1, True, *([0, 0, False, False] * 6))
+    assert app.do_preview(st, 0, 0, 0, 0, 0, 1, True, *([0, 0, False, False] * app.MAX_TRACKS))
     for bad in (None, "empty", "../phone_song", str(d)):
         try:
             app.do_reopen(bad)
         except app.gr.Error:
             continue
         raise AssertionError(bad)
+
+
+def song3(name):
+    """베이스·보컬 자리·드럼 자리에 소리가 있는 곡 (가짜 모델이 3트랙으로 나눔)."""
+    t = np.arange(SR * 6) / SR
+    y = 0.2 * np.sin(2 * np.pi * 55 * t) + 0.2 * np.sin(2 * np.pi * 440 * t) + 0.3 * np.sin(2 * np.pi * 1500 * t) * np.exp(-(t % 0.5) * 20)
+    return str(save_audio(np.stack([y, y]), SR, TMP / name, "wav"))
+
+
+def test_chat_separate():
+    """AI 대화의 분리 지시: 따로 둘 트랙만 남고, 없는 악기는 알려 주고, 다시 지시하면 재분리 없이 바뀐다."""
+    src, calls = song3("chat.wav"), []
+    real = app.separate
+    app.separate = lambda *a, **k: (calls.append(1), real(*a, **k))[1]
+    say = lambda keep, state: app.do_chat_apply({"action": "separate", "separate": {"keep": keep}}, [], state, src)  # noqa: E731
+    n = 4 + app.N_EDIT
+    try:
+        out = say([], {})
+        width = len(out)
+        st = out[n]
+        assert set(st["stems"]) == {"vocals", "drums", "bass", "other"}, st["stems"]
+        out = say(["vocals", "trumpet"], st)
+        st = out[n]
+        assert set(st["stems"]) == {"vocals", "other"} and "찾지 못한 소리: 트럼펫" in out[0][-1]["content"], out[0]
+        out = say(["electric-guitar", "kick"], st)  # raw에 있는 kick만
+        assert set(out[n]["stems"]) == {"kick", "other"} and len(calls) == 1, calls
+        before = dict(out[n]["stems"])
+        out = say(["trumpet"], out[n])
+        assert out[n]["stems"] == before and "그대로" in out[0][-1]["content"] and len(out) == width
+    finally:
+        app.separate = real
+
+
+def test_track_limits():
+    many = [clicks(TMP / f"m{i}.wav", 100, sec=0.3) for i in range(app.MAX_TRACKS + 2)]
+    warned = []
+    real, app.gr.Warning = app.gr.Warning, warned.append
+    try:
+        assert len(app.do_load(many)[0]["stems"]) == app.MAX_TRACKS and str(app.MAX_TRACKS + 2) in warned[0]
+        assert len(app.do_load(many[:3])[0]["stems"]) == 3 and len(warned) == 1
+    finally:
+        app.gr.Warning = real
+    try:
+        app.do_replan({"raw": {"x": "x"}}, ["x"] * app.MAX_TRACKS)
+        raise AssertionError("막혀야 함")
+    except app.gr.Error as e:
+        assert "15개까지" in str(e)
 
 
 def test_webapp():
@@ -162,6 +214,34 @@ def test_webapp():
     shared = [b for b in demo.blocks.values() if type(b).__name__ in ("Audio", "Image", "Chatbot")
               and (b.buttons is None or "share" in b.buttons)]
     assert not shared, shared
+
+
+def test_job_status():
+    """진행률·완료·실패가 PC 쪽에 기록돼 어느 화면에서든 보이는지. 겹쳐 부른 작업은 하나로 센다."""
+    from tracktool import jobs
+    seen = []
+
+    def fake(file, out, progress=None, **k):
+        progress(0.37, "트랙 <분리> 중")
+        seen.append(jobs.status_html())
+        return {"other": Path(clicks(TMP / "job.wav", 100, sec=1))}, {}, []
+    real, app.separate = app.separate, fake
+    try:
+        n = jobs.finished()
+        app.do_separate("job.wav", "cpu")
+        assert "트랙 분리 37%" in seen[0] and "&lt;분리&gt;" in seen[0], seen[0]
+        html, now, recent = app.do_tick(n)
+        assert "✅ 트랙 분리 완료" in html and now == n + 1 and "choices" in recent, html
+        assert "choices" not in app.do_tick(now)[2]
+        act = {"action": "separate", "separate": {"keep": []}}
+        app.do_chat_apply(act, [], {}, "job.wav")
+        assert seen[1].count("tt-job") == 1 and "AI 지시 실행 37%" in seen[1], seen[1]
+    finally:
+        app.separate = real
+    try:
+        app.do_separate(None, "cpu")
+    except app.gr.Error:
+        assert "⚠️ 트랙 분리 실패" in jobs.status_html() and "올리거나" in jobs.status_html()
 
 
 if __name__ == "__main__":

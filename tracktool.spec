@@ -2,15 +2,15 @@
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 datas, binaries, hidden = [("tracktool/assets", "tracktool/assets")], [], []
-for pkg in ["gradio", "gradio_client", "safehttpx", "groovy", "demucs", "librosa", "soundfile",
-            "lameenc", "julius", "einops", "sphn", "safetensors", "huggingface_hub", "transformers",
+for pkg in ["gradio", "gradio_client", "safehttpx", "groovy", "librosa", "soundfile",
+            "safetensors", "huggingface_hub", "transformers",
             "tokenizers", "yt_dlp", "imageio_ffmpeg", "basic_pitch", "onnxruntime", "pretty_midi", "mir_eval"]:
     try:
         d, b, h = collect_all(pkg)
         datas += d; binaries += b; hidden += h
     except Exception:
         pass
-for pkg in ["gradio", "gradio_client", "torch", "demucs", "librosa", "huggingface_hub", "tqdm", "numpy", "transformers",
+for pkg in ["gradio", "gradio_client", "torch", "librosa", "huggingface_hub", "tqdm", "numpy", "transformers",
             "tokenizers", "safetensors", "regex", "requests", "filelock", "packaging", "pyyaml"]:
     try:
         datas += copy_metadata(pkg)

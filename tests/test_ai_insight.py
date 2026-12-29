@@ -15,7 +15,6 @@ from tracktool.ai_edit import interpret, ollama_status  # noqa: E402
 from tracktool.audio_io import save_audio  # noqa: E402
 from tracktool.fetch import ffmpeg_exe  # noqa: E402
 from tracktool.insight import classify, estimate_effects, insight_markdown, metadata  # noqa: E402
-from tracktool.plan import StemStat, refine_with_classifier  # noqa: E402
 
 SR = 44100
 
@@ -87,15 +86,7 @@ def run():
     assert len(res) == 3 and all(n != "Music" for n, _ in res)
     print("악기 추정 경로:", res)
 
-    # 4) 악기 인식으로 자동 판단 보정
-    stats = [StemStat("guitar", 0.06, 0.5, -30, True, "소리가 충분히 있어 따로 둠"),
-             StemStat("piano", 0.02, 0.3, -35, False, "음량 비중이 4% 미만이라 기타 반주에 합침")]
-    fake_cls = {"g.wav": [("Singing", 0.6), ("Guitar", 0.01)], "p.wav": [("Piano", 0.7)]}
-    out = refine_with_classifier(stats, {"guitar": "g.wav", "piano": "p.wav"}, lambda p: fake_cls[p])
-    assert not out[0].keep and out[1].keep
-    print("보정:", [(s.name, s.keep, s.reason) for s in out])
-
-    # 5) 파일 정보
+    # 4) 파일 정보
     mp3 = tmp / "meta.mp3"
     subprocess.run([ffmpeg_exe(), "-y", "-v", "error", "-i", str(files["dry"]), "-metadata", "title=테스트 곡",
                     "-metadata", "software=MyDAW 1.0", str(mp3)], check=True)

@@ -16,7 +16,8 @@ from .audio_io import save_audio
 from .edit import EditOptions, Session, apply_edit
 
 COLORS = {"vocals": "#e5484d", "drums": "#f5a623", "bass": "#3b82f6", "other": "#8b5cf6",
-          "guitar": "#10b981", "piano": "#ec4899", "harmonic": "#14b8a6", "percussive": "#f97316"}
+          "guitar": "#10b981", "piano": "#ec4899", "keys": "#ec4899", "percussion": "#f97316", "bowed_strings": "#14b8a6",
+          "wind": "#eab308", "ukulele": "#22c55e"}
 VOL_MAX = 4.0  # 선형 배율 4.0 = +12 dB
 
 

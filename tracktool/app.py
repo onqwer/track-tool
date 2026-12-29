@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import filecmp
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -14,19 +15,21 @@ from .analyze import analyze, plot_spectrogram, plot_waveform
 from .edit import EditOptions, Session, TrackSettings, export_all, mixdown
 from .audio_io import save_audio
 from .ai_chat import describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
-from .ai_edit import OLLAMA_MODEL, AIUnavailable, interpret, ollama_status
+from .ai_edit import OLLAMA_MODEL, AIUnavailable, _match_track, interpret, ollama_status, unload_model
 from .dawproject import export_dawproject
 from .fetch import NOTICE, FetchError, fetch
 from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE, GenUnavailable, generate as gen_song
 from .generate import health as gen_health
 from .notes import NotesUnavailable, transcribe
 from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
+from .jobs import finished, job, status_html
 from .mobile import CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
-from .plan import apply_plan, plan_markdown
-from .separate import METHODS, STEM_KO, separate, separate_auto
+from .mega import ModelError
+from .plan import MAX_AUTO, apply_plan, plan_markdown
+from .separate import STEM_KO, pick_device, separate
 
-MAX_TRACKS = 6
+MAX_TRACKS = MAX_AUTO + 1  # '나머지' 트랙까지
 OUTPUT_ROOT = Path(os.environ.get("TRACKTOOL_OUTPUT", Path.cwd() / "output"))
 MODEL_DIR = os.environ.get("TRACKTOOL_MODELS")  # 오프라인용 모델 폴더(선택)
 
@@ -42,7 +45,7 @@ def _new_dir(stem: str) -> Path:
 
 
 def _track_updates(stems: dict[str, Path]):
-    """트랙 줄(최대 6개)의 화면 갱신값: 줄마다 [그룹, 플레이어, 볼륨, 팬, 뮤트, 솔로]."""
+    """트랙 줄(최대 MAX_TRACKS개)의 화면 갱신값: 줄마다 [그룹, 플레이어, 볼륨, 팬, 뮤트, 솔로]."""
     ups = []
     names = list(stems)
     for i in range(MAX_TRACKS):
@@ -72,6 +75,7 @@ def _plan_updates(state):
     return [gr.update(value="", visible=False), gr.update(visible=False), gr.update(visible=False)]
 
 
+@job("링크 불러오기")
 def do_fetch(url, progress=gr.Progress()):
     try:
         wav, title = fetch(url, OUTPUT_ROOT / "downloads", progress=lambda f, m: progress(f, desc=m))
@@ -81,27 +85,31 @@ def do_fetch(url, progress=gr.Progress()):
     return str(wav), r.to_markdown()
 
 
-def do_separate(file, method_label, device, shifts, use_cls=False, progress=gr.Progress()):
+@job("트랙 분리")
+def do_separate(file, device="auto", progress=gr.Progress()):
     if not file:
         raise gr.Error("먼저 음원 파일을 올리거나 링크를 불러와 주세요.")
-    method = next(k for k, v in METHODS.items() if v[0] == method_label)
+    if pick_device(device) == "cuda":
+        unload_model()  # AI 대화 모델이 그래픽카드 메모리를 차지하고 있으면 비운다
+    elif device == "auto" and shutil.which("nvidia-smi"):
+        gr.Warning("NVIDIA 그래픽카드를 못 쓰고 있어 오래 걸려요. install_gpu.bat을 한 번 실행하면 훨씬 빨라집니다.")
     out = _new_dir(Path(file).stem)
-    cb = lambda f, m: progress(f, desc=m)  # noqa: E731
-    state = {"dir": str(out), "source": str(file)}
-    if method == "auto":
-        stems, raw, stats = separate_auto(file, out / "stems", device=device, shifts=int(shifts),
-                                          model_dir=MODEL_DIR, progress=cb, use_classifier=bool(use_cls))
-        state.update(raw={k: str(v) for k, v in raw.items()}, stats=stats)
-    else:
-        stems = separate(file, out / "stems", method=method, device=device, shifts=int(shifts),
-                         model_dir=MODEL_DIR, progress=cb)
-    state["stems"] = {k: str(v) for k, v in stems.items()}
+    try:
+        stems, raw, stats = separate(file, out / "stems", device=device, model_dir=MODEL_DIR,
+                                     progress=lambda f, m: progress(f, desc=m))
+    except ModelError as e:
+        raise gr.Error(str(e))
+    state = {"dir": str(out), "source": str(file), "stems": {k: str(v) for k, v in stems.items()},
+             "raw": {k: str(v) for k, v in raw.items()}, "stats": stats}
     return _after_load(state) + _plan_updates(state)
 
 
+@job("트랙 다시 만들기")
 def do_replan(state, keep):
     if not state or not state.get("raw"):
-        raise gr.Error("자동 분리를 먼저 해 주세요.")
+        raise gr.Error("트랙 분리를 먼저 해 주세요.")
+    if len(keep or []) > MAX_AUTO:
+        raise gr.Error(f"따로 둘 트랙은 {MAX_AUTO}개까지 고를 수 있어요. 지금 {len(keep)}개예요.")
     stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
     keep_set = set(stems)
     for s in state["stats"]:
@@ -115,6 +123,8 @@ def do_replan(state, keep):
 def do_load(files, src_path=None):
     if not files:
         raise gr.Error("트랙 파일을 하나 이상 올려 주세요.")
+    if len(files) > MAX_TRACKS:
+        gr.Warning(f"트랙은 {MAX_TRACKS}개까지 불러올 수 있어서 {len(files)}개 중 앞의 {MAX_TRACKS}개만 불러왔어요.")
     files = [f if isinstance(f, str) else f.name for f in files][:MAX_TRACKS]
     stems = {}
     for f in files:
@@ -140,6 +150,12 @@ def do_recent():
     return gr.update(choices=jobs, value=jobs[0] if jobs else None)
 
 
+def do_tick(seen):
+    """1초마다 진행 막대를 갱신하고, 작업이 끝났으면 최근 작업 목록도 새로 읽는다."""
+    n = finished()
+    return status_html(), n, do_recent() if n != seen else gr.skip()
+
+
 def do_reopen(name, src_path=None):
     """폰 화면이 꺼져 연결이 끊겨도 분리 결과는 PC에 남으므로 다시 불러온다."""
     if not name or name not in recent_jobs():
@@ -151,6 +167,7 @@ def do_reopen(name, src_path=None):
     return _after_load(state) + _plan_updates(state)
 
 
+@job("분석")
 def do_analyze(state, which, with_cls=False, progress=gr.Progress()):
     if not state or not state.get("stems"):
         raise gr.Error("분리하거나 트랙을 불러온 뒤에 분석할 수 있어요.")
@@ -238,6 +255,7 @@ def _opts(start, end, fade_in, fade_out, semitones, tempo, normalize) -> EditOpt
                        semitones=float(semitones or 0), tempo=float(tempo or 1), normalize=bool(normalize))
 
 
+@job("믹스 미리듣기")
 def do_preview(state, start, end, fade_in, fade_out, semitones, tempo, normalize, *controls):
     if not state or not state.get("stems"):
         raise gr.Error("트랙이 없습니다.")
@@ -290,6 +308,7 @@ def _song_info(state) -> tuple[float | None, str | None]:
     return state["bpm"], state["key"]
 
 
+@job("내보내기")
 def do_export(state, start, end, fade_in, fade_out, semitones, tempo, normalize, fmt, stems_too, daw, *controls):
     if not state or not state.get("stems"):
         raise gr.Error("트랙이 없습니다.")
@@ -306,6 +325,7 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, normalize,
     return paths, f"저장 완료: {out}", state
 
 
+@job("음표 뽑기")
 def do_notes(state, which, progress=gr.Progress()):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
@@ -328,7 +348,6 @@ def _preview(path):
     if not path:
         return None
     import hashlib
-    import shutil
     d = OUTPUT_ROOT / "_preview"
     d.mkdir(parents=True, exist_ok=True)
     dst = d / (hashlib.sha1(str(path).encode()).hexdigest()[:12] + Path(path).suffix)
@@ -353,6 +372,7 @@ def do_gen_status():
             "나머지 기능은 그대로 됩니다.")
 
 
+@job("곡 만들기")
 def do_generate(caption, lyrics, dur, bpm, key, lang, steps, think, progress=gr.Progress()):
     try:
         path = gen_song(OUTPUT_ROOT / "generated", progress=lambda f, m: progress(f, desc=m),
@@ -370,10 +390,11 @@ def do_gen_to_sep(path):
     return gr.update(value=path), gr.Tabs(selected=0)
 
 
+@job("트랙 분리")
 def do_gen_auto(path, progress=gr.Progress()):
     if not path:
         raise gr.Error("먼저 곡을 만들어 주세요.")
-    return [gr.update(value=path)] + do_separate(path, METHODS["auto"][0], "auto", 1, False, progress) + [gr.Tabs(selected=1)]
+    return [gr.update(value=path)] + do_separate(path, "auto", progress) + [gr.Tabs(selected=1)]
 
 
 def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
@@ -395,6 +416,7 @@ def _hide2():
     return gr.update(visible=False), gr.update(visible=False)
 
 
+@job("AI 답변")
 def do_chat_send(msg, history, state, src_path, gen_path, *rest):
     edit_vals, controls = rest[:8], rest[8:]
     if not msg or not msg.strip():
@@ -465,9 +487,10 @@ def do_chat_cancel(history):
 N_EDIT = MAX_TRACKS * 4 + 8
 
 
+@job("AI 지시 실행")
 def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
     no_edit = [gr.update()] * N_EDIT
-    no_plan = [state] + [gr.update()] * 42
+    no_plan = [state] + [gr.update()] * (3 + MAX_TRACKS * 6 + 3)
     no_gen = [gr.update()] * 2 + [gr.update()] * 8
     head = lambda h: [h, {}, *_hide2()]  # noqa: E731
     if not act:
@@ -482,14 +505,23 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             s = act["separate"]
             new_src = _new_upload(state, src_path)
             src = new_src or (state or {}).get("source") or src_path
-            if not new_src and state and state.get("raw") and s["method"] == "auto" and s["keep"]:
-                out = do_replan(state, s["keep"])
-            else:
-                out = do_separate(src, METHODS[s["method"]][0], "auto", 1, False, progress)
-                if s["keep"] and out[0].get("raw"):
-                    out = do_replan(out[0], s["keep"])
-            st = out[0]
-            h = history + [{"role": "assistant", "content": f"✅ 분리했어요: {', '.join(_label(n) for n in st['stems'])}"}]
+            again = not new_src and state and state.get("raw") and s["keep"]
+            out = None if again else do_separate(src, "auto", progress)
+            st = state if again else out[0]
+            note = ""
+            if s["keep"]:
+                found = {k: _match_track(k, list(st["raw"])) for k in s["keep"]}
+                keep = list(dict.fromkeys(v for v in found.values() if v))
+                if keep:
+                    out = do_replan(st, keep)
+                    st = out[0]
+                missing = [STEM_KO.get(k, k) for k, v in found.items() if not v]
+                if missing:
+                    note = f"\n\n⚠️ 이 곡에서 찾지 못한 소리: {', '.join(missing)}"
+                if not keep and again:
+                    return head(history + [{"role": "assistant", "content": f"트랙은 그대로 뒀어요.{note}"}]) \
+                        + no_edit + no_plan + no_gen + [gr.update()]
+            h = history + [{"role": "assistant", "content": f"✅ 분리했어요: {', '.join(_label(n) for n in st['stems'])}{note}"}]
             return head(h) + no_edit + out + no_gen + [gr.Tabs(selected=1)]
         if a == "generate":
             g = act["generate"]
@@ -505,6 +537,7 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
     return head(history) + no_edit + no_plan + no_gen + [gr.update()]
 
 
+@job("샘플 색인")
 def do_index(folder, progress=gr.Progress()):
     try:
         infos, _ = build_index(folder.strip().strip('"'), OUTPUT_ROOT, progress=lambda f, m: progress(f, desc=m))
@@ -523,6 +556,7 @@ def _index_or_error(folder):
     return infos, vecs
 
 
+@job("샘플 찾기")
 def do_search(state, folder, which, start, end, top_n):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
@@ -535,6 +569,7 @@ def do_search(state, folder, which, start, end, top_n):
     return _samples_table([(s, sc, "소리 유사도") for s, sc in res])
 
 
+@job("샘플 추천")
 def do_recommend(state, folder):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
@@ -554,6 +589,8 @@ def build() -> gr.Blocks:
         state = gr.State({})
         gr.Markdown("# 🎚️ TrackTool\n음원을 트랙으로 나누고, 트랙별로 분석·편집해서 다시 섞어 내보냅니다.")
         status = gr.Markdown("")
+        job_bar = gr.HTML("", elem_id="tt-jobs")
+        job_seen = gr.State(-1)
         with gr.Accordion("🤖 AI 대화 — 분리·분석·편집·생성을 말로 지시하세요 (내 PC의 로컬 AI만 사용)", open=True):
             chat_status = gr.Markdown()
             chat = gr.Chatbot(height=280, label="AI 대화", show_label=False, elem_id="tt-chat", buttons=["copy"],
@@ -577,12 +614,9 @@ def build() -> gr.Blocks:
                         src = gr.Audio(label="음원 (파일을 올리거나 링크를 불러오면 여기서 들을 수 있어요)",
                                        type="filepath", buttons=["download"])
                         src_info = gr.Markdown()
-                        method = gr.Dropdown([v[0] for v in METHODS.values()], value=METHODS["auto"][0],
-                                             label="분리 방식")
-                        with gr.Row():
-                            device = gr.Dropdown(["auto", "cpu", "cuda"], value="auto", label="연산 장치")
-                            shifts = gr.Slider(1, 5, value=1, step=1, label="정밀도(shifts, 높을수록 느림)")
-                        use_cls = gr.Checkbox(False, label="악기 인식으로 자동 판단 보정 (처음 한 번 약 350MB 모델 다운로드)")
+                        gr.Markdown("곡에 있는 악기를 53가지 중에서 찾아 나눕니다. NVIDIA 그래픽카드로 3분 곡에 1분쯤 걸리고, "
+                                    "없으면 곡 길이의 몇 배가 걸려요. 처음 한 번 분리 모델 1.4GB를 받습니다.")
+                        device = gr.Dropdown(["auto", "cpu", "cuda"], value="auto", label="연산 장치")
                         sep_btn = gr.Button("트랙 분리 시작", variant="primary")
                     with gr.Column():
                         recent = gr.Dropdown([], label="최근 작업 (분리 중 화면이 꺼졌거나 연결이 끊겼을 때)")
@@ -591,7 +625,7 @@ def build() -> gr.Blocks:
                         stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들")
                         load_btn = gr.Button("트랙 불러오기")
                 plan_md = gr.Markdown(visible=False)
-                keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 트랙은 기타 반주에 합쳐짐)", visible=False)
+                keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 소리는 '나머지' 트랙에 들어감)", visible=False)
                 replan_btn = gr.Button("이 구성으로 다시 만들기", visible=False)
 
             with gr.Tab("2. 편집", id=1):
@@ -699,9 +733,10 @@ def build() -> gr.Blocks:
 
         plan_outputs = load_outputs + [plan_md, keep_box, replan_btn]
         url_btn.click(do_fetch, [url], [src, src_info])
-        sep_btn.click(do_separate, [src, method, device, shifts, use_cls], plan_outputs).then(do_recent, None, recent)
+        sep_btn.click(do_separate, [src, device], plan_outputs)
         reopen_btn.click(do_reopen, [recent, src], plan_outputs)
-        demo.load(do_recent, None, recent)
+        gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden",
+                         api_visibility="private")
         replan_btn.click(do_replan, [state, keep_box], plan_outputs)
         load_btn.click(do_load, [stem_files, src], plan_outputs)
         an_btn.click(do_analyze, [state, which, with_cls], [an_md, in_md, wave_img, spec_img])

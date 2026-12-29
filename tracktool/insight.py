@@ -196,18 +196,3 @@ def insight_markdown(instruments: list[tuple[str, float]] | None, effects: dict,
     else:
         lines.append("파일에 적힌 제작 정보가 없습니다.")
     return "\n".join(lines)
-
-
-INSTRUMENT_HINTS = {
-    "guitar": {"Guitar", "Electric guitar", "Acoustic guitar", "Steel guitar, slide guitar", "Plucked string instrument",
-               "Distortion"},
-    "piano": {"Piano", "Electric piano", "Keyboard (musical)", "Organ", "Hammond organ"},
-    "vocals": {"Singing", "Speech", "Male singing", "Female singing", "Choir", "Rapping", "Vocal music"},
-}
-
-
-def instrument_score(stem: str, labels: list[tuple[str, float]]) -> float | None:
-    hints = INSTRUMENT_HINTS.get(stem)
-    if not hints:
-        return None
-    return max((p for n, p in labels if n in hints), default=0.0)

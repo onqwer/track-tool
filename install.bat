@@ -25,6 +25,11 @@ python -m pip install --upgrade pip || goto :fail
 python -m pip install -r requirements.txt || goto :fail
 echo.
 echo [OK] Installation finished. Double-click run.bat to start TrackTool.
+where nvidia-smi >nul 2>&1 && (
+  echo.
+  echo NVIDIA graphics card found. Run install_gpu.bat once before run.bat,
+  echo or track separation will be many times slower.
+)
 pause
 exit /b 0
 :fail
