@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -34,15 +35,17 @@ LABEL_KO = {
 SKIP = {"Music"}
 
 _ast_cache: dict = {}
+_ast_lock = threading.Lock()
 
 
 def _load_ast(model_id: str = AST_MODEL):
-    if model_id not in _ast_cache:
-        from transformers import ASTFeatureExtractor, ASTForAudioClassification
-        fe = ASTFeatureExtractor.from_pretrained(model_id)
-        model = ASTForAudioClassification.from_pretrained(model_id).eval()
-        _ast_cache[model_id] = (fe, model)
-    return _ast_cache[model_id]
+    with _ast_lock:  # 두 화면에서 함께 눌러도 한 번만 올린다
+        if model_id not in _ast_cache:
+            from transformers import ASTFeatureExtractor, ASTForAudioClassification
+            fe = ASTFeatureExtractor.from_pretrained(model_id)
+            model = ASTForAudioClassification.from_pretrained(model_id).eval()
+            _ast_cache[model_id] = (fe, model)
+        return _ast_cache[model_id]
 
 
 def classify(path, top_k: int = 6, model=None, extractor=None, windows: int = 3) -> list[tuple[str, float]]:

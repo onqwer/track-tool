@@ -1,5 +1,6 @@
 """화면 뒤 동작(app.py) 회귀 테스트. 가짜 AI 응답만 쓰고 모델은 받지 않는다.   python tests/test_app.py"""
 import json
+import re
 import os
 import shutil
 import sys
@@ -84,16 +85,32 @@ def test_loaded_stems():
     assert "**새로 올린 음원**" in ask(state, clicks(TMP / "later.wav", 140))
 
 
-def test_notes_bpm():
-    """음표를 바로 뽑아도 MIDI에 곡의 BPM이 들어간다."""
-    state = {"stems": {"bass": clicks(TMP / "n.wav", 140)}, "source": None, "dir": str(TMP / "n")}
-    got = {}
-    real, app.transcribe = app.transcribe, lambda *a, **k: (got.update(k), {"notes": [], "summary": "", "png": "", "midi": "", "csv": ""})[1]
+def test_export_together():
+    """내보내기 하나에 볼륨·구간·템포·피치·음량 다듬기가 모두 들어가고, MIDI도 같은 구간·박자·높이로 나온다."""
+    import pretty_midi
+    from tracktool.remaster import lufs
+    from tracktool.score import _save
+    d = TMP / "together"
+    st = {"stems": {"bass": clicks(d / "stems" / "bass.wav", 120), "drums": clicks(d / "stems" / "drums.wav", 120)}, "source": None, "dir": str(d)}
+    st["bpm"], st["key"] = 120, "A"
+    note = lambda t, a, b, p: {"t": t, "s": a, "e": b, "p": p, "v": .8}  # noqa: E731
+    _save({"notes": [note("bass", 1, 1.5, 40), note("bass", 4, 5, 45), note("bass", 11, 12, 50)], "maybe": [], "peaks": {}, "seconds": 12,
+           "beats": [], "bar": 0, "chords": [], "easy": [], "tracks": ["bass", "drums"]}, st["stems"], d)
+    off = [0, 0, False, False] * (app.MAX_TRACKS - 2)
+    page, note_md, files, _ = app.do_export(st, 3, 9, 0, 0, 2, 0.5, "스트리밍 (-14)", "wav", None, 0, True, True, True, *([-6, 0, False, False, 0, 0, True, False] + off))
+    paths = {Path(p).name: Path(p) for p in files["value"]}
+    y, sr = load_audio(paths["mix.wav"])
+    assert abs(y.shape[1] / sr - 12) < 0.1 and np.abs(y).max() <= 10 ** (-0.9 / 20), y.shape  # 6초를 절반 속도로
+    assert "mix_bass.wav" in paths and "mix_drums.wav" not in paths and "켜져 있는 트랙만" in note_md  # 끈 트랙은 빠지고 알려 준다
+    assert page.count("<audio") == 2 and "LUFS" in note_md and "TrackTool.dawproject" in paths
+    m = pretty_midi.PrettyMIDI(str(paths["음표.mid"]))
+    got = [(round(n.start, 1), round(n.end, 1), n.pitch) for n in m.instruments[0].notes]
+    assert got == [(2.0, 4.0, 47)] and abs(m.get_tempo_changes()[1][0] - 60) < 0.1, (got, m.get_tempo_changes())
     try:
-        app.do_notes(state, app._label("bass"))
-    finally:
-        app.transcribe = real
-    assert got["bpm"] and got["bpm"] == state["bpm"], got
+        app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[0], "wav", None, 0, True, True, True, *([0, 0, True, False] * app.MAX_TRACKS))
+        raise AssertionError("모두 껐는데 내보냈다")
+    except app.gr.Error as e:
+        assert "꺼져" in str(e.message)
 
 
 def test_notes_not_installed():
@@ -139,7 +156,7 @@ def test_reopen_recent():
     assert jobs[0] == "phone_song" and "empty" not in jobs, jobs
     st = app.do_reopen("phone_song")[0]
     assert set(st["stems"]) == {"vocals", "bass", "zz"} and list(st["stems"])[-1] == "zz", st["stems"]
-    assert app.do_preview(st, 0, 0, 0, 0, 0, 1, True, *([0, 0, False, False] * app.MAX_TRACKS))
+    assert app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[0], "wav", None, 0, False, False, False, *([0, 0, False, False] * app.MAX_TRACKS))
     for bad in (None, "empty", "../phone_song", str(d)):
         try:
             app.do_reopen(bad)
@@ -196,19 +213,20 @@ def test_track_limits():
 
 
 def test_track_player():
-    """편집 탭은 누른 트랙만, 가벼운 파일로, 이어받기로 재생한다. 앞이 조용한 트랙은 소리 나는 곳부터 시작한다."""
-    import re
+    """플레이어는 누른 것만, 가벼운 파일로, 이어받기로 재생한다. 앞이 조용한 트랙은 소리 나는 곳부터 시작한다."""
     from fastapi.testclient import TestClient
     d = app.OUTPUT_ROOT / "재생 #1 100%"  # 주소에서 뜻이 있는 글자가 든 폴더 이름
     tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(SR * 12) / SR)
     late = np.where(np.arange(SR * 12) < SR * 6, 0, tone)
     for n, a in (("vocals", late), ("bass", tone), ("drums", tone * 0)):
         save_audio(np.stack([a, a]), SR, d / "stems" / f"{n}.wav", "float")
+    from tracktool.player import player_html
     out = app.do_reopen(d.name)
-    boxes = {n: out[4 + i * 6 + 1]["value"] for i, n in enumerate(out[0]["stems"])}
-    assert out[4 + 3 * 6 + 1]["value"] == "" and out[4 + 3 * 6]["visible"] is False
-    assert "#t=6" in boxes["vocals"] and "0:06부터" in boxes["vocals"], boxes["vocals"]
-    assert "#t=" not in boxes["bass"] and "거의 소리가 없는" in boxes["drums"]
+    assert out[4 + 2 * 5]["visible"] is True and out[4 + 3 * 5]["visible"] is False
+    play = lambda n: player_html(n, d / "stems" / f"{n}.wav", d / "listen")  # noqa: E731
+    boxes = {n: play(n) for n in out[0]["stems"]}
+    assert 'data-from="6"' in boxes["vocals"] and "0:06부터" in boxes["vocals"], boxes["vocals"]
+    assert 'data-from="0"' in boxes["bass"] and "거의 소리가 없는" in boxes["drums"]
     assert all('preload="none"' in b for b in boxes.values())
     demo = app.build()
     demo.allowed_paths = [str(app.OUTPUT_ROOT)]
@@ -224,8 +242,8 @@ def test_track_player():
     assert mp3.stat().st_size * 8 < (d / "stems" / "vocals.wav").stat().st_size
     assert sr == SR and abs(a.shape[1] / SR - 12) < 0.1 and abs(np.abs(a[:, SR * 8:SR * 10]).max() - 0.3) < 0.02
     save_audio(np.stack([tone, tone]), SR, d / "stems" / "vocals.wav", "float")  # 트랙이 바뀌면 듣기용도 새로
-    assert "#t=" not in app.do_reopen(d.name)[5]["value"]
-    m = next((d / "stems" / "listen").rglob("vocals.mp3"))
+    assert 'data-from="0"' in play("vocals")
+    m = next((d / "listen").glob("vocals.*.mp3"))
     assert np.abs(load_audio(m)[0][:, SR:SR * 3]).max() > 0.25
 
 
@@ -243,8 +261,9 @@ def test_layers():
     save_audio(bass + a + b, SR, d / "stems" / "raw" / "_mix.wav", "float")
     out = app.do_reopen(d.name)
     st, width = out[0], len(out)
-    assert out[-3]["value"] == out[-1]["value"] == "신스 (synth)", (out[-3], out[-1])
-    out = app.do_layers(st, "신스 (synth)", 2)
+    assert out[-3]["value"] == "신스 (synth)", out[-3]
+    out = app.do_cut(st, "신스 (synth)", app.CUT_WAYS[0], 2)
+    assert out[-3]["value"] == "신스 1겹 (synth-1)"  # 바로 합칠 수 있게 방금 나눈 것을 가리킨다
     st = out[0]
     assert list(st["stems"]) == ["synth-1", "synth-2", "bass"] or list(st["stems"]) == ["bass", "synth-1", "synth-2"], st["stems"]
     x = [load_audio(st["stems"][f"synth-{i}"])[0] for i in (1, 2)]
@@ -258,9 +277,9 @@ def test_layers():
     back = app.do_replan(out[0], ["bass", "synth"])[0]
     assert set(back["stems"]) == {"bass", "synth", "other"} and not (d / "stems" / "synth-1.wav").exists()
     assert np.abs(load_audio(back["stems"]["synth"])[0] - (a + b)).max() < 1e-3
-    for bad in (dict(state={}, which="", count=2), dict(state=back, which="없음", count=2), dict(state=back, which="신스 (synth)", count=9)):
+    for bad in (dict(state={}, which="", count=2), dict(state=back, which="없음", count=2), dict(state=back, which="신스 (synth)", count=99)):
         try:
-            app.do_layers(**bad)
+            app.do_cut(way=app.CUT_WAYS[0], **bad)
         except app.gr.Error:
             continue
         raise AssertionError(bad)
@@ -302,7 +321,7 @@ def test_bass_kept_and_voices():
     fixed = {k: load_audio(v)[0] for k, v in apply_plan(small, ["bass", "synth"], TMP / "small").items()}
     assert err(fixed["synth"], chords + lead) < 0.01 and np.sum(fixed["other"] ** 2) < 0.01 * np.sum(lead ** 2)
     st = {"stems": {k: str(v) for k, v in got.items()}, "raw": {k: str(v) for k, v in raw.items()}, "dir": str(d), "source": None}
-    out = app.do_layers(st, "신스 (synth)", 2, app.LAYER_WAYS[0])[0]["stems"]
+    out = app.do_cut(st, "신스 (synth)", app.CUT_WAYS[1])[0]["stems"]
     parts = {k: load_audio(v)[0] for k, v in out.items() if k.startswith("synth-")}
     assert "synth-melody" in parts and "bass" in out and "synth" not in out, out
     assert np.abs(sum(parts.values()) - synth).max() < 1e-4
@@ -357,7 +376,7 @@ def test_pick_sound():
     d = app.OUTPUT_ROOT / "pick_song"
     p = save_audio(a + b, SR, d / "stems" / "synth.wav", "float")
     st = {"stems": {"synth": str(p)}, "dir": str(d), "source": None}
-    out = app.do_pick(st, "신스 (synth)", "0:01-0:07", "0:09-0:15")[0]
+    out = app.do_cut(st, "신스 (synth)", app.CUT_WAYS[2], 2, "0:01-0:07", "0:09-0:15")[0]
     assert list(out["stems"]) == ["synth-pick", "synth-rest"] and not p.exists()
     got, rest = (load_audio(out["stems"][k])[0] for k in ("synth-pick", "synth-rest"))
     err = lambda e, r: float(np.sum((e - r) ** 2) / np.sum(r ** 2))  # noqa: E731
@@ -365,11 +384,13 @@ def test_pick_sound():
     assert err(got[:, both], b[:, both]) < 0.2 and err(rest[:, both], a[:, both]) < 0.2, (err(got[:, both], b[:, both]), err(rest[:, both], a[:, both]))
     assert np.abs(got + rest - a - b).max() < 1e-4
     assert "신스 뽑은 소리 (synth-pick)" in str(app.do_reopen(d.name))
-    back = app.do_unpick(out)[0]["stems"]
+    again = app.do_cut(out, "신스 남은 소리 (synth-rest)", app.CUT_WAYS[0], 2)[0]  # 조각을 또 나눠도 한 번에 합쳐진다
+    assert list(again["stems"]) == ["synth-pick", "synth-rest-1", "synth-rest-2"], again["stems"]
+    back = app.do_join(again, "신스 뽑은 소리 (synth-pick)")[0]["stems"]
     assert list(back) == ["synth"] and np.abs(load_audio(back["synth"])[0] - a - b).max() < 1e-4
     for want in ("", "0:01-0:01.5", "엉뚱"):
         try:
-            app.do_pick(app.do_reopen(d.name)[0], "신스 (synth)", want, "")
+            app.do_cut(app.do_reopen(d.name)[0], "신스 (synth)", app.CUT_WAYS[2], 2, want, "")
         except app.gr.Error:
             continue
         raise AssertionError(want)
@@ -397,25 +418,45 @@ def test_remaster():
     assert far(z) < far(y) - 1, (far(z), far(y))
     d = app.OUTPUT_ROOT / "remaster_song"
     st = {"stems": {k: str(save_audio(v, SR, d / "stems" / f"{k}.wav", "float")) for k, v in tracks.items()}, "dir": str(d), "source": None}
-    page, note, files = app.do_remaster(st, None, "크게 (-10)", 1.5, *([0, 0, False, False] * app.MAX_TRACKS))
-    assert page.count("<audio") == 3 and "-10." in note and all(Path(f).is_file() for f in files), note
+    page, note, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, "크게 (-10)", "mp3", None, 1.5, True, True, False, *([0, 0, False, False] * app.MAX_TRACKS))
+    assert page.count("<audio") == 2 and "-10." in note and all(Path(f).is_file() for f in files["value"]), note
 
 
 def test_mix_tracks():
-    """노트 보기에서 고른 트랙들만 섞어 주고, 다른 작업의 요청이나 없는 트랙은 거절한다."""
+    """재생 소리는 볼륨·좌우·끄기·이것만 설정 그대로이고, 다른 작업의 요청이나 엉뚱한 값은 거절한다."""
     d = app.OUTPUT_ROOT / "mix_song"
     t = np.arange(SR * 3) / SR
     x = {k: np.stack([0.2 * np.sin(2 * np.pi * f * t)] * 2).astype("f4") for k, f in (("vocals", 440), ("bass", 110), ("drums", 2000))}
     st = {"stems": {k: str(save_audio(v, SR, d / "stems" / f"{k}.wav", "float")) for k, v in x.items()}, "dir": str(d)}
-    ask = lambda **k: json.loads(app.do_mix_tracks(st, json.dumps({"dir": "mix_song", "keys": ["vocals", "bass"], "n": 1} | k)))  # noqa: E731
-    r = ask()
-    f = next((d / "stems" / "listen" / "mix").glob("*.mp3"))
-    assert f.name in r["url"] and r["keys"] == ["vocals", "bass"]
-    y = np.abs(np.fft.rfft(load_audio(f)[0][0][:SR * 2]))
-    assert y[220] > 1000 and y[880] > 1000 and y[4000] < 50, (y[220], y[880], y[4000])
+    base = {"vocals": [0, 0, False, False], "bass": [0, 0, False, False], "drums": [0, 0, False, False]}
+
+    def ask(change=None, **k):
+        return json.loads(app.do_mix_tracks(st, json.dumps({"dir": "mix_song", "set": base | (change or {}), "key": "k", "n": 1} | k)))
+
+    def heard(r):
+        f = d / "stems" / "listen" / "mix" / re.search(r"(\w+\.mp3)", r["url"])[1]
+        y = np.abs(np.fft.rfft(load_audio(f)[0][:, :SR * 2]))
+        return {k: y[:, 2 * hz] for k, hz in (("vocals", 440), ("bass", 110), ("drums", 2000))}, f
+    y, f = heard(ask({"vocals": [-12, 0, False, False], "bass": [0, 1, False, False], "drums": [0, 0, True, False]}))
+    assert abs(y["vocals"][0] / y["bass"][1] - 10 ** (-12 / 20)) < 0.03 and y["bass"][0] < 50 and y["drums"].max() < 50, y
     made = f.stat().st_mtime_ns
-    assert ask()["url"] == r["url"] and f.stat().st_mtime_ns == made  # 두 번째는 다시 만들지 않는다
-    assert "error" in ask(dir="other") and "error" in ask(keys=["../x"]) and app.do_mix_tracks(st, "") == ""
+    ask({"vocals": [-12, 0, False, False], "bass": [0, 1, False, False], "drums": [0, 0, True, False]})
+    assert f.stat().st_mtime_ns == made  # 같은 설정이면 다시 만들지 않는다
+    y, _ = heard(ask({"bass": [0, 0, False, True]}))
+    assert y["bass"].min() > 1000 and y["vocals"].max() < 50
+    for bad in (ask(dir="other"), ask({"../x": [0, 0, False, False]}), ask({k: [0, 0, True, False] for k in base}), ask({"bass": ["?", 0, 0, 0]}), ask({"bass": []})):
+        assert "error" in bad, bad
+    assert app.do_mix_tracks(st, "") == ""
+
+
+def test_view_without_notes():
+    """음표가 없어도 파형으로 듣고 섞을 수 있고, 그사이 지워진 트랙이면 화면을 건드리지 않는다."""
+    from tracktool.score import load_view
+    st = {"stems": {"bass": clicks(TMP / "view" / "stems" / "bass.wav", 100)}, "dir": str(TMP / "view")}
+    v = load_view(st["stems"], st["dir"])
+    assert v["notes"] == [] and len(v["peaks"]["bass"]) > 200 and abs(v["seconds"] - 12) < 0.1
+    assert "tt-score" in app.do_show_score(st)["value"] and "곡이 없어요" in app.do_show_score({})["value"]
+    assert "value" not in app.do_show_score({"stems": {"bass": str(TMP / "gone.wav")}, "dir": st["dir"]})
 
 
 def test_drop_ghosts():
@@ -449,10 +490,9 @@ def test_wrong_notes_moved():
     st = {"dir": str(d), "stems": {k: str(save_audio(np.ones((2, 100)) * .1, SR, d / "stems" / f"{k}.wav", "float")) for k in ("bass", "synth", "vocals")}}
     _save({"notes": sure, "maybe": maybe, "peaks": {}, "seconds": 1, "beats": [], "bar": 0, "chords": [], "easy": [], "tracks": ["bass", "synth", "vocals"]}, st["stems"], d)
     (d / "score_mix.mp3").write_bytes(b"x")
-    app._after_load(st)  # 듣기 파일을 만든다
     sums = lambda: [hashlib.sha1(Path(p).read_bytes()).hexdigest() for p in st["stems"].values()]  # noqa: E731
     was = sums()
-    app.do_put_back(st, "[0, 2]")
+    app.do_put_back(st, [0, 2])
     n = load_score(st["stems"], d)["notes"][2]
     assert n["t"] == "bass" and "f" not in n and sums() == was
     try:
@@ -460,6 +500,112 @@ def test_wrong_notes_moved():
         raise AssertionError("옮긴 적 없는 음표인데 되돌렸다")
     except ValueError:
         pass
+
+
+def test_note_undo():
+    """옮기기·지우기·되돌리기: 소리 파일이 비트까지 그대로 돌아오고, 옛 화면의 명령과 쓰다 실패한 편집은 아무것도 바꾸지 않는다."""
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    d = TMP / "undo_song"
+    t = np.arange(SR * 2) / SR
+    tone = lambda f: np.stack([0.2 * np.sin(2 * np.pi * f * t)] * 2).astype("f4")  # noqa: E731
+    st = {"dir": str(d), "stems": {k: str(save_audio(tone(f), SR, d / "stems" / f"{k}.wav", "float")) for k, f in (("bass", 440), ("synth", 880), ("drums", 3000))}}
+    note = {"t": "bass", "s": 0.2, "e": 1.5, "p": 69, "v": .8}
+    S._save({"notes": [note, dict(note, t="synth", p=81)], "maybe": [], "peaks": {}, "seconds": 2, "beats": [], "bar": 0, "chords": [], "easy": [],
+             "tracks": list(st["stems"])}, st["stems"], d)
+    files = lambda: [Path(p).read_bytes() for p in st["stems"].values()] + [S.ready_mix(st["stems"], d).read_bytes()]  # noqa: E731
+    notes = lambda: S.load_score(st["stems"], d)["notes"]  # noqa: E731
+    cmd = lambda **k: app.do_note_cmd(st, json.dumps({"dir": d.name, "rev": score_rev(d), "ids": []} | k))  # noqa: E731
+    first, was = files(), notes()
+    assert "tt-score" in cmd(op="move", ids=[0], to="synth")["value"]
+    moved = files()
+    assert notes()[0]["t"] == "synth" and moved[0] != first[0] and moved[3] == first[3]  # 옮겨도 전체 소리는 그대로
+    cmd(op="erase", ids=[0])
+    assert len(notes()) == 1 and files()[3] != first[3] and S.can_undo(st["stems"], d)  # 지우면 전체 소리도 새로 만든다
+    old = files()
+    app.do_note_cmd(st, json.dumps({"op": "erase", "ids": [0], "dir": d.name, "rev": "1"}))
+    assert files() == old
+    cmd(op="undo")
+    assert files() == moved
+    cmd(op="undo")
+    assert files() == first and notes() == was and not S.can_undo(st["stems"], d)
+    # 듣는 중(전송 중)이라 잠긴 듣기용 파일이 있어도 편집된다. 원본을 누가 받는 중이면 아무것도 바꾸지 않고 알린다
+    listening = [open(p, "rb") for p in [S.mix_mp3(st["stems"], d)]]
+    cmd(op="move", ids=[0], to="synth")
+    cmd(op="undo")
+    assert files() == first
+    with open(st["stems"]["synth"], "rb"):
+        for go in (lambda: cmd(op="move", ids=[0], to="synth"),):
+            try:
+                go()
+                raise AssertionError("잠긴 파일인데 바꿨다")
+            except app.gr.Error as e:
+                assert "쓰고 있어요" in str(e.message), e.message
+    assert files() == first and notes() == was
+    cmd(op="move", ids=[0], to="synth")
+    edited = files()
+    with open(st["stems"]["synth"], "rb"):  # 되돌리기는 두 번째 파일에서 막혀도 첫 번째까지 제자리로
+        try:
+            cmd(op="undo")
+            raise AssertionError("잠긴 파일인데 되돌렸다")
+        except app.gr.Error:
+            pass
+    assert files() == edited and S.can_undo(st["stems"], d)
+    cmd(op="undo")
+    assert files() == first
+    for f in listening:
+        f.close()
+    for bad in ("", "null", "[]", '{"op": "x"}', json.dumps({"op": "move", "ids": [0], "to": "drums", "dir": d.name, "rev": score_rev(d)})):
+        try:
+            app.do_note_cmd(st, bad)
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+    real = S.os.replace
+    def full(a, b):
+        if str(a).endswith(".part") and str(b).endswith("synth.wav"):
+            raise OSError("디스크 부족")
+        return real(a, b)
+    S.os.replace = full
+    try:
+        S.move_notes(st["stems"], d, [0], "synth")
+        raise AssertionError("실패해야 한다")
+    except OSError:
+        pass
+    finally:
+        S.os.replace = real
+    assert files() == first and notes() == was and not list((d / "stems").glob("*.part"))
+
+
+def test_replan_locked():
+    """트랙을 다시 만들거나 합칠 때 누가 받는 중이면 예전 트랙이 그대로 남고, 새 조각도 남지 않는다."""
+    from tracktool.plan import MIX_FILE, apply_plan
+    d = TMP / "locked"
+    t = np.arange(SR) / SR
+    tone = lambda f: np.stack([0.2 * np.sin(2 * np.pi * f * t)] * 2).astype("f4")  # noqa: E731
+    raw = {k: str(save_audio(tone(f), SR, d / "stems" / "raw" / f"{k}.flac", "flac")) for k, f in (("bass", 100), ("synth", 900))}
+    save_audio(tone(100) + tone(900), SR, d / "stems" / "raw" / MIX_FILE, "flac")
+    out = apply_plan(raw, ["bass", "synth"], d / "stems")
+    look = lambda: {p.name: p.read_bytes() for p in (d / "stems").iterdir() if p.is_file()}  # noqa: E731
+    was = look()
+    assert set(was) == {"bass.wav", "synth.wav", "other.wav"}
+    with open(out["synth"], "rb"):
+        try:
+            apply_plan(raw, ["bass"], d / "stems")
+            raise AssertionError("잠긴 파일인데 바꿨다")
+        except PermissionError:
+            pass
+        st = {"dir": str(d), "raw": raw, "stems": {k: str(p) for k, p in out.items()}}
+        real, app.split_layers = app.split_layers, lambda *a: {"synth-1": save_audio(tone(5), SR, d / "stems" / "synth-1.wav", "float")}
+        try:
+            app.do_cut(st, "신스 (synth)", app.CUT_WAYS[0], 2)
+            raise AssertionError("잠긴 파일인데 나눴다")
+        except app.gr.Error as e:
+            assert "쓰고 있어요" in str(e.message) and "synth" in st["stems"]
+        finally:
+            app.split_layers = real
+    assert look() == was
+    assert set(apply_plan(raw, ["bass"], d / "stems")) == {"bass", "other"} == {n[:-4] for n in look()}
 
 
 def test_presets():
@@ -510,6 +656,9 @@ def test_webapp():
     finally:
         app.gr.Blocks.launch = real
     demo = seen.pop("demo")
+    from tracktool import __version__
+    assert any(f"v{__version__}" in str(b.value) for b in demo.blocks.values() if isinstance(b, app.gr.Markdown))
+    assert f"**버전 {__version__}**" in (Path(app.__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     assert seen["pwa"] and seen["server_name"] == "127.0.0.1"
     demo.favicon_path = seen["favicon_path"]
     c = TestClient(app.gr.routes.App.create_app(demo))
@@ -549,6 +698,145 @@ def test_job_status():
         app.do_separate(None, "cpu")
     except app.gr.Error:
         assert "⚠️ 트랙 분리 실패" in jobs.status_html() and "올리거나" in jobs.status_html()
+
+
+def test_replay():
+    """트랙을 악기로 바꿔 듣기: 원래 파일은 그대로, 내보내기·DAW 프로젝트에도 같은 소리, 음표를 고치면 따라 바뀌고, 다시 열어도 남는다."""
+    import zipfile
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    d = app.OUTPUT_ROOT / "replay_song"
+    x = np.arange(SR * 4) / SR
+    tone = lambda f: np.stack([0.2 * np.sin(2 * np.pi * f * x) * (x < 3.5)] * 2).astype("f4")  # noqa: E731
+    for k, f in (("bass", 110), ("synth", 440), ("drums", 3000)):
+        save_audio(tone(f), SR, d / "stems" / f"{k}.wav", "float")
+    st = app.do_reopen(d.name)[0]
+    note = lambda k, a, b, p: {"t": k, "s": a, "e": b, "p": p, "v": .8}  # noqa: E731
+    S._save({"notes": [note("bass", .5, 1, 45), note("bass", 1.5, 2, 45), note("synth", .5, 1.5, 69)], "maybe": [], "peaks": {}, "seconds": 4, "beats": [],
+             "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"])}, st["stems"], d)
+    raw = {k: Path(v).read_bytes() for k, v in st["stems"].items()}
+
+    def ask(**v):
+        r = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {k: [0, 0, False, False, v.get(k, "")] for k in st["stems"]}})))
+        assert "error" not in r, r
+        return r["url"]
+    plain = ask()
+    one = ask(bass="organ")
+    live = app._sources(st)
+    assert one != plain and live["bass"] != st["stems"]["bass"] and live["synth"] == st["stems"]["synth"]
+    y, old = load_audio(live["bass"])[0], load_audio(st["stems"]["bass"])[0]
+    cut = lambda a, s, e: a[:, int(s * SR):int(e * SR)]  # noqa: E731
+    assert np.array_equal(cut(y, 2.1, 4), cut(old, 2.1, 4)) and not np.allclose(cut(y, .6, .9), cut(old, .6, .9), atol=.02)  # 음표 없는 곳은 원래 소리
+    # 내보내기와 DAW 프로젝트에도 같은 소리
+    on = [0, 0, False, False] * app.MAX_TRACKS
+    _, md, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[1], "wav", None, 0, True, True, True, *on)
+    paths = {Path(q).name: q for q in files["value"]}
+    assert np.abs(load_audio(paths["mix_bass.wav"])[0] - y).max() < 1e-5 and "베이스(오르간)" in md, md
+    with zipfile.ZipFile(paths["TrackTool.dawproject"]) as z:
+        z.extract(next(n for n in z.namelist() if n.endswith(".wav") and "bass" in n), TMP / "daw")
+    daw = load_audio(next((TMP / "daw").rglob("*.wav")))[0]
+    assert np.abs(daw / np.abs(daw).max() - y / np.abs(y).max()).max() < 1e-3
+    # 음표를 지우면 연주에서도 빠진다
+    app.do_note_cmd(st, json.dumps({"op": "erase", "ids": [1], "dir": d.name, "rev": score_rev(d)}))
+    assert np.abs(cut(load_audio(app._sources(st)["bass"])[0], 1.6, 1.9)).max() < 0.05
+    app.do_note_cmd(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}))
+    # 다시 열어도 남고, 원래 소리로 돌리면 처음과 같다. 원래 트랙 파일은 한 번도 바뀌지 않는다
+    assert app._voices(app.do_reopen(d.name)[0]) == {"bass": "organ"}
+    both = ask(bass="pluck" if "pluck" in app.KINDS else "pad", synth="saw", drums="saw")  # 음표가 없는 드럼은 원래 소리로 둔다
+    live = app._sources(st)
+    assert both not in (one, plain) and live["bass"] != st["stems"]["bass"] and live["synth"] != st["stems"]["synth"] and live["drums"] == st["stems"]["drums"]
+    assert ask().split("?")[0] == plain.split("?")[0] and app._sources(st) == st["stems"]
+    assert {k: Path(v).read_bytes() for k, v in st["stems"].items()} == raw
+    # 모르는 악기 이름이나 망가진 저장 파일은 무시한다
+    ask(bass="../x")
+    (d / app.VOICES_FILE).write_text("{", encoding="utf-8")
+    assert app._voices(st) == {} and app._sources(st) == st["stems"]
+
+
+def test_note_edit():
+    """음 고치기: 고친 음 둘레만 바뀌고 나머지는 비트까지 원본. 되돌리기·다시 하기, 음 넣기, 트랙 합치기, 새어 든 소리 치우기."""
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    d = app.OUTPUT_ROOT / "edit_song"
+    x = np.arange(SR * 12) / SR
+
+    def play(notes, level=.2):
+        y = np.zeros(len(x))
+        for s, e, p in notes:
+            on, f = (x >= s) & (x < e), 440 * 2 ** ((p - 69) / 12)
+            u = x[on] - s
+            y[on] += level * sum(np.sin(2 * np.pi * f * k * u) / k for k in (1, 2, 3)) * np.minimum(1, np.minimum(u, u[::-1]) / .01)
+        return np.stack([y, y]).astype("f4")
+    gt = [(1, 1.6, 57), (4, 4.6, 60), (8, 8.6, 64)]
+    leak = play([(9.5, 10.5, 76)], .3)  # 건반이 치는 동안 쉬는 베이스에 조금 새어 있다
+    parts = {"bass": play([(.5, 3, 40), (5, 7, 43)]) + leak * .01, "guitar": play(gt), "keys": play([(9.5, 10.5, 76)], .297), "drums": play([(.2, .3, 90)])}
+    for k, a in parts.items():
+        save_audio(a, SR, d / "stems" / f"{k}.wav", "float")
+    st = app.do_reopen(d.name)[0]
+    note = lambda k, s, e, p: {"t": k, "s": s, "e": e, "p": p, "v": .8}  # noqa: E731
+    S._save({"notes": [note("guitar", *n) for n in gt] + [note("keys", 9.5, 10.5, 76)], "maybe": [], "peaks": {}, "seconds": 12,
+             "beats": [i * .5 for i in range(24)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"])}, st["stems"], d)
+    raw = lambda: {k: Path(v).read_bytes() for k, v in st["stems"].items()}  # noqa: E731
+    heard = lambda k: load_audio(st["stems"][k])[0]  # noqa: E731
+    send = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
+    first, g0 = raw(), heard("guitar")
+
+    def peak(a, s, e):
+        w = a.mean(0)[int(s * SR):int(e * SR)]
+        return np.argmax(np.abs(np.fft.rfft(w * np.hanning(len(w)), 1 << 18))) * SR / (1 << 18)
+    send("edit", ids=[1], up=2, later=1.0)
+    g1, now = heard("guitar"), S.load_score(st["stems"], d)["notes"][1]
+    assert (now["p"], now["s"], now["e"]) == (62, 5.0, 5.6)
+    assert np.array_equal(g1[:, :int(3.5 * SR)], g0[:, :int(3.5 * SR)]) and np.array_equal(g1[:, int(6.2 * SR):], g0[:, int(6.2 * SR):])
+    assert abs(1200 * np.log2(peak(g1, 5.05, 5.55) / (440 * 2 ** (-7 / 12)))) < 5 and np.abs(g1[:, int(4.1 * SR):int(4.5 * SR)]).max() < .01
+    assert {k: v for k, v in raw().items() if k != "guitar"} == {k: v for k, v in first.items() if k != "guitar"}
+    import pretty_midi
+    _, _, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[1], "wav", None, 0, False, True, False, *[0, 0, False, False] * app.MAX_TRACKS)
+    mid = pretty_midi.PrettyMIDI(next(q for q in files["value"] if q.endswith(".mid")))
+    got = [(round(n.start, 2), round(n.end, 2), n.pitch) for i in mid.instruments if i.name == "guitar" for n in i.notes]
+    assert (5.0, 5.6, 62) in got and len(got) == 3, got  # 음표·소리·MIDI가 같다
+    second = raw()
+    send("undo")
+    assert raw() == first and S.can_redo(st["stems"], d)
+    send("redo")
+    assert raw() == second and not S.can_redo(st["stems"], d)
+    send("undo")
+    # 세기, 박자 맞추기, 새 음
+    send("edit", ids=[0], louder=-6)
+    assert abs(20 * np.log10(np.abs(heard("guitar")[:, int(1.2 * SR):int(1.4 * SR)]).max() / np.abs(g0[:, int(1.2 * SR):int(1.4 * SR)]).max()) + 6) < .2
+    send("undo")
+    send("edit", ids=[0], later=.07)
+    send("edit", ids=[0], snap=4)
+    assert S.load_score(st["stems"], d)["notes"][0]["s"] in (1.0, 1.125)
+    send("undo"), send("undo")
+    send("add", to="guitar", at=6.5, p=67, len=.5)
+    assert abs(1200 * np.log2(peak(heard("guitar"), 6.55, 6.95) / (440 * 2 ** (-2 / 12)))) < 5
+    send("undo")
+    assert raw() == first
+    for bad in ({"ids": []}, {"ids": [999]}):
+        try:
+            send("edit", up=1, **bad)
+            raise AssertionError("고른 음이 없는데 고침")
+        except app.gr.Error:
+            pass
+    # 새어 든 소리는 건반으로 돌아가고 합은 그대로다
+    whole = sum(heard(k) for k in first)
+    was = np.abs(heard("bass")[:, int(9.8 * SR):int(10.2 * SR)]).max()
+    send("clean")
+    assert np.abs(heard("bass")[:, int(9.8 * SR):int(10.2 * SR)]).max() < was / 30
+    assert np.abs(sum(heard(k) for k in first) - whole).max() < 1e-5
+    send("undo")
+    assert raw() == first
+    # 합치기: 트랙이 하나 줄고 소리·음표가 모이며, 되돌리면 처음과 같다
+    order, both = list(st["stems"]), heard("guitar") + heard("keys")
+    on = [-3, .5, False, False] * app.MAX_TRACKS
+    out = app.do_merge(st, json.dumps({"op": "merge", "names": ["guitar", "keys"], "dir": d.name, "rev": score_rev(d)}), *on)
+    left = [k for k in st["stems"] if k in ("guitar", "keys")]
+    assert len(left) == 1 and len(list((d / "stems").glob("*.wav"))) == 3 and np.abs(heard(left[0]) - both).max() < 1e-6
+    assert {n["t"] for n in S.load_score(st["stems"], d)["notes"]} == set(left) and out[5]["value"] == -3
+    assert S.can_undo(st["stems"], d) == "merge"
+    app.do_merge(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}), *on)
+    assert raw() == first and list(st["stems"]) == order and len(S.load_score(st["stems"], d)["notes"]) == 4
 
 
 if __name__ == "__main__":

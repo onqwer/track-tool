@@ -103,6 +103,37 @@ def check_words() -> int:
     return bad
 
 
+OPEN = {"open_job": "Late at Night · 12월 30일 06:03", "tracks": ["vocals", "drums", "electric-guitar-1", "electric-guitar-2", "other"],
+        "labels": {"electric-guitar-1": "일렉 기타 1겹", "electric-guitar-2": "일렉 기타 2겹"},
+        "recent_jobs": ["Late at Night · 12월 30일 06:03", "Love Lee · 12월 29일 21:07", "Song23p · 12월 29일 21:40"]}
+says = lambda *w: (lambda a: a["action"] == "answer" and any(x in a["reply"] for x in w) and "올려 주" not in a["reply"])  # noqa: E731
+opens = lambda n: (lambda a: a["action"] == "open" and a["open"]["job"].startswith(n))  # noqa: E731
+JOB_CASES = [  # (지시, 맞는 답, 열린 곡이 있는지)
+    ("지금 무슨 곡 열려 있어?", says("Late at Night"), True),
+    ("불러온 작업이 뭐야?", says("Late at Night"), True),
+    ("지금 트랙 뭐뭐 있어?", lambda a: a["action"] == "analyze" and "plan" in a["analyze"]["items"] or says("드럼", "drums")(a), True),
+    ("이 작업 다시 나눠 줘", sep(), True),
+    ("일렉 기타 2겹 꺼 줘", edit({"electric-guitar-2": {"mute": True}}), True),
+    ("보컬만 분리해 줘", sep("vocals"), True),
+    ("러브리 작업 열어 줘", opens("Love Lee"), True),
+    ("Song23 불러와", opens("Song23p"), True),
+    ("최근 작업 열어 줘", opens("Late at Night"), False),
+    ("지난번에 하던 거 이어서 할래", opens("Late at Night"), False),
+    ("저장된 작업 뭐 있어?", says("Love Lee", "Song23p"), False),
+]
+
+
+def check_jobs() -> int:
+    bad = 0
+    for msg, ok, is_open in JOB_CASES:
+        a = interpret(msg, OPEN if is_open else {"tracks": [], "recent_jobs": OPEN["recent_jobs"]})
+        good = bool(ok(a))
+        bad += not good
+        print(f"{'통과' if good else '실패'} | {'열림' if is_open else '없음'} | {msg} → {a['action']} {a.get(a['action'], a['reply'][:90])}", flush=True)
+    print(f"열린 작업 알아보기 {len(JOB_CASES) - bad}/{len(JOB_CASES)} 통과")
+    return bad
+
+
 def check_song(song: str):
     """화면과 같은 순서로: 말하기 → (적용) → 실제 결과 파일의 소리를 잰다."""
     vals = {"state": {}, "hist": [], "edit": [0, 0, 0, 0, 0, 1.0, False, "wav"], "ctl": [0, 0, False, False] * app.MAX_TRACKS}
@@ -158,7 +189,7 @@ if __name__ == "__main__":
     if OLLAMA_MODEL not in models:
         sys.exit(f"Ollama가 꺼져 있거나 {OLLAMA_MODEL} 모델이 없습니다. 있는 모델: {models}")
     print("모델:", OLLAMA_MODEL)
-    failed = check_words()
+    failed = check_jobs() + check_words()
     if len(sys.argv) > 1:
         check_song(sys.argv[1])
     sys.exit(bool(failed))

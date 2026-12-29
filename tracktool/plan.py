@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from .audio_io import load_audio, save_audio
+from .audio_io import discard, load_audio, save_audio
 
 MERGE_TARGET = "other"
 MIX_FILE = "_mix.wav"
@@ -233,9 +233,23 @@ def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str 
     if tracks:
         from .restore import give_back
         rest = give_back(tracks, rest, sr, _rivals(raw, tracks))
-    for old in out_dir.glob("*.wav"):
-        old.unlink()
-    return {k: save_audio(a, sr, out_dir / f"{k}.wav", fmt="float") for k, a in {**tracks, MERGE_TARGET: rest}.items()}
+        from .clean import clean_tracks
+        whole = rest + sum(tracks.values())
+        tracks = clean_tracks({**tracks, MERGE_TARGET: rest}, sr)
+        tracks.pop(MERGE_TARGET)
+        rest = whole - sum(tracks.values())
+    new = {}
+    try:
+        for k, a in {**tracks, MERGE_TARGET: rest}.items():  # 다 쓴 뒤에 바꿔야 도중에 실패해도 있던 트랙이 남는다
+            new[k] = out_dir / f"{k}.new"
+            save_audio(a, sr, new[k], fmt="float")
+        discard(out_dir.glob("*.wav"))
+        for k, p in new.items():
+            os.replace(p, out_dir / f"{k}.wav")
+        return {k: out_dir / f"{k}.wav" for k in new}
+    finally:
+        for p in new.values():
+            p.unlink(missing_ok=True)
 
 
 def plan_markdown(stats: list[StemStat]) -> str:

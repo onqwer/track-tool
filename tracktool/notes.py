@@ -58,6 +58,26 @@ def transcribe(path: str | os.PathLike, out_dir: str | os.PathLike, name: str | 
     return {"notes": notes, "midi": mid, "csv": csv_p, "png": png, "summary": summarize(notes, name)}
 
 
+def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float | None = None) -> list[Path]:
+    """트랙별 음표 {이름: [(시작, 끝, 음, 세기)]} → [트랙이 나뉜 MIDI 파일 하나, 음표 목록 CSV]."""
+    import pretty_midi
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mid = pretty_midi.PrettyMIDI(initial_tempo=bpm or 120)
+    rows = []
+    for name, notes in tracks.items():
+        ins = pretty_midi.Instrument(program=0, name=name)
+        for s, e, p, v in sorted(notes):
+            ins.notes.append(pretty_midi.Note(int(np.clip(v * 127, 1, 127)), int(p), float(s), float(max(e, s + 0.01))))
+            rows.append([name, f"{s:.3f}", f"{e:.3f}", midi_name(p), p, f"{v:.2f}"])
+        mid.instruments.append(ins)
+    a, b = out_dir / "음표.mid", out_dir / "음표.csv"
+    mid.write(str(a))
+    with open(b, "w", newline="", encoding="utf-8-sig") as f:
+        csv.writer(f).writerows([["트랙", "시작(초)", "끝(초)", "음", "MIDI번호", "세기"], *rows])
+    return [a, b]
+
+
 def summarize(notes, name="") -> str:
     if not notes:
         return f"### 음표 분석 · {name}\n음표가 검출되지 않았습니다 (드럼처럼 음높이가 없는 트랙일 수 있어요)."

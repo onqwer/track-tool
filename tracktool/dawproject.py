@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import __version__
 from .audio_io import save_audio
 from .edit import EditOptions, Session, apply_edit
 
@@ -19,6 +20,18 @@ COLORS = {"vocals": "#e5484d", "drums": "#f5a623", "bass": "#3b82f6", "other": "
           "guitar": "#10b981", "piano": "#ec4899", "keys": "#ec4899", "percussion": "#f97316", "bowed_strings": "#14b8a6",
           "wind": "#eab308", "ukulele": "#22c55e"}
 VOL_MAX = 4.0  # 선형 배율 4.0 = +12 dB
+
+
+def fit_notes(notes, opt: EditOptions) -> list[tuple[float, float, int, float]]:
+    """음표를 내보내는 소리에 맞춘다: 구간 밖은 빼고, 시작을 0초로 당기고, 템포·피치를 반영한다."""
+    out = []
+    for s, e, p, v in notes:
+        s, e = s - opt.start_sec, e - opt.start_sec
+        if opt.end_sec and opt.end_sec > 0:
+            e = min(e, opt.end_sec - opt.start_sec)
+        if e > max(s, 0):
+            out.append((max(s, 0.0) / opt.tempo, e / opt.tempo, int(round(p + opt.semitones)), float(v)))
+    return out
 
 
 class _Ids:
@@ -56,7 +69,7 @@ def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions |
     ids = _Ids()
 
     proj = ET.Element("Project", {"version": "1.0"})
-    ET.SubElement(proj, "Application", {"name": "TrackTool", "version": "0.2.0"})
+    ET.SubElement(proj, "Application", {"name": "TrackTool", "version": __version__})
     tr = ET.SubElement(proj, "Transport")
     tempo = float(bpm) * float(opt.tempo) if bpm else 120.0
     ET.SubElement(tr, "Tempo", {"max": "999.0", "min": "20.0", "unit": "bpm", "value": f"{tempo:.3f}",
@@ -87,15 +100,7 @@ def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions |
         lanes_spec.append((tid, "audio", (f"audio/{name}.wav", a.shape[1] / sr)))
 
     for name, ns in (notes or {}).items():
-        shifted = []
-        for st, en, p, v in ns:
-            st, en = st - opt.start_sec, en - opt.start_sec
-            if opt.end_sec and opt.end_sec > 0:
-                en = min(en, opt.end_sec - opt.start_sec)
-            if en <= 0 or st >= en:
-                continue
-            st = max(st, 0.0)
-            shifted.append((st / opt.tempo, (en - st) / opt.tempo, int(round(p + opt.semitones)), float(v)))
+        shifted = [(s, e - s, p, v) for s, e, p, v in fit_notes(ns, opt)]
         if not shifted:
             continue
         tid = ids()

@@ -131,5 +131,15 @@ def main(argv=None):
     return 1
 
 
+def run(argv=None) -> int:
+    """잘못된 파일이나 값이면 긴 오류 대신 이유 한 줄과 종료 코드 1."""
+    from .fetch import FetchError
+    try:
+        return main(argv)
+    except (FetchError, ValueError, OSError, RuntimeError) as e:
+        print("오류:", e, file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

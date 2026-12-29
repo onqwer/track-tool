@@ -6,16 +6,18 @@
 - edit     : 볼륨·팬·뮤트·솔로·구간·페이드·피치·템포·형식 변경 → '적용'을 눌러야 반영
 - separate : 분리 지시 (따로 둘 트랙) → '적용'을 눌러야 실행
 - generate : 곡 생성 지시 (스타일·가사·길이·BPM·키) → '적용'을 눌러야 실행
+- open     : 저장된 작업 다시 열기 → '적용'을 눌러야 실행
 """
 from __future__ import annotations
 
 import json
+import re
 
 from .ai_edit import OLLAMA_MODEL, SCHEMA as EDIT_SCHEMA, AIUnavailable, _chat, _match_track, normalize_plan
 from .plan import MAX_AUTO
 from .separate import STEM_KO
 
-ACTIONS = ["answer", "analyze", "edit", "separate", "generate"]
+ACTIONS = ["answer", "analyze", "edit", "separate", "generate", "open"]
 SEP_NAMES = [k for k in STEM_KO if k != "other"]
 ANALYZE_ITEMS = ["bpm", "key", "duration", "loudness", "instruments", "effects", "notes", "plan"]
 
@@ -33,11 +35,14 @@ SCHEMA = {
         "generate": {"type": "object", "properties": {
             "caption": {"type": "string"}, "lyrics": {"type": "string"}, "duration": {"type": "number"},
             "bpm": {"type": "number"}, "key": {"type": "string"}, "language": {"type": "string"}}},
+        "open": {"type": "object", "properties": {"job": {"type": "string"}}},
     },
     "required": ["action", "reply"],
 }
 
 SYSTEM = """너는 음악 트랙 분리·분석·편집·생성 도구 TrackTool의 도우미다. 사용자의 한국어 지시를 JSON으로 바꾼다.
+현재 상태 읽기: open_job이 있으면 그 곡이 지금 열려 있고 이미 트랙으로 나뉘어 있다. 음원을 올리라고 하지 말고 그 곡으로 답한다. 무슨 곡이냐고 물으면 open_job에 적힌 이름을 줄이지 말고 그대로 말한다.
+  tracks는 지금 있는 트랙(영문: 한글)이다. open_job이 없으면 열린 곡이 없다. new_upload는 올렸지만 아직 나누지 않은 곡이다. recent_jobs는 저장돼 있어 다시 열 수 있는 작업(최신순)이다.
 action 고르기:
 - 곡/트랙의 BPM·키·길이·음량·악기·효과·음표·트랙 구성을 묻는다 → "analyze". analyze.track은 트랙 이름(영문) 또는 "원본",
   analyze.items는 물은 것만. 숫자는 네가 지어내지 말고 reply에는 "분석해 볼게요" 정도만.
@@ -51,7 +56,8 @@ action 고르기:
   악기 이름은 이 목록에서 한글이 같은 것을 고른다: STEM_NAMES
 - 곡을 만들어 달라 → "generate". caption은 영어 또는 한국어 스타일 설명(장르·분위기·악기·보컬), "이 곡 스타일로"면 현재 곡 정보를
   참고해 caption을 쓴다. lyrics는 사용자가 준 가사만(없으면 빈 문자열), duration 초, bpm·key("A minor" 형식)는 말했거나 "이 곡처럼"일 때만.
-- 그 밖의 질문(사용법 등) → "answer", reply에 짧게 답한다.
+- 저장된 작업·아까 하던 작업을 열어/불러와 달라 → "open". open.job은 recent_jobs에서 고른 이름 그대로, 말한 것이 없으면 맨 앞의 것.
+- 그 밖의 질문(사용법, 지금 열린 곡이나 트랙이 무엇인지 등) → "answer", reply에 현재 상태를 보고 짧게 답한다.
 reply: 무엇을 할지 한국어 한두 문장. 값을 바꾸는 지시는 "적용을 누르면 반영돼요"로 끝낸다.""".replace(
     "STEM_NAMES", ", ".join(f"{k}={STEM_KO[k]}" for k in SEP_NAMES))
 
@@ -71,14 +77,17 @@ EXAMPLES = [
     ("보컬에 리버브 걸렸어?", {"action": "analyze", "reply": "분석해 볼게요.", "analyze": {"track": "vocals", "items": ["effects"]}}),
     ("신나는 록으로 45초 곡 만들어", {"action": "generate", "reply": "45초 록 곡을 만들게요. 적용을 누르면 반영돼요.",
                             "generate": {"caption": "energetic rock", "lyrics": "", "duration": 45, "language": "ko"}}),
+    ("아까 하던 작업 열어 줘", {"action": "open", "reply": "가장 최근 작업을 열게요. 적용을 누르면 반영돼요.", "open": {"job": ""}}),
 ]
 SYSTEM += "\n예시:\n" + "\n".join(f"지시: {q}\n{json.dumps(a, ensure_ascii=False)}" for q, a in EXAMPLES)
 RETRY = ("방금 답은 무엇을 하겠다고 말하면서 action을 answer로 골라서 아무 일도 일어나지 않는다. "
-         "같은 지시를 edit, separate, analyze, generate 중 맞는 action과 그 값을 채워 다시 답해라.")
+         "같은 지시를 edit, separate, analyze, generate, open 중 맞는 action과 그 값을 채워 다시 답해라.")
 
 
 def _context(ctx: dict) -> str:
-    keep = {k: ctx.get(k) for k in ("tracks", "current", "song", "plan", "generate_ready") if ctx.get(k) is not None}
+    keep = {k: ctx.get(k) for k in ("open_job", "new_upload", "tracks", "recent_jobs", "current", "song", "plan", "generate_ready") if ctx.get(k) is not None}
+    if "tracks" in keep:  # 한글로 말해도 어느 트랙인지 알 수 있게
+        keep["tracks"] = {t: (ctx.get("labels") or {}).get(t, STEM_KO.get(t, t)) for t in keep["tracks"]}
     return json.dumps(keep, ensure_ascii=False)
 
 
@@ -95,7 +104,7 @@ def _text(content) -> str:
 
 def _parse(text: str) -> dict:
     try:
-        raw = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        raw, _ = json.JSONDecoder().raw_decode(text[text.index("{"):])  # 뒤에 군더더기가 붙어도 첫 답만 읽는다
     except ValueError as e:  # 글이 중간에 끊겼거나 JSON이 아닐 때
         raise AIUnavailable("AI 답을 읽지 못했어요. 조금 다르게 말해 주세요.") from e
     return raw
@@ -118,13 +127,22 @@ def interpret(message: str, ctx: dict, history: list[dict] | None = None, chat_f
         msgs += [{"role": "assistant", "content": text}, {"role": "user", "content": RETRY}]
         do_it = {**SCHEMA, "properties": {**SCHEMA["properties"], "action": {"type": "string", "enum": ACTIONS[1:]}}}
         raw = _parse(ask(msgs, model or OLLAMA_MODEL, *([] if chat_fn else [do_it])))
-    return normalize_action(raw, ctx.get("tracks") or [])
+    return normalize_action(raw, ctx.get("tracks") or [], ctx.get("recent_jobs") or [])
 
 
 NO_VALUE = "바꿀 값을 찾지 못했어요. 트랙 이름과 값을 같이 말해 주세요. 예: 베이스 3dB 올려 줘"
 
 
-def normalize_action(raw: dict, tracks: list[str]) -> dict:
+def _match_job(said: str, jobs: list[str]) -> str | None:
+    """말한 작업 이름과 가장 닮은 저장된 작업. 이름을 말하지 않았으면 맨 앞(가장 최근)."""
+    flat = lambda s: re.sub(r"[\W_]+", "", s).lower()  # noqa: E731
+    want = flat(said)
+    if not want:
+        return jobs[0] if jobs else None
+    return next((j for j in jobs if flat(j) == want), None) or next((j for j in jobs if want in flat(j) or flat(j) in want), None)
+
+
+def normalize_action(raw: dict, tracks: list[str], jobs: list[str] = ()) -> dict:
     act = raw.get("action") if raw.get("action") in ACTIONS else "answer"
     out = {"action": act, "reply": str(raw.get("reply") or "").strip()[:500]}
     if act == "answer" and "적용을 누르면" in out["reply"]:  # 누를 버튼이 없는데 누르라고 하지 않게
@@ -144,6 +162,11 @@ def normalize_action(raw: dict, tracks: list[str]) -> dict:
         tr = "원본" if tr in ("원본", "곡", "전체", "mix", "original") else (_match_track(tr, tracks) or "원본")
         items = [i for i in a.get("items") or [] if i in ANALYZE_ITEMS] or ["bpm", "key", "duration"]
         out["analyze"] = {"track": tr, "items": items}
+    elif act == "open":
+        job = _match_job(str((raw.get("open") or {}).get("job") or ""), list(jobs))
+        if not job:
+            return {"action": "answer", "reply": "그런 이름의 저장된 작업을 찾지 못했어요. " + (f"열 수 있는 작업: {', '.join(jobs[:5])}" if jobs else "저장된 작업이 아직 없어요.")}
+        out["open"] = {"job": job}
     elif act == "generate":
         g = raw.get("generate") or {}
         cap = str(g.get("caption") or "").strip()
@@ -163,7 +186,7 @@ def normalize_action(raw: dict, tracks: list[str]) -> dict:
     return out
 
 
-def describe(action: dict) -> str:
+def describe(action: dict, labels: dict | None = None) -> str:
     """적용 전 대화창에 보여 줄 '바뀔 내용' 요약 (사람이 읽는 문장)."""
     a = action["action"]
     if a == "edit":
@@ -177,7 +200,7 @@ def describe(action: dict) -> str:
             if v.get("mute") is False: bits.append("뮤트 해제")
             if v.get("solo") is True: bits.append("솔로")
             if v.get("solo") is False: bits.append("솔로 해제")
-            parts.append(f"{t}: {', '.join(bits)}")
+            parts.append(f"{(labels or {}).get(t) or STEM_KO.get(t, t)}: {', '.join(bits)}")
         names = {"start_sec": "시작", "end_sec": "끝", "fade_in_sec": "페이드 인", "fade_out_sec": "페이드 아웃",
                  "semitones": "피치(반음)", "tempo": "템포", "normalize": "노멀라이즈", "format": "형식"}
         parts += [f"{names[k]}: {e[k]}" for k in names if k in e]
@@ -189,6 +212,8 @@ def describe(action: dict) -> str:
         if not s["keep"]:
             return "실행할 내용 — 곡에 있는 악기를 자동으로 찾아 분리"
         return f"실행할 내용 — 따로 둘 트랙: {', '.join(STEM_KO[k] for k in s['keep'])} (다른 소리는 '나머지' 트랙으로 모음)"
+    if a == "open":
+        return f"실행할 내용 — 저장된 작업 열기: {action['open']['job']}"
     if a == "generate":
         g = action["generate"]
         return (f"실행할 내용 — 곡 생성: {g['caption']} · {g['duration']:.0f}초"

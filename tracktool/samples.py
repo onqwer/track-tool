@@ -203,6 +203,8 @@ def build_index(folder: str | os.PathLike, index_root: str | os.PathLike, embedd
                 role, by = "fx", "unknown"
         infos.append(SampleInfo(str(f), f.name, round(dur, 2), kind, bpm, key, role, by, mt))
         vecs.append(v)
+    if not vecs:
+        raise SamplesUnavailable("읽을 수 있는 오디오 파일이 하나도 없습니다. 파일이 깨졌는지 확인해 주세요.")
     idx.mkdir(parents=True, exist_ok=True)
     np.save(idx / "vectors.npy", np.stack(vecs))
     (idx / "samples.json").write_text(json.dumps({"folder": str(folder), "samples": [asdict(i) for i in infos]},

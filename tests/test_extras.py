@@ -56,7 +56,7 @@ def run():
     paths = {k: str(save_audio(np.stack([v, v]), SR, d / "stems" / f"{k}.wav", "float")) for k, v in song.items()}
     try:
         s = build_score(paths, d)
-        assert load_score(paths, d) == s and (d / "score_mix.mp3").exists() and not notes_by_track(s).get("drums")
+        assert load_score(paths, d) == s and list(d.glob("score_mix.*.mp3")) and not notes_by_track(s).get("drums")
         pick = [i for i, n in enumerate(s["notes"]) if n["t"] == "bass" and n["p"] == 84 and abs(n["s"] - 2) < 0.1]
         assert pick, s["notes"]
         s2, changed = move_notes(paths, d, pick, "synth")
@@ -140,7 +140,61 @@ def run():
     clip_d = [float(c.get("duration")) for c in root.iter("Clip") if c.find("Audio") is not None]
     assert all(abs(d - 3.0) < 1e-3 for d in clip_d), clip_d  # 1~4초 구간
     print("DAWproject 구조 점검 통과 (트랙", len(tr), "개, 음표", len(list(root.iter("Note"))), "개)")
+    check_play()
     print("\n모든 테스트 통과. 결과 폴더:", tmp)
+
+
+def test_odd_audio():
+    """96kHz·5.1채널·깨진 값·예약된 파일 이름도 소리를 잃거나 멈추지 않는다."""
+    import soundfile as sf
+    from tracktool.audio_io import load_audio, save_audio, to_stereo
+    from tracktool.fetch import _safe
+    from tracktool.player import write_mp3
+    d = Path(tempfile.mkdtemp())
+    t = np.arange(96000) / 96000
+    x = np.stack([0.3 * np.sin(2 * np.pi * 440 * t)] * 2).astype("f4")
+    for p in (write_mp3(x, 96000, d / "a.mp3"), save_audio(x, 96000, d / "b.mp3", "mp3")):
+        assert sf.info(p).samplerate == 48000 and abs(sf.info(p).duration - 1) < 0.1
+    six = np.zeros((96000, 6), "f4")
+    six[:, 2] = x[0]
+    sf.write(d / "six.wav", six, 96000)
+    assert np.abs(to_stereo(load_audio(d / "six.wav")[0])).max() > 0.2  # 가운데 채널의 보컬
+    assert to_stereo(np.ones((4, 10), "f4") * .1).shape == (2, 10) and to_stereo(np.ones((3, 10), "f4")).max() <= 1
+    x[0, 5] = np.nan
+    sf.write(d / "nan.wav", x.T, 96000, subtype="FLOAT")
+    assert np.isfinite(load_audio(d / "nan.wav")[0]).all()
+    assert _safe("con") == "con_" and _safe("NUL.x") == "NUL.x_" and _safe("concert") == "concert"
+
+
+def check_play():
+    """음표를 악기로 연주하기(docs/LOGIC_PLAN.md 1단계 기준): 시작 시각 5ms, 음높이 5센트, 넘침·깨진 값 없음, 뽑은 소리가 내장 신스보다 원래에 가까움."""
+    from tracktool.play import Sampled, Synth, SYNTHS, hz, perform, remake
+    sr, notes = 44100, [(0.5 * i + 0.1, 0.5 * i + 0.52, p, .7) for i, p in enumerate((57, 60, 64, 69, 57, 62, 65, 69))]
+    x = np.arange(int(4.5 * sr)) / sr
+    src = np.zeros((2, len(x)), np.float32)
+    for s, e, p, v in notes:  # 정답: 내장 신스와 다르게 만든 FM 소리
+        on = (x >= s) & (x < e)
+        u = x[on] - s
+        src[:, on] += v * .4 * np.exp(-1.5 * u) * np.sin(2 * np.pi * hz(p) * u + 3 * np.exp(-4 * u) * np.sin(4 * np.pi * hz(p) * u)) * np.minimum(1, np.minimum(u, u[::-1]) / .003)
+    own = Sampled(src, notes, sr)
+    for name, voice in {**{k: Synth(k, sr) for k in SYNTHS}, "sample": own}.items():
+        y = perform([(.25, 1.75, 57, .8)], 2.0, sr, voice).mean(0)
+        assert np.isfinite(y).all() and abs(y[-1]) < 1e-6
+        env = np.sqrt(np.convolve(y ** 2, np.ones(22) / 22, "same"))
+        assert abs(np.argmax(env > env[:sr // 2].max() * .1) / sr - .25) < .005, name
+        n = 1 << 18
+        s = np.abs(np.fft.rfft(y * np.hanning(len(y)), n)) ** 2
+        c = hz(57) * n / sr
+        w = np.arange(int(c * .985), int(c * 1.015))
+        assert abs(1200 * np.log2((w * s[w]).sum() / s[w].sum() / c)) < 5, name
+    spec = lambda a: np.log10(np.abs(np.stack([np.fft.rfft(a.mean(0)[i:i + 2048] * np.hanning(2048)) for i in range(0, a.shape[1] - 2048, 1024)])) + 1e-3)  # noqa: E731
+    far = {k: float(np.abs(spec(remake(src, notes, sr, k)) - spec(src)).mean()) for k in [*SYNTHS, "sample"]}
+    assert min(far, key=far.get) == "sample", far
+    assert all(np.abs(remake(src * 3, notes, sr, k)).max() <= 1.3 for k in ("saw", "sample"))
+    for odd in ([], [(1, 1.01, 60, .5)], [(9, 10, 60, .5)], [(0, 4.4, 20, 1), (0, 4.4, 108, 1)]):
+        assert np.isfinite(remake(src, odd, sr, "sample")).all() and np.isfinite(remake(src * 0, odd, sr, "pad")).all()
+    assert np.array_equal(remake(src, [], sr, "sample"), src)
+    print("악기로 연주하기 통과:", {k: round(v, 3) for k, v in far.items()})
 
 
 if __name__ == "__main__":

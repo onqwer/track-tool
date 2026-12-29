@@ -134,6 +134,16 @@ def check_model(tmp: Path):
     if old is not None:
         os.environ["TRACKTOOL_MODELS"] = old
 
+    # 내려받기를 끈 채로는 모델이 없어도 받지 않는다 (시험용 앱이 1.4GB를 받기 시작한 적이 있음)
+    os.environ["TRACKTOOL_NO_DOWNLOAD"] = "1"
+    try:
+        mega.cached_model(tmp / "none", url="http://127.0.0.1:9/m.ckpt")
+        raise AssertionError("받지 말아야 함")
+    except mega.ModelError as e:
+        assert "NO_DOWNLOAD" in str(e) and not (tmp / "none").exists()
+    finally:
+        del os.environ["TRACKTOOL_NO_DOWNLOAD"]
+
     # 모델 받기: 이어받기, 해시 확인 (내 PC 안 임시 서버)
     import hashlib
     data = np.random.default_rng(0).bytes(3_000_000)

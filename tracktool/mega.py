@@ -46,6 +46,16 @@ def default_folder() -> Path:
     return (home.parent if home.is_file() else home) / "models"
 
 
+def free_gpu():
+    """분리가 끝나면 그래픽카드 메모리를 돌려준다(AI 대화 모델이 바로 쓸 수 있게)."""
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def has_model() -> bool:
+    return (default_folder() / URL.rsplit("/", 1)[-1]).is_file()
+
+
 def cached_model(model_dir: str | os.PathLike | None = None, progress=None, url: str = URL, sha256: str = SHA256,
                  size: int = SIZE) -> Path:
     """모델 파일 경로. 없으면 받아서 해시를 확인한다(중간에 끊기면 다음에 이어 받음)."""
@@ -53,6 +63,8 @@ def cached_model(model_dir: str | os.PathLike | None = None, progress=None, url:
     path = folder / url.rsplit("/", 1)[-1]
     if path.is_file():
         return path
+    if os.environ.get("TRACKTOOL_NO_DOWNLOAD"):  # 시험용으로 켠 앱이 큰 파일을 몰래 받지 않게
+        raise ModelError(f"분리 모델이 {folder}에 없고, 내려받기가 꺼져 있어요(TRACKTOOL_NO_DOWNLOAD). 모델 위치를 TRACKTOOL_MODELS로 알려 주세요.")
     folder.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
     have = part.stat().st_size if part.exists() else 0

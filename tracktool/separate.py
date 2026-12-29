@@ -1,6 +1,7 @@
 """트랙(스템) 분리. MVSep Mega 53 모델로 53가지 소리를 찾은 뒤, 곡에 있는 악기만 겹치지 않게 골라 저장한다."""
 from __future__ import annotations
 
+import gc
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -149,6 +150,7 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
             w.close()
         if own:
             del model
+            gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 

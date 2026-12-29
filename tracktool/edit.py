@@ -123,13 +123,14 @@ def mixdown(session: Session, opt: EditOptions | None = None) -> tuple[np.ndarra
 
 
 def export_all(session: Session, out_dir: str | os.PathLike, opt: EditOptions | None = None,
-               fmt: str = "wav", basename: str = "mix", stems_too: bool = True) -> dict[str, Path]:
-    """믹스 파일과(선택) 편집된 개별 트랙들, 그리고 그 묶음 zip을 만든다."""
+               fmt: str = "wav", basename: str = "mix", stems_too: bool = True,
+               mix: tuple[np.ndarray, int] | None = None) -> dict[str, Path]:
+    """믹스 파일과(선택) 편집된 개별 트랙들, 그리고 그 묶음 zip을 만든다. mix를 주면 그 소리를 믹스로 쓴다."""
     opt = opt or EditOptions()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     ext = "wav" if fmt.startswith("wav") else fmt
-    mix, sr = mixdown(session, opt)
+    mix, sr = mix or mixdown(session, opt)
     files = {"mix": save_audio(mix, sr, out_dir / f"{basename}.{ext}", fmt)}
 
     if stems_too:

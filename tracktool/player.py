@@ -8,14 +8,14 @@ from __future__ import annotations
 import html
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+import re
 from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
 import soundfile as sf
 
-from .audio_io import load_audio
+from .audio_io import for_mp3, load_audio, tidy
 
 BARS = 200
 AUDIBLE = 10 ** (-45 / 20)  # 1초 평균 음량이 이보다 크면 들리는 소리로 본다
@@ -30,6 +30,7 @@ def file_url(path: Path) -> str:
 def write_mp3(audio: np.ndarray, sr: int, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
+    audio, sr = for_mp3(audio, sr)
     sf.write(str(tmp), np.clip(audio, -1, 1).T, sr, format="MP3", subtype="MPEG_LAYER_III",
              bitrate_mode="CONSTANT", compression_level=MP3_LEVEL)
     os.replace(tmp, path)
@@ -52,40 +53,47 @@ def _wave_svg(audio: np.ndarray) -> str:
     return f'<svg class="tt-wave" viewBox="0 0 {BARS} 40" preserveAspectRatio="none" aria-hidden="true"><path d="{d}"/></svg>'
 
 
+def _listen(folder: Path, wav: Path) -> Path:
+    """듣기용 파일 이름에 원본의 시각을 넣는다. 듣는 중인 파일은 윈도우가 잠가서 덮어쓸 수 없다."""
+    return folder / f"{wav.stem}.{wav.stat().st_mtime_ns}.mp3"
+
+
 def player_html(label: str, wav: str | os.PathLike, listen_dir: Path) -> str:
     wav = Path(wav)
-    mp3 = listen_dir / f"{wav.stem}.mp3"
+    mp3 = _listen(listen_dir, wav)
     audio, sr = load_audio(wav)
-    if not mp3.is_file() or mp3.stat().st_mtime_ns < wav.stat().st_mtime_ns:
+    if not mp3.is_file():
         write_mp3(audio, sr, mp3)
+    tidy(listen_dir, re.escape(wav.stem) + r"(\.\d+)?\.mp3", mp3)
     start = first_sound(audio, sr)
-    note, at = "", ""
+    note, at = "", 0
     if start is None:
         note = "거의 소리가 없는 트랙이에요."
     elif start > SKIP_FROM:
-        note, at = f"{start // 60}:{start % 60:02d}부터 소리가 나서 거기서 재생을 시작해요.", f"#t={start}"
+        note, at = f"{start // 60}:{start % 60:02d}부터 소리가 나서 거기서 재생을 시작해요.", start
+    sec = audio.shape[1] / sr
     name = html.escape(label)
-    return (f'<div class="tt-player"><div class="tt-head"><b>{name}</b>'
-            f'<a href="{file_url(wav)}" download="{html.escape(wav.name)}">원본 받기</a></div>{_wave_svg(audio)}'
-            f'<audio controls preload="none" aria-label="{name} 재생" src="{file_url(mp3)}{at}"></audio>'
+    return (f'<div class="tt-player" data-sec="{sec:.2f}" data-from="{at}"><div class="tt-head">'
+            f'<button type="button" class="tt-play" aria-label="{name} 재생" aria-pressed="false">▶</button><b>{name}</b>'
+            f'<span class="tt-time">0:00 / {int(sec) // 60}:{int(sec) % 60:02d}</span>'
+            f'<a href="{file_url(wav)}" download="{html.escape(wav.name)}" title="{name} 원본 WAV 받기">받기</a></div>'
+            f'<div class="tt-seek" role="slider" tabindex="0" aria-label="{name} 재생 위치" aria-valuemin="0" aria-valuemax="{int(sec)}" '
+            f'aria-valuenow="0">{_wave_svg(audio)}<i class="tt-pos"></i></div>'
+            f'<audio preload="none" src="{file_url(mp3)}"></audio>'
             + (f"<small>{note}</small>" if note else "") + "</div>")
 
 
-def mp3_path(work_dir: str | os.PathLike, index: int, wav: str | os.PathLike) -> Path:
-    # 불러온 트랙은 폴더가 달라도 파일 이름이 같을 수 있어 트랙마다 폴더를 나눈다
-    return Path(work_dir) / "stems" / "listen" / f"{index:02d}" / f"{Path(wav).stem}.mp3"
+def score_rev(work_dir: str | os.PathLike) -> str:
+    """노트 자료의 판 번호. 화면이 보고 있던 음표 번호가 아직 맞는지 가린다."""
+    return str((Path(work_dir) / "score.json").stat().st_mtime_ns)
 
 
-def score_html(score: dict, labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike) -> str:
-    """노트 보기 자리. 그리는 일은 assets/score.js가 한다."""
+def score_html(view: dict, labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike,
+               to: list[str] = (), undo: bool = False, titles: dict[str, str] | None = None,
+               voices: dict[str, str] | None = None, kinds: dict[str, str] | None = None, redo: bool = False) -> str:
+    """악보·파형 자리. 그리고 재생하는 일은 assets/score.js가 한다."""
+    from .score import FILE, ready_mix
     d = Path(work_dir)
-    audio = {"": file_url(d / "score_mix.mp3")} | {k: file_url(mp3_path(d, i, p)) for i, (k, p) in enumerate(stems.items())}
-    conf = {"data": file_url(d / "score.json"), "audio": audio, "labels": labels, "dir": d.name}
+    conf = {"data": file_url(d / view["file"]), "mix": file_url(ready_mix(stems, d)), "labels": labels, "titles": titles or labels, "voices": voices or {}, "kinds": kinds or {}, "dir": d.name, "tracks": list(stems),
+            "to": list(to), "undo": undo, "redo": redo, "rev": score_rev(d) if view["file"] == FILE else ""}
     return f'<div class="tt-score" data-conf="{html.escape(json.dumps(conf, ensure_ascii=False))}"></div>'
-
-
-def players(labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike) -> list[str]:
-    """트랙 순서대로 플레이어 HTML. 듣기용 파일은 작업 폴더의 stems/listen에 둔다."""
-    jobs = [(labels[n], p, mp3_path(work_dir, i, p).parent) for i, (n, p) in enumerate(stems.items())]
-    with ThreadPoolExecutor(4) as ex:
-        return list(ex.map(lambda j: player_html(*j), jobs))

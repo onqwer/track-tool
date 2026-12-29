@@ -109,8 +109,12 @@ def match_gain(x: np.ndarray, sr: int, ref: np.ndarray, ref_sr: int) -> tuple[np
 def remaster(tracks: dict[str, np.ndarray], sr: int, target: float = -14.0, ref: tuple[np.ndarray, int] | None = None,
              clear: float = 0.0, tick=lambda f, m: None) -> tuple[np.ndarray, dict]:
     """트랙을 다시 섞어 마스터를 만든다 → (소리, 전후 수치)."""
+    if not tracks:
+        raise ValueError("들리는 트랙이 없어요. 뮤트를 풀어 주세요.")
     n = max(a.shape[1] for a in tracks.values())
     tracks = {k: np.pad(a, ((0, 0), (0, n - a.shape[1]))) for k, a in tracks.items()}
+    if n < sr:
+        raise ValueError("1초보다 짧은 소리는 리마스터링할 수 없어요.")
     before = sum(tracks.values())
     if lufs(before, sr) <= -69:
         raise ValueError("소리가 거의 없어서 리마스터링할 수 없어요.")

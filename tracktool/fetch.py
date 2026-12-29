@@ -7,12 +7,15 @@
 """
 from __future__ import annotations
 
+import http.client
 import re
 import shutil
 import subprocess
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from . import __version__
 
 DRM_HOSTS = {
     "spotify.com": "Spotify", "music.apple.com": "Apple Music", "melon.com": "멜론", "genie.co.kr": "지니",
@@ -48,7 +51,7 @@ def to_wav(src: str | Path, dst: str | Path) -> Path:
         raise FetchError("ffmpeg가 없습니다. install.bat을 다시 실행해 주세요.")
     dst = Path(dst)
     r = subprocess.run([exe, "-y", "-v", "error", "-i", str(src), "-ac", "2", "-ar", "44100", str(dst)],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0 or not dst.exists():
         raise FetchError(f"오디오 변환 실패: {r.stderr.strip()[:300]}")
     return dst
@@ -69,7 +72,9 @@ def check_url(url: str) -> str:
 
 def _safe(name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" .")
-    return name[:80] or "stream"
+    name = name[:80].rstrip(" .") or "stream"
+    # 윈도우는 con, nul 같은 이름을 파일이 아니라 장치로 연다
+    return name + "_" if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I) else name
 
 
 def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None) -> tuple[Path, str]:
@@ -84,15 +89,22 @@ def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None)
         title = _safe(Path(urllib.parse.unquote(path)).stem)
         raw = out_dir / f"{title}_download{Path(path).suffix}"
         report(0.1, "음원 내려받는 중")
-        req = urllib.request.Request(url, headers={"User-Agent": "TrackTool/0.2"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(raw, "wb") as f:
-            limit = 500 * 1024 * 1024
-            done = 0
-            while chunk := r.read(1 << 16):
-                done += len(chunk)
-                if done > limit:
-                    raise FetchError("파일이 500MB를 넘어 중단했습니다.")
-                f.write(chunk)
+        req = urllib.request.Request(url, headers={"User-Agent": f"TrackTool/{__version__}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r, open(raw, "wb") as f:
+                limit = 500 * 1024 * 1024
+                done = 0
+                while chunk := r.read(1 << 16):
+                    done += len(chunk)
+                    if done > limit:
+                        raise FetchError("파일이 500MB를 넘어 중단했습니다.")
+                    f.write(chunk)
+        except FetchError:
+            raw.unlink(missing_ok=True)
+            raise
+        except (OSError, http.client.HTTPException) as e:
+            raw.unlink(missing_ok=True)
+            raise FetchError(f"음원을 내려받지 못했어요. 주소와 인터넷 연결을 확인해 주세요. [{e}]") from e
     else:
         try:
             import yt_dlp
@@ -129,7 +141,9 @@ def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None)
         title = _safe(info.get("title") or "stream")
 
     report(0.85, "WAV로 변환 중")
-    wav = to_wav(raw, out_dir / f"{title}.wav")
-    raw.unlink(missing_ok=True)
+    try:
+        wav = to_wav(raw, out_dir / f"{title}.wav")
+    finally:
+        raw.unlink(missing_ok=True)
     report(1.0, "완료")
     return wav, title
