@@ -9,7 +9,7 @@ from typing import Callable
 import numpy as np
 
 from .audio_io import load_audio, save_audio, to_stereo
-from .plan import FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems
+from .plan import FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems, save_stats
 
 # 트랙 이름: 한글 이름 (화면에 나오는 순서)
 STEM_KO = {
@@ -160,6 +160,7 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
             files[k].unlink()
     raw = {k: files[k] for k in STEM_KO if k in listed and k in files}
     save_audio(mix, sr, raw_dir / MIX_FILE, "float")
+    save_stats(stats, raw_dir)
     report(0.95, "트랙 저장 중")
     final = apply_plan(raw, [s.name for s in stats if s.keep], out_dir)
     report(1.0, "완료")

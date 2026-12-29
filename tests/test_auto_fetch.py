@@ -18,7 +18,7 @@ os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 from tracktool.fetch import FetchError, fetch, to_wav  # noqa: E402
 from tracktool import mega  # noqa: E402
-from tracktool.plan import MIX_FILE, apply_plan, plan_markdown  # noqa: E402
+from tracktool.plan import MIX_FILE, STATS_FILE, apply_plan, load_stats, plan_markdown  # noqa: E402
 from tracktool.separate import CHUNK, STEM_KO, STEP, separate  # noqa: E402
 from fake_model import FakeModel  # noqa: E402
 
@@ -70,6 +70,31 @@ def check_separation(tmp: Path):
     silent = save_audio(np.zeros((1, 44100 * 3)), 44100, tmp / "silent.wav", "wav")
     final, raw0, stats0 = separate(silent, tmp / "silent", model=FakeModel())
     assert set(final) == {"other"} and not stats0
+
+    # 모델이 세부 트랙을 실제보다 크게 내놓아도 묶음에 뒤집힌 소리가 남지 않고, 크기가 원곡에 맞는다
+    rng, g = np.random.default_rng(0), tmp / "big" / "raw"
+    lead, back, bass = (rng.standard_normal((2, 44100 * 2)).astype("float32") * a for a in (0.1, 0.03, 0.08))
+    song = lead + back + bass
+    for k, a in {"vocals": 0.9 * (lead + back), "lead-vocal": 1.9 * lead, "back-vocal": 0.6 * back, "bass": bass}.items():
+        save_audio(a / 2, 44100, g / f"{k}.flac", "flac")
+    save_audio(song, 44100, g / MIX_FILE, "float")
+    big = {k: g / f"{k}.flac" for k in ("vocals", "lead-vocal", "back-vocal", "bass")}
+    f4 = apply_plan(big, list(big), tmp / "big")
+    t = {k: load_audio(p)[0] for k, p in f4.items()}
+    corr = lambda a, b: float(np.sum(a * b) / np.sqrt(np.sum(a * a) * np.sum(b * b)))  # noqa: E731
+    assert np.abs(sum(t.values()) - song).max() < 1e-5
+    assert np.abs(t["lead-vocal"] - lead).max() < 0.005 and corr(t["vocals"], lead) > -0.05, corr(t["vocals"], lead)
+    assert np.allclose(t["back-vocal"], 0.6 * back, atol=1e-3) and corr(t["vocals"], back) > 0.9  # 덜 뽑힌 코러스는 묶음에 남음
+    only = load_audio(apply_plan(big, ["lead-vocal", "bass"], tmp / "big")["lead-vocal"])[0]  # 묶음 없이 골라도
+    assert np.abs(only - lead).max() < 0.01
+
+    # 예전 작업(판단 표 없음)도 소리에서 같은 표를 다시 만든다
+    final, raw, stats = separate(make_song(tmp / "old.wav"), tmp / "old", model=FakeModel())
+    saved = load_stats(raw)
+    (tmp / "old" / "raw" / STATS_FILE).unlink()
+    again = load_stats(raw)
+    assert saved == stats and [(s.name, s.keep) for s in again] == [(s.name, s.keep) for s in stats]
+    assert all(abs(a.share - s.share) < 0.002 and abs(a.active - s.active) < 0.05 for a, s in zip(again, stats)), (again, stats)
     print("겹침 합치기·자동 구성·직접 바꾸기·무음 통과")
 
 

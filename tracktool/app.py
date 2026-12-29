@@ -26,7 +26,8 @@ from .jobs import finished, job, status_html
 from .mobile import CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
 from .mega import ModelError
-from .plan import MAX_AUTO, apply_plan, plan_markdown
+from .plan import CHILDREN, MAX_AUTO, MIX_FILE, apply_plan, load_stats, mark_kept, plan_markdown
+from .player import players as track_players, write_mp3
 from .separate import STEM_KO, pick_device, separate
 
 MAX_TRACKS = MAX_AUTO + 1  # '나머지' 트랙까지
@@ -43,17 +44,22 @@ def _new_dir(stem: str) -> Path:
     return d
 
 
-def _track_updates(stems: dict[str, Path]):
+def _player_label(name: str, stems) -> str:
+    """세부 트랙을 따로 둔 묶음에는 그 나머지만 들어 있다는 것을 제목에 적는다."""
+    inside = [STEM_KO.get(c, c) for c in CHILDREN.get(name, []) if c in stems]
+    return _label(name) + (f" — {'·'.join(inside)} 뺀 나머지" if inside else "")
+
+
+def _track_updates(stems: dict[str, Path], work_dir):
     """트랙 줄(최대 MAX_TRACKS개)의 화면 갱신값: 줄마다 [그룹, 플레이어, 볼륨, 팬, 뮤트, 솔로]."""
     ups = []
-    names = list(stems)
+    boxes = track_players({n: _player_label(n, stems) for n in stems}, stems, work_dir)
     for i in range(MAX_TRACKS):
-        if i < len(names):
-            n = names[i]
-            ups += [gr.update(visible=True), gr.update(value=str(stems[n]), label=_label(n)),
+        if i < len(boxes):
+            ups += [gr.update(visible=True), gr.update(value=boxes[i]),
                     gr.update(value=0), gr.update(value=0), gr.update(value=False), gr.update(value=False)]
         else:
-            ups += [gr.update(visible=False), gr.update(value=None), gr.update(), gr.update(),
+            ups += [gr.update(visible=False), gr.update(value=""), gr.update(), gr.update(),
                     gr.update(), gr.update()]
     return ups
 
@@ -62,7 +68,7 @@ def _after_load(state: dict):
     choices = ["원본"] + [_label(n) for n in state["stems"]] if state.get("source") else [_label(n) for n in state["stems"]]
     msg = f"트랙 {len(state['stems'])}개 준비됨 · 저장 폴더: {state['dir']}"
     dd = gr.update(choices=choices, value=choices[0])
-    return [state, msg, dd, dd] + _track_updates(state["stems"])
+    return [state, msg, dd, dd] + _track_updates(state["stems"], state["dir"])
 
 
 def _plan_updates(state):
@@ -110,15 +116,12 @@ def do_replan(state, keep):
     if len(keep or []) > MAX_AUTO:
         raise gr.Error(f"따로 둘 트랙은 {MAX_AUTO}개까지 고를 수 있어요. 지금 {len(keep)}개예요.")
     stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
-    keep_set = set(stems)
-    for s in state["stats"]:
-        if (s.name in keep_set) != s.keep:
-            s.keep = s.name in keep_set
-            s.reason = "직접 바꿈"
+    mark_kept(state["stats"], stems)
     state["stems"] = {k: str(v) for k, v in stems.items()}
     return _after_load(state) + _plan_updates(state)
 
 
+@job("트랙 불러오기")
 def do_load(files, src_path=None):
     if not files:
         raise gr.Error("트랙 파일을 하나 이상 올려 주세요.")
@@ -155,6 +158,7 @@ def do_tick(seen):
     return status_html(), n, do_recent() if n != seen else gr.skip()
 
 
+@job("작업 다시 열기")
 def do_reopen(name, src_path=None):
     """폰 화면이 꺼져 연결이 끊겨도 분리 결과는 PC에 남으므로 다시 불러온다."""
     if not name or name not in recent_jobs():
@@ -163,6 +167,11 @@ def do_reopen(name, src_path=None):
     order = list(STEM_KO)
     files = sorted((d / "stems").glob("*.wav"), key=lambda f: (order.index(f.stem) if f.stem in order else len(order), f.stem))
     state = {"stems": {f.stem: str(f) for f in files[:MAX_TRACKS]}, "dir": str(d), "source": None, "seen_src": src_path}
+    raw = {f.stem: str(f) for f in (d / "stems" / "raw").glob("*.flac")}
+    raw = {k: raw[k] for k in order if k in raw}
+    if raw and (d / "stems" / "raw" / MIX_FILE).is_file():  # 다시 분리하지 않고 구성을 바꿀 수 있게
+        state.update(raw=raw, stats=load_stats(raw))
+        mark_kept(state["stats"], state["stems"])
     return _after_load(state) + _plan_updates(state)
 
 
@@ -259,9 +268,8 @@ def do_preview(state, start, end, fade_in, fade_out, semitones, tempo, normalize
     if not state or not state.get("stems"):
         raise gr.Error("트랙이 없습니다.")
     mix, sr = mixdown(_session(state, controls), _opts(start, end, fade_in, fade_out, semitones, tempo, normalize))
-    p = Path(state["dir"]) / f"preview_{int(time.time())}.wav"
-    save_audio(mix, sr, p, "wav16")
-    return str(p)
+    p = Path(state["dir"]) / f"preview_{int(time.time())}.mp3"  # 폰에서도 바로 들리게 가볍게
+    return str(write_mp3(mix, sr, p))
 
 
 def _same_file(a, b) -> bool:
@@ -628,12 +636,14 @@ def build() -> gr.Blocks:
                 replan_btn = gr.Button("이 구성으로 다시 만들기", visible=False)
 
             with gr.Tab("2. 편집", id=1):
-                gr.Markdown("트랙마다 볼륨(dB)·좌우 위치(팬)·뮤트·솔로를 정한 뒤 아래에서 미리듣기나 내보내기를 누르세요.")
+                gr.Markdown("트랙마다 볼륨(dB)·좌우 위치(팬)·뮤트·솔로를 정한 뒤 아래에서 미리듣기나 내보내기를 누르세요. "
+                            "트랙의 ▶는 그 트랙의 원래 소리만 들려주고, 볼륨·솔로 같은 설정은 '믹스 미리듣기'에서 들려요.")
                 rows, controls, players = [], [], []
                 for i in range(MAX_TRACKS):
                     with gr.Group(visible=False) as g:
                         with gr.Row():
-                            pl = gr.Audio(type="filepath", interactive=False, buttons=["download"], scale=3)
+                            with gr.Column(scale=3):
+                                pl = gr.HTML("")
                             with gr.Column(scale=2):
                                 gain = gr.Slider(-30, 12, value=0, step=0.5, label="볼륨 (dB)")
                                 pan = gr.Slider(-1, 1, value=0, step=0.05, label="팬 (왼쪽 -1 ~ 오른쪽 +1)")
@@ -733,11 +743,12 @@ def build() -> gr.Blocks:
         plan_outputs = load_outputs + [plan_md, keep_box, replan_btn]
         url_btn.click(do_fetch, [url], [src, src_info])
         sep_btn.click(do_separate, [src, device], plan_outputs)
-        reopen_btn.click(do_reopen, [recent, src], plan_outputs)
+        to_edit = lambda: gr.Tabs(selected=1)  # noqa: E731  불러온 트랙이 바로 보이게
+        reopen_btn.click(do_reopen, [recent, src], plan_outputs).success(to_edit, None, tabs)
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden",
                          api_visibility="private")
         replan_btn.click(do_replan, [state, keep_box], plan_outputs)
-        load_btn.click(do_load, [stem_files, src], plan_outputs)
+        load_btn.click(do_load, [stem_files, src], plan_outputs).success(to_edit, None, tabs)
         an_btn.click(do_analyze, [state, which, with_cls], [an_md, in_md, wave_img, spec_img])
         edit_fields = [start, end, fade_in, fade_out, semitones, tempo, normalize, fmt]
         gen_fields = [g_caption, g_lyrics, g_dur, g_bpm, g_key, g_lang, g_steps, g_think]

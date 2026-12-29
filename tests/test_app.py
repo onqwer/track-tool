@@ -192,6 +192,40 @@ def test_track_limits():
         assert "15개까지" in str(e)
 
 
+def test_track_player():
+    """편집 탭은 누른 트랙만, 가벼운 파일로, 이어받기로 재생한다. 앞이 조용한 트랙은 소리 나는 곳부터 시작한다."""
+    import re
+    from fastapi.testclient import TestClient
+    d = app.OUTPUT_ROOT / "재생 #1 100%"  # 주소에서 뜻이 있는 글자가 든 폴더 이름
+    tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(SR * 12) / SR)
+    late = np.where(np.arange(SR * 12) < SR * 6, 0, tone)
+    for n, a in (("vocals", late), ("bass", tone), ("drums", tone * 0)):
+        save_audio(np.stack([a, a]), SR, d / "stems" / f"{n}.wav", "float")
+    out = app.do_reopen(d.name)
+    boxes = {n: out[4 + i * 6 + 1]["value"] for i, n in enumerate(out[0]["stems"])}
+    assert out[4 + 3 * 6 + 1]["value"] == "" and out[4 + 3 * 6]["visible"] is False
+    assert "#t=6" in boxes["vocals"] and "0:06부터" in boxes["vocals"], boxes["vocals"]
+    assert "#t=" not in boxes["bass"] and "거의 소리가 없는" in boxes["drums"]
+    assert all('preload="none"' in b for b in boxes.values())
+    demo = app.build()
+    demo.allowed_paths = [str(app.OUTPUT_ROOT)]
+    c = TestClient(app.gr.routes.App.create_app(demo))
+    url = re.search(r'<audio[^>]* src="([^"#]+)', boxes["vocals"])[1]
+    r = c.get(url, headers={"Range": "bytes=1000-1999"})
+    assert r.status_code == 206 and len(r.content) == 1000 and r.headers["content-type"] == "audio/mpeg", (r.status_code, r.headers)
+    wav = c.get(re.search(r'<a href="([^"]+)', boxes["vocals"])[1])
+    assert wav.content == (d / "stems" / "vocals.wav").read_bytes()  # 받기는 원본 그대로
+    mp3 = TMP / "listen.mp3"
+    mp3.write_bytes(c.get(url).content)
+    a, sr = load_audio(mp3)
+    assert mp3.stat().st_size * 8 < (d / "stems" / "vocals.wav").stat().st_size
+    assert sr == SR and abs(a.shape[1] / SR - 12) < 0.1 and abs(np.abs(a[:, SR * 8:SR * 10]).max() - 0.3) < 0.02
+    save_audio(np.stack([tone, tone]), SR, d / "stems" / "vocals.wav", "float")  # 트랙이 바뀌면 듣기용도 새로
+    assert "#t=" not in app.do_reopen(d.name)[5]["value"]
+    m = next((d / "stems" / "listen").rglob("vocals.mp3"))
+    assert np.abs(load_audio(m)[0][:, SR:SR * 3]).max() > 0.25
+
+
 def test_webapp():
     """홈 화면에 설치할 수 있는 설정(manifest·아이콘)과 외부 공유 버튼이 없는지."""
     from fastapi.testclient import TestClient

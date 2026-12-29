@@ -5,11 +5,20 @@ ICON = Path(__file__).parent / "assets" / "icon.png"
 
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
-        '<link rel="apple-touch-icon" href="/pwa_icon/192">')
+        '<link rel="apple-touch-icon" href="/pwa_icon/192">'
+        # 트랙 하나를 재생하면 듣던 트랙은 멈춘다
+        '<script>document.addEventListener("play",e=>document.querySelectorAll(".tt-player audio")'
+        '.forEach(a=>{if(a!==e.target)a.pause()}),true)</script>')
 
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
 input[type=range] { touch-action: pan-y; }
+.tt-player { padding: 10px 12px; background: var(--block-background-fill); height: 100%; }
+.tt-player .tt-head { display: flex; justify-content: space-between; gap: 8px; }
+.tt-player .tt-wave { display: block; width: 100%; height: 48px; margin: 6px 0; }
+.tt-player .tt-wave path { stroke: #f97316; stroke-width: .6; fill: none; }
+.tt-player audio { display: block; width: 100%; height: 44px; }
+.tt-player small { display: block; margin-top: 4px; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
   margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }
