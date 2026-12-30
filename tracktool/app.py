@@ -477,12 +477,16 @@ def do_redo_notes(state):
     return _score_view(state)
 
 
+def _pull(how) -> float:
+    return min(max(float(how.get("pull", 1)), 0), 1)
+
+
 @job("음표 고치기")
 def do_change_notes(state, ids, how):
     """고른 음의 높이·위치·길이·세기를 바꾼다. 그 음의 소리만 원본에서 떼어 바꾸고 나머지는 그대로 둔다."""
     num = lambda k, top: min(max(float(how.get(k) or 0), -top), top)  # noqa: E731
     change_notes(state["stems"], state["dir"], ids, up=round(num("up", 48)), later=num("later", 3600), longer=num("longer", 60),
-                 louder=num("louder", 24), snap=round(num("snap", 8)), legato=bool(how.get("legato")), swing=bool(how.get("swing")))
+                 louder=num("louder", 24), snap=round(num("snap", 8)), legato=bool(how.get("legato")), swing=bool(how.get("swing")), pull=_pull(how))
     return _score_view(state)
 
 
@@ -530,7 +534,7 @@ def do_tune(state, ids, how):
 
 @job("늘여서 박자 맞추기")
 def do_flex(state, ids, how):
-    flex_notes(state["stems"], state["dir"], ids, later=min(max(float(how.get("later") or 0), -2), 2), snap=min(max(round(float(how.get("snap") or 0)), 0), 8), swing=bool(how.get("swing")))
+    flex_notes(state["stems"], state["dir"], ids, later=min(max(float(how.get("later") or 0), -2), 2), snap=min(max(round(float(how.get("snap") or 0)), 0), 8), swing=bool(how.get("swing")), pull=_pull(how))
     return _score_view(state)
 
 

@@ -50,14 +50,14 @@
         <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="span">반복 구간</button><button data-a="whole">곡 전체</button></div>
         <div class="tt-bar"><b>소리 뽑기 예시</b><button data-a="ex0">예시 시작</button><button data-a="want">여기까지 뽑을 소리</button><button
           data-a="other">여기까지 다른 소리</button><span class="tt-ex" role="status"></span></div></details>
-      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="clear">선택 풀기</button>
+      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="soft" title="고른 음 가운데 가운데 세기의 6할보다 여린 음만 남깁니다. 하나만 골랐으면 그 트랙 전체에서 찾습니다">여린 음만</button><button data-a="clear">선택 풀기</button>
         <span class="tt-act"><select aria-label="옮길 트랙"></select><button data-a="move" class="tt-go">옮기기</button><button data-a="back">원래 자리로</button><button
         data-a="erase">소리 지우기</button></span>
         <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
         <span>위치 <button data-a="left" aria-label="앞으로 조금">◀</button><button data-a="right" aria-label="뒤로 조금">▶</button></span>
         <span>길이 <button data-a="shorter" aria-label="짧게">−</button><button data-a="longer" aria-label="길게">＋</button><button data-a="legato" title="다음 음이 시작할 때까지로 길이를 맞춥니다. 빈틈은 잇고 겹침은 줄여요">다음 음까지</button></span>
         <span>세기 <button data-a="softer" aria-label="작게">−</button><button data-a="louder" aria-label="크게">＋</button></span>
-        <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option><option value="2s">8분 스윙</option><option value="4s">16분 스윙</option></select><button data-a="snap">박자 맞추기</button></span>
+        <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option><option value="2s">8분 스윙</option><option value="4s">16분 스윙</option></select><select data-pull aria-label="맞추는 세기" title="100%는 박자에 딱 맞추고, 낮출수록 연주의 느낌이 남습니다"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option><option value="0.25">25%</option></select><button data-a="snap">박자 맞추기</button></span>
         <span class="tt-live">노래 음정 <button data-a="tfit" title="음마다 가장 가까운 반음에 맞춥니다. 떨림은 그대로 둡니다">반음에 맞추기</button><button data-a="tdown" aria-label="10센트 내리기">−10</button><button data-a="tup" aria-label="10센트 올리기">＋10</button><button data-a="tflat" title="음 안에서 높이가 흔들리는 폭을 절반으로">떨림 줄이기</button></span>
         <span class="tt-live"><button data-a="flex" title="음을 떼어 내지 않고 앞뒤 소리를 늘이거나 줄여 박자에 맞춥니다. 노래처럼 이어지는 소리에 좋아요">늘여서 박자 맞추기</button></span></div></div>
       <audio preload="none"></audio>`;
@@ -605,6 +605,12 @@
       same() { const k = new Set([...picked].map(i => D.notes[i].t + "|" + D.notes[i].p)); D.notes.forEach((n, i) => k.has(n.t + "|" + n.p) && picked.add(i)); tell(); },
       move() { act("move", $(".tt-pick select").value); }, erase() { act("erase"); }, back() { act("back"); },
       undo() { step1("undo"); }, redo() { step1("redo"); }, clean() { act("clean"); },
+      soft() {
+        const by = {}; (picked.size > 1 ? [...picked] : D.notes.map((n, i) => i).filter(i => [...picked].some(j => D.notes[j].t === D.notes[i].t))).forEach(i => (by[D.notes[i].t] ??= []).push(i));
+        const got = Object.values(by).flatMap(is => { const v = is.map(i => D.notes[i].v).sort((x, y) => x - y), mid = v[v.length >> 1]; return is.filter(i => D.notes[i].v < mid * 0.6); });
+        if (!got.length) return say("여린 음이 없어요. 고른 음의 세기가 고른 편이에요.");
+        picked.clear(); got.forEach(i => picked.add(i)); tell();
+      },
       after() { const from = {}; picked.forEach(i => { const n = D.notes[i]; from[n.t] = Math.min(from[n.t] ?? 1e9, n.s); }); D.notes.forEach((n, i) => n.s >= from[n.t] && picked.add(i)); tell(); },
       legato() { edit({ legato: true }); },
       trackup() { join("up", ids().map(i => conf.tracks[i])); }, trackdown() { join("down", ids().map(i => conf.tracks[i])); },
@@ -614,9 +620,9 @@
       async merge() { if (saver) await tellPC(); join("merge", ids().map(i => conf.tracks[i])); },
       up() { edit({ up: 1 }); }, down() { edit({ up: -1 }); }, left() { edit({ later: -step() }); }, right() { edit({ later: step() }); },
       longer() { edit({ longer: step() }); }, shorter() { edit({ longer: -step() }); }, louder() { edit({ louder: 3 }); }, softer() { edit({ louder: -3 }); },
-      snap() { const v = $("[data-snap]").value; edit({ snap: parseInt(v), swing: v.endsWith("s") }); },
+      snap() { const v = $("[data-snap]").value; edit({ snap: parseInt(v), swing: v.endsWith("s"), pull: +$("[data-pull]").value }); },
       tfit() { act("tune", null, { fit: true }); }, tup() { act("tune", null, { cents: 10 }); }, tdown() { act("tune", null, { cents: -10 }); }, tflat() { act("tune", null, { flat: 0.5 }); },
-      flex() { const v = $("[data-snap]").value; act("flex", null, { snap: parseInt(v), swing: v.endsWith("s") }); },
+      flex() { const v = $("[data-snap]").value; act("flex", null, { snap: parseInt(v), swing: v.endsWith("s"), pull: +$("[data-pull]").value }); },
       ...parts,
       add(b) { adding = !adding; b.setAttribute("aria-pressed", adding); roll.classList.toggle("tt-adding", adding); $(".tt-hint").textContent = adding ? "넣을 자리를 누르세요. 그 트랙의 소리로 들어가요. 다 넣었으면 '음 넣기'를 다시 누르세요." : ""; keep(); },
       async span() { if (!loop.on) return say("먼저 ⟲ 반복을 켜고 구간을 고르세요."); await edge("#tt-start input", loop.s); await edge("#tt-end input", loop.e); },

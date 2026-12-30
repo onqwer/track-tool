@@ -138,6 +138,13 @@ def test_flex():
     assert np.abs(np.diff(y[0])).max() < 1.5 * np.abs(np.diff(x[0])).max(), "이음매가 튐"
     S.undo(stems, d)
     assert raw(stems) == first
+    # 맞추는 세기 절반: 박까지의 거리가 절반만 줄어든다
+    s = S.flex_notes(stems, d, ids[:1], snap=1, pull=.5)
+    assert abs(s["notes"][ids[0]]["s"] - .515) < .002, s["notes"][ids[0]]["s"]
+    s = S.change_notes(stems, d, ids[1:2], snap=1, pull=.5)
+    assert abs(s["notes"][ids[1]]["s"] - .98) < .002, s["notes"][ids[1]]["s"]
+    S.undo(stems, d), S.undo(stems, d)
+    assert raw(stems) == first
     # 다음 음을 넘겨 옮기려 하면 바로 앞에서 멈춘다. 순서는 바뀌지 않는다
     s = S.flex_notes(stems, d, ids[2:4], later=1.5)
     on = [n["s"] for n in s["notes"] if n["t"] == "guitar"]

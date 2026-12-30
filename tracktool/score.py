@@ -511,8 +511,9 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
 
 def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], up: int = 0, later: float = 0.0,
                  longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False, swing: bool = False,
-                 ups: dict[int, int] | None = None) -> dict:
+                 ups: dict[int, int] | None = None, pull: float = 1.0) -> dict:
     """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤). swing이면 둘째 자리를 셋잇단만큼 늦춘다.
+    pull은 맞추는 세기(0~1). 0.5면 박자까지의 거리를 절반만 줄여 연주의 느낌을 남긴다.
     ups는 음마다 다르게 올릴 반음 수 {번호: 반음}.
     legato는 같은 트랙의 다음 음이 시작할 때까지로 길이를 맞춘다(빈틈은 잇고 겹침은 줄인다).
     원본에서 그 음의 소리만 떼어 내 바꾸고, 나머지 소리는 비트까지 그대로 둔다."""
@@ -539,7 +540,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                 want = {}
                 for i in [i for i in chosen if score["notes"][i]["t"] == k]:
                     n = score["notes"][i]
-                    s = float(grid[np.abs(grid - n["s"]).argmin()]) if snap else n["s"] + later
+                    s = _toward(grid, n["s"], pull) if snap else n["s"] + later
                     s = round(min(max(s, 0.0), a.shape[1] / sr - 0.05), 3)
                     want[i] = {**n, "s": s, "e": round(s + n["e"] - n["s"], 3), "gain": 10 ** (louder / 20),
                                "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
@@ -553,7 +554,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             same, out, end = [n for n in score["notes"] if n["t"] == k], a.copy(), score["seconds"] if soft else a.shape[1] / sr
             for i in [i for i in chosen if score["notes"][i]["t"] == k]:
                 n = score["notes"][i]
-                s = float(grid[np.abs(grid - n["s"]).argmin()]) if snap else n["s"] + later
+                s = _toward(grid, n["s"], pull) if snap else n["s"] + later
                 size = max(n["e"] - n["s"] + longer, 0.05)
                 if legato:  # 0.05초 안에 함께 시작한 음은 같은 화음이다
                     after = [m["s"] for m in same if m["s"] > n["s"] + 0.05]
@@ -602,6 +603,11 @@ def _grid(beats: list[float], parts: float, swing: bool = False) -> np.ndarray |
         return None
     b = np.array(beats)
     return np.concatenate([b[:-1] + np.diff(b) * (j + (1 / 3 if swing and j % 2 else 0)) / parts for j in range(int(parts))] + [b[-1:]])
+
+
+def _toward(grid: np.ndarray, at: float, pull: float) -> float:
+    """at을 가장 가까운 자리 쪽으로 pull만큼(1이면 그 자리까지) 옮긴 시각."""
+    return at + (float(grid[np.abs(grid - at).argmin()]) - at) * min(max(pull, 0.0), 1.0)
 
 
 def edit_beats(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, how: str, at: float = 0.0, value: float = 0.0) -> dict:
@@ -771,7 +777,7 @@ def tune_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
     return _save(score, stems, folder)
 
 
-def flex_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], later: float = 0.0, snap: float = 0.0, swing: bool = False) -> dict:
+def flex_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], later: float = 0.0, snap: float = 0.0, swing: bool = False, pull: float = 1.0) -> dict:
     """고른 음이 시작하는 때를 옮기되, 음을 떼어 내지 않고 앞뒤 사이의 소리를 늘이거나 줄인다. 앞뒤 음의 타점은 제자리다."""
     from . import flex as X
     score, new = _open(stems, folder), {}
@@ -790,7 +796,7 @@ def flex_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
                 starts.append([s, s in picked, s])
         for q in starts:
             if q[1]:
-                q[2] = float(grid[np.abs(grid - q[0]).argmin()]) if snap else q[0] + later
+                q[2] = _toward(grid, q[0], pull) if snap else q[0] + later
         points = [[0.0, False, 0.0], *starts, [end, False, end]]
         # 앞뒤 타점을 넘지 않게. 원래 0.06초보다 가까웠으면 그 간격까지
         gap = [min(0.06, q[0] - p[0]) if i else 0.0 for i, (p, q) in enumerate(zip(points, points[1:]))]
