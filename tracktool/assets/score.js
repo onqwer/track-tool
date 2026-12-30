@@ -32,6 +32,7 @@
         <details class="tt-fx"><summary></summary><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
       <div class="tt-tools"><button data-a="box" aria-pressed="false">⬚ 끌어서 고르기</button><button data-a="fixed">옮긴 음표 고르기</button><button
         data-a="undo">↶ 되돌리기</button><button data-a="redo">↷ 다시 하기</button><button data-a="add" aria-pressed="false">＋ 음 넣기</button><button data-a="newtrack" title="음표를 직접 넣어 악기로 연주하는 빈 트랙">＋ 새 악기 트랙</button><span class="tt-hint"></span></div>
+      <details class="tt-more tt-sheet"><summary>오선 악보 — 고른 트랙만, 고르지 않으면 모든 트랙</summary><p class="tt-hint" role="status"></p><div></div></details>
       <details class="tt-more tt-parts"><summary>구간 편집 — 빼기·되풀이·복사·옮기기·늘이기·루프·표시</summary>
         <div class="tt-bar"><b>구간</b><span class="tt-range" role="status"></span></div>
         <div class="tt-bar"><b>고칠 곳</b><select data-where aria-label="고칠 곳"><option value="all">곡 전체</option><option value="some">고른 트랙만</option></select><button data-a="pcut"></button><button data-a="prepeat">바로 뒤에 한 번 더</button><button data-a="pcopy">복사</button><button data-a="pmove">오려 두기</button><button data-a="pblank" title="이 구간 앞에 같은 길이의 빈 자리를 넣습니다">앞에 빈 자리 넣기</button><button data-a="plonger" title="고른 트랙의 이 구간을 한 박 길게. 늘어난 만큼 뒤를 덮습니다">한 박 늘이기</button><button data-a="pshorter" title="고른 트랙의 이 구간을 한 박 짧게. 줄어든 만큼 빕니다">한 박 줄이기</button></div>
@@ -374,6 +375,39 @@
       if (m && m.mix > 0) $(".tt-mix").textContent = `모두 더하면 ${m.mix.toFixed(1)}dB 넘쳐서 듣는 소리를 그만큼 줄였어요.`;
     };
     window.ttMix = refresh;
+    // 오선 악보: 펼쳤을 때만 PC에 자료를 부탁하고 staff.js가 그린다. 트랙을 고르면 그 트랙만 다시 그린다
+    const sheets = {}; let page = null, paging = 0;
+    const sheet = async (again = false) => {
+      const box = $(".tt-sheet"), my = ++paging, tell = s => { box.querySelector("p").textContent = s; };
+      if (!box.open) { if (page) page.destroy(); page = null; return; }
+      const tracks = chosen.size ? conf.tracks.filter(t => chosen.has(t)) : conf.tracks, key = JSON.stringify([conf.rev, tracks]);
+      const stop = s => { if (page) page.destroy(); page = null; tell(s); };
+      const mine = () => my === paging && root.isConnected && box.open;
+      if (!sheets[key]) {
+        tell("오선 악보를 만드는 중…");
+        await new Promise(r => setTimeout(r, 300));  // 여러 트랙을 잇달아 고르는 동안에는 기다린다
+        if (!mine()) return;
+        const ask = document.querySelector("#tt-sheet-ask textarea, #tt-sheet-ask input"), out = document.querySelector("#tt-sheet-out textarea, #tt-sheet-out input");
+        if (!ask || !out) return stop("오선 악보를 보려면 새로고침해 주세요.");
+        const n = Date.now(); ask.value = JSON.stringify({ dir: conf.dir, key, tracks, n }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+        for (let i = 0; i < 300 && !sheets[key]; i++) {
+          await new Promise(r => setTimeout(r, 200));
+          if (!mine()) return;
+          let r; try { r = JSON.parse(out.value); } catch (e) { continue; }
+          if (r.dir === conf.dir && r.key === key && r.n === n) { if (r.error) return stop(r.error); sheets[key] = r.url; }
+        }
+        if (!sheets[key]) return stop("오선 악보를 만들지 못했어요. 닫았다가 다시 펼쳐 주세요.");
+      }
+      let model; try { const got = await fetch(sheets[key]); if (!got.ok) throw 0; model = await got.json(); } catch (e) {
+        delete sheets[key];  // PC는 최근 악보만 남긴다. 지워진 것이면 한 번 다시 만든다
+        return mine() && (again ? stop("오선 악보를 불러오지 못했어요. 다시 펼쳐 주세요.") : sheet(true));
+      }
+      if (!mine()) return;
+      if (page) page.destroy();
+      tell("음표를 박자에 맞춰 정리한 악보예요. 누르면 그 자리로 옮겨 가고, 재생하면 따라갑니다.");
+      page = window.ttStaff.mount(box.querySelector("div"), model, { time: () => au.currentTime, seek, height: "min(70vh, 640px)" });
+    };
+    $(".tt-sheet").addEventListener("toggle", () => { sheet(); keep(); });
     // 왼쪽 트랙 칸: 이름을 누를 때마다 고르거나 푼다(여러 개 가능). 끄기·이것만 = 듣기
     const before = window.ttView && window.ttView.dir === conf.dir ? window.ttView : {};
     const chosen = new Set(before.fresh && conf.tracks.some(t => !before.fresh.includes(t)) ? conf.tracks.filter(t => !before.fresh.includes(t)) : (before.chosen || []).filter(t => conf.tracks.includes(t)));
@@ -484,6 +518,7 @@
       stack(); roll.style.height = H + 16 + "px"; size();
     };
     const choose = () => {
+      if ($(".tt-sheet").open) sheet();
       range(); unfold(); base = null; show(conf.tracks.some((_, i) => setting(i)[3])); keep();
       const on = ids(), box = document.querySelector("#tt-pick-ask textarea, #tt-pick-ask input");  // 하나만 고르면 '나누기'·'곡 정보'의 대상도 이 트랙
       if (on.length === 1 && box) { box.value = conf.tracks[on[0]]; box.dispatchEvent(new Event("input", { bubbles: true })); }
@@ -806,14 +841,14 @@
     $('[data-a="easy"]').textContent = easy ? "화음: 기본" : "화음: 자세히";
     el.src = conf.mix;
     if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); $('[data-a="loop"]').setAttribute("aria-pressed", loop.on); }
-    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-beats").open = !!old.beating; $(".tt-fx").open = !!old.shaping; riding = old.riding || null; raw = !!old.raw; showFx(ids()); $("[data-where]").value = old.some || "all"; }
+    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-sheet").open = !!old.sheet; $(".tt-beats").open = !!old.beating; $(".tt-fx").open = !!old.shaping; riding = old.riding || null; raw = !!old.raw; showFx(ids()); $("[data-where]").value = old.some || "all"; }
     unfold(); size(); range(); showChord(); refresh();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, sheet: $(".tt-sheet").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
     if (adding) { adding = false; does.add($('[data-a="add"]')); }
   }
