@@ -40,13 +40,13 @@ from .mega import ModelError, free_gpu, has_model
 from .play import KINDS, PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
 from .pick import PART_KO, pick_sound
-from .arrange import again, edit_part, find_sections, set_marks
+from .arrange import again, edit_part, find_sections, set_marks, stretch_part
 from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, is_drum, keep_made, load_score,
-                    load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, set_auto, set_chord, tops, undo)
+from .score import (COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, is_drum, keep_made, load_score,
+                    load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
 
@@ -486,6 +486,9 @@ def do_change_notes(state, ids, how):
 def do_part(state, how):
     """구간 빼기·되풀이·복사·옮기기·빈 자리. tracks가 있으면 그 트랙만, 없으면 곡 전체."""
     names = how.get("tracks")
+    if how["kind"] == "stretch":
+        stretch_part(state["stems"], state["dir"], float(how["s"]), float(how["e"]), float(how["size"]), [str(k) for k in names or []])
+        return _score_view(state)
     edit_part(state["stems"], state["dir"], str(how["kind"]), float(how["s"]), float(how["e"]), float(how.get("at") or 0), int(how.get("times") or 1),
               None if names is None else [str(k) for k in names])
     return _score_view(state)
@@ -512,6 +515,18 @@ def do_fit(state, ids):
 @job("자동화")
 def do_auto(state, track, how):
     set_auto(state["stems"], state["dir"], track, str(how["kind"]), [[float(t), float(v)] for t, v in how["points"]])
+    return _score_view(state)
+
+
+@job("음정 고치기")
+def do_tune(state, ids, how):
+    tune_notes(state["stems"], state["dir"], ids, cents=min(max(float(how.get("cents") or 0), -400), 400), fit=bool(how.get("fit")), flat=min(max(float(how.get("flat") or 0), 0), 1))
+    return _score_view(state)
+
+
+@job("늘여서 박자 맞추기")
+def do_flex(state, ids, how):
+    flex_notes(state["stems"], state["dir"], ids, later=min(max(float(how.get("later") or 0), -2), 2), snap=min(max(round(float(how.get("snap") or 0)), 0), 8), swing=bool(how.get("swing")))
     return _score_view(state)
 
 
@@ -675,14 +690,14 @@ _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고
 
 
 def do_note_cmd(state, ask):
-    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
+    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
         want = json.loads(ask)
         op, ids, to = want["op"], [int(i) for i in want.get("ids") or []], want.get("to")
         same = want["dir"] == Path(state["dir"]).name
-        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto") or (op in ("move", "add", "auto") and not isinstance(to, str)):
+        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto", "tune", "flex") or (op in ("move", "add", "auto") and not isinstance(to, str)):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
@@ -699,6 +714,8 @@ def do_note_cmd(state, ask):
                 return {"part": do_part, "marks": do_marks, "beats": do_beats, "chord": do_chord}[op](state, want)
             if op == "auto":
                 return do_auto(state, to, want)
+            if op in ("tune", "flex"):
+                return (do_tune if op == "tune" else do_flex)(state, ids, want)
             if op == "fit":
                 return do_fit(state, ids)
             if op == "edit":

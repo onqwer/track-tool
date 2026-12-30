@@ -1247,6 +1247,20 @@ def test_parts():
         pass
     do("chord", s=0, e=4, name="G"), do("fit", ids=[0, 1])
     assert [n["p"] for n in S.load_score(st["stems"], d)["notes"][:2]] == [43, 43]
+    # 음정·박자 세밀 교정(11단계): 명령이 이어져 있고, 못 하는 것은 알린다
+    was = raw()
+    do("flex", ids=[2], later=.1)
+    assert abs(S.load_score(st["stems"], d)["notes"][2]["s"] - 2.1) < .002 and raw()["bass"] != was["bass"]
+    do("undo"), do("part", kind="stretch", s=1, e=3, size=2.5, tracks=["bass"])
+    assert load_audio(st["stems"]["bass"])[0].shape[1] == n - 4 * SR
+    do("undo")
+    assert raw() == was
+    for bad in (("tune", {"ids": []}), ("flex", {"ids": [2], "later": 0}), ("part", {"kind": "stretch", "s": 1, "e": 3, "size": 9, "tracks": ["bass"]})):
+        try:
+            do(bad[0], **bad[1])
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
     do("undo"), do("beats", how="found")        # 옮긴 음은 되돌린다(구성을 바꾸면 음표 편집은 사라지므로)
     out = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {k: [1, 0, False, False, ""] for k in st["stems"]}, "clip": [0, 12]})))
     assert "error" not in out

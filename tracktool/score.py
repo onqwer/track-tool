@@ -708,6 +708,135 @@ def fit_chords(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
     return change_notes(stems, folder, list(move), ups=move)
 
 
+def _notes_in(score, stems, ids, drums: str):
+    """고른 음을 트랙별로. 새 악기 트랙과 드럼은 이 방법으로 고치지 않는다."""
+    out: dict[str, list[int]] = {}
+    for i in sorted({i for i in ids if 0 <= i < len(score["notes"])}):
+        k = score["notes"][i]["t"]
+        if k in score.get("made", []):
+            raise ValueError("새 악기 트랙은 음표를 옮기면 바로 연주돼요. 이 기능은 녹음된 소리에만 씁니다.")
+        if is_drum(k):
+            raise ValueError(drums)
+        out.setdefault(k, []).append(i)
+    if not out:
+        raise ValueError("고칠 음표를 먼저 골라 주세요.")
+    return out
+
+
+def tune_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], cents: float = 0.0, fit: bool = True, flat: float = 0.0) -> dict:
+    """한 번에 한 음만 나는 소리(노래·베이스·관악)의 음정을 센트 단위로 고친다. fit이면 가장 가까운 반음에 맞추고, cents를 더하고,
+    flat(0~1)만큼 떨림을 줄인다. 고친 음 앞뒤 0.1초 밖은 비트까지 그대로다."""
+    from . import flex as X
+    score, new, skipped = _open(stems, folder), {}, 0
+    for k, chosen in _notes_in(score, stems, ids, "드럼은 음정을 고칠 수 없어요.").items():
+        a, sr = load_audio(stems[k])
+        a, chosen = to_stereo(a), sorted(chosen, key=lambda i: score["notes"][i]["s"])
+        groups: list[list[int]] = []
+        for i in chosen:  # 이어진 음은 함께 고쳐야 이음매가 없다
+            if groups and score["notes"][i]["s"] < max(score["notes"][j]["e"] for j in groups[-1]) + 0.25 and score["notes"][i]["s"] - score["notes"][groups[-1][0]]["s"] < 20:
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        out = a.copy()
+        for g in groups:
+            ns = [score["notes"][i] for i in g]
+            lo = max(int((ns[0]["s"] - 0.1) * sr), 0)
+            hi = min(int((max(n["e"] for n in ns) + 0.1) * sr), a.shape[1])
+            room = int(0.06 * sr)  # 음높이를 재려면 앞뒤가 조금 더 필요하다
+            left = max(lo - room, 0)
+            y = a[:, left:min(hi + room, a.shape[1])]
+            spans = []
+            for j, n in enumerate(ns):
+                end = min(n["e"], ns[j + 1]["s"]) if j + 1 < len(ns) else n["e"]
+                spans.append({"s": max(int((n["s"] - left / sr) / X.STEP), 0), "e": int((end - left / sr) / X.STEP), "p": n["p"], "fit": fit, "by": cents})
+            near = lambda t: next((q["p"] for q in spans if q["s"] <= t / X.STEP + 1e-6 < q["e"]), None)  # noqa: E731, B023
+            f, like = X.pitch_curve(y.mean(0), sr, near)
+            curve = X.tune_curve(f, like, spans, flat)
+            skipped += sum(q["at"] is None for q in spans)
+            if np.abs(curve).max() < 0.5:
+                continue
+            z = X.shift_pitch(y, sr, 2 ** (curve / 1200), f, like)[:, lo - left:hi - left]
+            w, e = np.ones(hi - lo, np.float32), int(X.EDGE * sr)
+            w[:e], w[-e:] = np.linspace(0, 1, e), np.linspace(1, 0, e)
+            out[:, lo:hi] = a[:, lo:hi] + (z - a[:, lo:hi]) * w
+            for i, q in zip(g, spans):
+                if q["at"] is not None:
+                    to = (round(q["at"] / 100) if fit else q["at"] / 100) + cents / 100
+                    score["notes"][i]["p"] = int(np.clip(round(to), 0, 127))
+        if not np.array_equal(out, a):
+            new[k] = out
+    if not new:
+        raise ValueError("음높이를 찾지 못했어요. 여러 음이 함께 나는 소리(화음·코러스)는 이 방법으로 고칠 수 없어요." if skipped else "이미 음정이 맞아 고칠 것이 없어요.")
+    _replace(score, stems, folder, new, sr)
+    return _save(score, stems, folder)
+
+
+def flex_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], later: float = 0.0, snap: float = 0.0, swing: bool = False) -> dict:
+    """고른 음이 시작하는 때를 옮기되, 음을 떼어 내지 않고 앞뒤 사이의 소리를 늘이거나 줄인다. 앞뒤 음의 타점은 제자리다."""
+    from . import flex as X
+    score, new = _open(stems, folder), {}
+    grid = _grid(score["beats"], snap, swing) if snap else None
+    if snap and grid is None:
+        raise ValueError("박자를 찾지 못한 곡이라 맞출 수 없어요.")
+    for k, chosen in _notes_in(score, stems, ids, "드럼은 '박자 맞추기'를 쓰면 타격마다 따로 옮겨져요.").items():
+        a, sr = load_audio(stems[k])
+        a, end = to_stereo(a), a.shape[1] / sr
+        starts: list[list] = []  # [시각, 고른 음인가, 새 시각]
+        picked = {score["notes"][i]["s"] for i in chosen}
+        for s in sorted(n["s"] for n in score["notes"] if n["t"] == k):
+            if starts and s - starts[-1][0] < 0.05:
+                starts[-1][1] |= s in picked
+            else:
+                starts.append([s, s in picked, s])
+        for q in starts:
+            if q[1]:
+                q[2] = float(grid[np.abs(grid - q[0]).argmin()]) if snap else q[0] + later
+        points = [[0.0, False, 0.0], *starts, [end, False, end]]
+        # 앞뒤 타점을 넘지 않게. 원래 0.06초보다 가까웠으면 그 간격까지
+        gap = [min(0.06, q[0] - p[0]) if i else 0.0 for i, (p, q) in enumerate(zip(points, points[1:]))]
+        for j in range(1, len(points) - 1):
+            if points[j][1]:
+                points[j][2] = max(points[j][2], points[j - 1][2] + gap[j - 1])
+        for j in range(len(points) - 2, 0, -1):
+            if points[j][1]:
+                points[j][2] = min(points[j][2], points[j + 1][2] - gap[j])
+        moved = [j for j in range(1, len(points) - 1) if abs(points[j][2] - points[j][0]) > 5e-4]
+        if not moved:
+            continue
+        # 옮긴 타점 둘레만: 바로 앞뒤의 제자리 타점(멀면 2초)까지
+        out, j = a.copy(), 0
+        ways = [(0.0, 0.0)]
+        while j < len(moved):
+            first = last = moved[j]
+            while j + 1 < len(moved) and moved[j + 1] == last + 1:
+                j += 1
+                last = moved[j]
+            j += 1
+            t0 = max(points[first - 1][0], min(points[first][0], points[first][2]) - 2)
+            t1 = min(points[last + 1][0], max(points[last][0], points[last][2]) + 2)
+            lead = X.LEAD if points[last + 1][0] == t1 and last + 2 < len(points) else 0.0  # 다음 음이 시작하기 직전도 그대로
+            lo, hi = int(t0 * sr), int((t1 - lead) * sr)
+            hits = [(p[0] - lo / sr, p[2] - lo / sr) for p in points[first:last + 1]]
+            if points[first - 1][0] == t0 and first > 1:
+                hits.insert(0, (t0 - lo / sr, t0 - lo / sr))
+            y = X.warp(a[:, lo:hi], sr, hits)
+            e = min(int(0.004 * sr), hi - lo)
+            y[:, -e:] = y[:, -e:] * np.linspace(1, 0, e, dtype=np.float32) + a[:, hi - e:hi] * np.linspace(0, 1, e, dtype=np.float32)
+            out[:, lo:hi] = y
+            ways += [(t0, t0), *((p[0], p[2]) for p in points[first:last + 1]), (t1, t1)]
+        x, y = np.array(sorted({*ways, (end, end)})).T
+        for n in score["notes"]:
+            if n["t"] == k:
+                near = next((p for p in starts if 0 <= n["s"] - p[0] < 0.05), None)
+                s = n["s"] + near[2] - near[0] if near else float(np.interp(n["s"], x, y))
+                n["s"], n["e"] = round(s, 3), round(max(float(np.interp(n["e"], x, y)), s + 0.05), 3)
+        new[k] = out
+    if not new:
+        raise ValueError("이미 제자리라 옮길 것이 없어요.")
+    _replace(score, stems, folder, new, sr)
+    return _save(score, stems, folder)
+
+
 def add_note(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, track: str, start: float, pitch: int, length: float) -> dict:
     """음표 하나를 새로 넣는다. 그 트랙에서 뽑은 가장 가까운 음의 소리로 연주해 더한다."""
     from .play import Sampled, perform

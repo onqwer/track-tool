@@ -257,6 +257,47 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
     return S._save(score, stems, folder)
 
 
+def stretch_part(stems: dict, folder, start: float, end: float, size: float, names: list[str]) -> dict:
+    """고른 트랙의 [start, end)초를 size초로 늘이거나 줄인다. 타점은 그대로 옮기고 사이만 늘인다. 늘어난 만큼 뒤를 덮고, 줄면 빈다."""
+    from . import flex, score as S
+    score, on = S._open(stems, folder), [k for k in stems if k in (names or [])]
+    n, sr = _length(stems)
+    a, b = (min(max(int(round(float(t) * sr)), 0), n) for t in (start, end))
+    m = int(round(float(size) * sr))
+    if not on:
+        raise ValueError("늘일 트랙을 왼쪽에서 골라 주세요.")
+    if b - a < sr // 10 or not 0.5 <= m / max(b - a, 1) <= 2:
+        raise ValueError("구간은 절반에서 두 배까지만 늘이거나 줄일 수 있어요.")
+    stop, made, new = min(a + m, n), score.get("made", []), {}
+    for k in on:
+        x = to_stereo(load_audio(stems[k])[0])
+        hits = sorted({round(q["s"] - a / sr, 3) for q in score["notes"] if q["t"] == k and a / sr - EDGE <= q["s"] < b / sr - 0.02})
+        runs = plan("cut", n, a, b, whole=False)
+        y = render(x, runs, sr)
+        if k not in made:
+            part, f = flex.stretch(x[:, a:b], sr, m, [max(h, 0) for h in hits]), int(FADE * sr)
+            part[:, -f:] *= _down(f)
+            y[:, stop:] = x[:, stop:] if stop > b else y[:, stop:]
+            y[:, a:stop] = part[:, :stop - a]
+        new[k] = y
+        rate = m / (b - a)
+        keep = []
+        for q in score["notes"]:
+            if q["t"] != k:
+                keep.append(q)
+            elif a / sr - EDGE <= q["s"] < b / sr - EDGE:
+                s = a / sr + (q["s"] - a / sr) * rate
+                if s < stop / sr - 0.02:
+                    keep.append({u: v for u, v in q.items() if u != "w"} | {"s": round(s, 3), "e": round(min(a / sr + (min(q["e"], b / sr) - a / sr) * rate, stop / sr), 3)})
+            elif q["s"] < a / sr or q["s"] >= stop / sr - EDGE:
+                keep.append(q | {"e": min(q["e"], round(a / sr, 3))} if q["s"] < a / sr < q["e"] else q)
+        score["notes"] = keep
+        # 늘인 곳은 원자료로 되짚을 수 없다
+        score["runs"] = {**(score.get("runs") or {}), k: compose(runs_of(score, k) or [(0, n)], tidy_runs([(0, a), (None, stop - a)] + (part_of([(0, n)], stop, n - stop) if stop > b else [(None, b - stop)] + part_of([(0, n)], b, n - b))))}
+    S._replace(score, stems, folder, new, sr)
+    return S._save(score, stems, folder)
+
+
 def again(stems: dict, folder) -> dict | None:
     """트랙 구성을 원자료에서 새로 만든 뒤, 곡 전체에 했던 구간 편집을 새 트랙에도 똑같이 한다."""
     try:

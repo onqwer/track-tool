@@ -321,6 +321,11 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
 def edit_hits(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[dict], new: dict[int, dict | None]) -> np.ndarray:
     """notes(전체 음표)에서 new의 번호들을 새 자리·세기로 옮긴 소리. None이면 지운다. notes의 해당 칸도 새 값으로 바뀐다."""
     out, was = audio.copy(), list(notes)  # 처음 상태에서 한 번만 분석해 모두 뗀 다음 놓는다
+    runs = _runs(folder, track)
+    from .arrange import part_of
+    for n in (was[i] for i in new):
+        if runs and not n.get("w") and _raw(stems, track).get(PART.get(n["p"])) != Path(stems[track]) and part_of(runs, int(n["s"] * sr), 1)[0][0] is None:
+            raise ValueError("늘이거나 줄인 구간의 타격은 따로 옮길 수 없어요. 늘이기 전에 옮기거나 되돌려 주세요.")
     for i, to in new.items():
         n = was[i]
         part = lift(stems, folder, track, audio, sr, n, was)
