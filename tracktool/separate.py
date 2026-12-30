@@ -36,8 +36,11 @@ RENAME = {"vocal": "vocals"}
 CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
 STEP = CHUNK // 2
 VOICE = ("vocals", "lead-vocal", "back-vocal")
-CUT = 0.8         # 두 번째로 들을 때 보컬을 줄이는 정도. 0.4·0.7·0.9·1.0을 정답 곡에서 견줘 0.7~0.9가 좋았다(docs/LOGIC_PLAN.md)
-SUNG = 0.01       # 보컬이 원곡 에너지의 이만큼보다 작으면 다시 듣지 않는다
+TUNED = ("bass", "guitar", "keys", "synth", "bowed_strings", "wind")   # 드럼을 들을 때 보컬과 함께 줄이는 악기(묶음만. 세부를 넣으면 두 번 빠진다)
+BEATS = ("drums", "kick", "snare", "hh", "toms", "percussion", "tambourine", "congas", "triangle", "timpani", "wind-chimes", "bells")
+SHIFTS = (0, 30011, 71003, 110017)   # 조각을 자르는 자리를 옮겨 네 번 듣고 평균한다. 자리가 0.1초만 달라도 드럼이 1dB쯤 오르내린다
+CUT = 0.8         # 다시 들을 때 이미 찾은 소리를 줄이는 정도. 0.4·0.7·0.9·1.0을 정답 곡에서 견줘 0.7~0.9가 좋았다(docs/LOGIC_PLAN.md)
+SUNG = 0.01       # 빨리 들을 때: 보컬이 원곡 에너지의 이만큼보다 작으면 다시 듣지 않는다
 
 ProgressCB = Callable[[float, str], None]
 
@@ -49,14 +52,18 @@ def pick_device(device: str = "auto") -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def _blocks(model, mix: np.ndarray):
-    """긴 곡을 겹쳐 가며 분리해 (시작 위치, 트랙×2×샘플) 조각을 차례로 내놓는다. 곡 길이와 상관없이 메모리를 일정하게 쓴다."""
+def _blocks(model, mix: np.ndarray, shift: int = 0, take: list[int] | None = None):
+    """긴 곡을 겹쳐 가며 분리해 (시작 위치, 트랙×2×샘플) 조각을 차례로 내놓는다. 곡 길이와 상관없이 메모리를 일정하게 쓴다.
+    shift만큼 앞을 늘려 조각을 자르는 자리를 옮긴다. take가 있으면 그 번호의 트랙만 내놓는다."""
     import torch
     n = mix.shape[1]
     x = torch.from_numpy(np.ascontiguousarray(mix, dtype=np.float32))
     pad = STEP if n > CHUNK else 0
     if pad:
         x = torch.nn.functional.pad(x, (pad, pad), mode="reflect")
+    if shift:
+        x = torch.nn.functional.pad(x, (shift, 0), mode="reflect" if x.shape[1] > shift else "constant")
+        pad += shift
     total = x.shape[1]
     fade = CHUNK // 10
     base = torch.ones(CHUNK)
@@ -73,6 +80,8 @@ def _blocks(model, mix: np.ndarray):
         if i + STEP >= total:
             win[-fade:] = 1
         y = model.separate_chunk(part)
+        if take is not None:
+            y = y[take]
         if acc is None:
             acc = torch.zeros_like(y)
         acc += y * win
@@ -86,6 +95,25 @@ def _blocks(model, mix: np.ndarray):
             break
 
 
+def _steady(model, mix: np.ndarray, take: list[int] | None = None, shifts=SHIFTS):
+    """자르는 자리를 옮겨 가며 여러 번 들은 평균을 _blocks처럼 STEP 길이 조각으로 내놓는다. 여러 번을 나란히 진행해 곡 전체를 메모리에 두지 않는다."""
+    n, base, buf = mix.shape[1], 0, None
+    runs, ends = [_blocks(model, mix, s, take) for s in shifts], [0] * len(shifts)
+    while base < n:
+        i = ends.index(min(ends))
+        at, b = next(runs[i])
+        if buf is None:
+            buf = np.zeros((*b.shape[:2], 2 * STEP), np.float32)
+        buf[..., at - base:at - base + b.shape[-1]] += b / len(shifts)
+        ends[i] = at + b.shape[-1]
+        done = min(ends)
+        while base < n and done >= min(base + STEP, n):
+            m = min(STEP, n - base)
+            yield base, buf[..., :m].copy()
+            buf[..., :-STEP], buf[..., -STEP:] = buf[..., STEP:].copy(), 0
+            base += m
+
+
 def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
     """(트랙, 2, 샘플) → (트랙, 구간) 모노 음량"""
     mono = block.mean(1)
@@ -96,10 +124,12 @@ def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
 
 def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = "auto",
              model_dir: str | None = None, progress: ProgressCB | None = None,
-             model=None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
+             model=None, careful: bool | None = None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
     """음원을 분리해 out_dir에 트랙별 WAV(32비트 float)로 저장한다. 저장한 트랙을 모두 더하면 원곡이 된다.
     돌려주는 값: (최종 트랙 {이름: 경로}, 고를 수 있는 전체 트랙 {이름: 경로}, 분석 결과 목록)
 
+    careful: 보컬 → 보컬을 줄이고 악기 → 둘 다 줄이고 드럼의 차례로, 자르는 자리를 옮겨 네 번씩 듣는다(모두 12번).
+    False면 한 번 듣고 보컬이 있으면 악기를 한 번 더 듣는다. 정하지 않으면 그래픽카드가 있을 때만 True(CPU로는 몇 시간이 걸린다).
     model 인자는 테스트용(names와 separate_chunk가 있는 모델을 직접 넘길 때).
     """
     import soundfile as sf
@@ -122,6 +152,8 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
             0.02 + 0.28 * f, f"분리 모델 받는 중 — 처음 한 번만 ({f * mega.SIZE / 1e9:.2f}/{mega.SIZE / 1e9:.2f}GB)"))
         report(0.3, "분리 모델 불러오는 중")
         model = mega.load_mega(weights, pick_device(device))
+    if careful is None:
+        careful = not own or pick_device(device) != "cpu"
     start = 0.35 if own else 0.05
 
     idx = [i for i, s in enumerate(model.names) if s not in SKIP]
@@ -131,50 +163,64 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     files = {k: raw_dir / f"{k}.flac" for k in names}
     writers: list = []
 
-    def listen(x, known: dict, lo: float, hi: float, msg: str):
-        """x를 나눠 파일로 쓰고 고르는 데 쓸 값을 모은다. known에 있는 트랙은 다시 쓰지 않고 그 파일의 소리를 쓴다."""
-        gram, dot, energy, frames, mix_frames = np.zeros((len(idx),) * 2), np.zeros(len(idx)), 0.0, [], []
-        writers[:] = [None if k in known else sf.SoundFile(str(f), "w", sr, 2, format="FLAC", subtype="PCM_24") for k, f in files.items()]
+    def listen(x, take: list[str], lo: float, hi: float, msg: str):
+        """x를 듣고 take에 든 트랙을 파일로 쓴다(이미 있으면 바꾼다)."""
+        if not take:
+            return
+        writers[:] = [sf.SoundFile(str(files[k]), "w", sr, 2, format="FLAC", subtype="PCM_24") for k in take]
         report(lo, msg)
-        for s, block in _blocks(model, x):
-            block = block[idx]
-            m = block.shape[-1]
-            for i, k in enumerate(names):
-                if k in known:
-                    block[i] = known[k].read(m, dtype="float32", always_2d=True, fill_value=0).T / RAW_GAIN
-            ref = mix[:, s:s + m]
-            flat = block.reshape(len(idx), -1)
-            gram += flat @ flat.T
-            dot += flat @ ref.reshape(-1)
-            energy += float(np.sum(ref.astype(np.float64) ** 2))
-            frames.append(_frame_rms(block, frame))
-            mix_frames.append(_frame_rms(ref[None], frame)[0])
-            list(pool.map(lambda w, b: w and w.write(np.clip(b * RAW_GAIN, -1, 1).T), writers, block))
-            report(min(hi, lo + (hi - lo) * (s + m) / n), msg)
+        for s, block in _steady(model, x, [idx[names.index(k)] for k in take], SHIFTS if careful else SHIFTS[:1]):
+            list(pool.map(lambda w, b: w.write(np.clip(b * RAW_GAIN, -1, 1).T), writers, block))
+            report(min(hi, lo + (hi - lo) * (s + block.shape[-1]) / n), msg)
         for w in writers:
-            if w:
-                w.close()
-        return gram, dot, energy, frames, mix_frames
+            w.close()
 
-    known: dict = {}
+    def without(x, heard):
+        """x에서 이미 찾은 트랙을 CUT만큼 줄인 소리"""
+        x = x.copy()
+        for k in heard:
+            if k in names:
+                x -= np.float32(CUT / RAW_GAIN) * sf.read(str(files[k]), dtype="float32", always_2d=True)[0].T
+        return x
+
+    voice, beats = [k for k in names if k in VOICE], [k for k in names if k in BEATS]
+    band = [k for k in names if k not in VOICE]
     try:
         with ThreadPoolExecutor(8) as pool:
-            half = (start + 0.93) / 2
-            heard = listen(mix, {}, start, half, "트랙 분리 중 (1/2)")
-            v = names.index("vocals") if "vocals" in names else -1
-            if v >= 0 and heard[0][v, v] >= SUNG * max(heard[2], 1e-9):
-                # 보컬이 큰 동안 다른 악기의 높은 소리가 보컬로 끌려간다. 보컬을 줄인 곡을 한 번 더 들으면 악기가 더 온전히 나온다
-                voice = sf.read(str(files["vocals"]), dtype="float32", always_2d=True)[0].T / RAW_GAIN
-                known = {k: sf.SoundFile(str(files[k])) for k in names if k in VOICE}
-                heard = listen(mix - np.float32(CUT) * voice, known, half, 0.93, "보컬을 줄이고 악기를 다시 듣는 중 (2/2)")
-            gram, dot, energy, frames, mix_frames = heard
+            if careful:
+                # 보컬이 큰 동안 다른 악기의 높은 소리가 보컬로, 드럼이 다른 악기로 끌려간다. 찾은 것을 줄이고 다시 들으면 더 온전히 나온다
+                a, b, c = (start + (0.9 - start) * f for f in (1 / 3, 2 / 3, 1))
+                listen(mix, voice, start, a, "보컬 듣는 중 (1/3)")
+                quiet = without(mix, ["vocals"])
+                listen(quiet, [k for k in band if k not in BEATS], a, b, "보컬을 줄이고 악기를 듣는 중 (2/3)")
+                listen(without(quiet, TUNED), beats, b, c, "보컬과 악기를 줄이고 드럼을 듣는 중 (3/3)")
+                del quiet
+            else:
+                half = (start + 0.9) / 2
+                listen(mix, names, start, half, "트랙 분리 중 (1/2)")
+                quiet = without(mix, ["vocals"])
+                if float(np.sum((mix - quiet).astype(np.float64) ** 2)) >= SUNG * CUT ** 2 * max(float(np.sum(mix.astype(np.float64) ** 2)), 1e-9):
+                    listen(quiet, band, half, 0.9, "보컬을 줄이고 악기를 다시 듣는 중 (2/2)")
+                del quiet
+            # 고르는 데 쓸 값: 트랙끼리, 트랙과 원곡이 얼마나 겹치는지와 구간별 음량
+            report(0.9, "나눈 소리 살펴보는 중")
+            gram, dot, energy, frames, mix_frames = np.zeros((len(idx),) * 2), np.zeros(len(idx)), 0.0, [], []
+            writers[:] = [sf.SoundFile(str(files[k])) for k in names]
+            for s in range(0, n, STEP):
+                ref = mix[:, s:s + STEP]
+                block = np.stack(list(pool.map(lambda f: f.read(ref.shape[1], dtype="float32", always_2d=True, fill_value=0).T / RAW_GAIN, writers)))
+                flat = block.reshape(len(idx), -1)
+                gram += flat @ flat.T
+                dot += flat @ ref.reshape(-1)
+                energy += float(np.sum(ref.astype(np.float64) ** 2))
+                frames.append(_frame_rms(block, frame))
+                mix_frames.append(_frame_rms(ref[None], frame)[0])
     except torch.cuda.OutOfMemoryError as e:
         raise mega.ModelError("그래픽카드 메모리가 부족해요. 곡 생성 서버나 게임처럼 그래픽카드를 쓰는 프로그램을 끄고 "
                               "다시 하거나, 연산 장치를 cpu로 바꿔 주세요(느려요).") from e
     finally:
-        for w in [*writers, *known.values()]:
-            if w:
-                w.close()
+        for w in writers:
+            w.close()
         if own:
             del model
             gc.collect()

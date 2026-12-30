@@ -24,7 +24,8 @@ from fake_model import FakeModel  # noqa: E402
 
 SR = 44100
 _separate = app.separate
-app.separate = lambda file, out, **k: _separate(file, out, **k, model=FakeModel())
+app.separate = lambda file, out, **k: (ways.append(k.get("careful")), _separate(file, out, **{**k, "careful": False}, model=FakeModel()))[1]  # 듣는 횟수는 test_auto_fetch가 본다
+ways: list = []  # 화면이 고른 나누는 방법
 app.unload_model = lambda: None  # 테스트가 실제 Ollama를 건드리지 않게
 
 
@@ -57,6 +58,8 @@ def test_new_upload():
     """A곡을 분리한 뒤 B곡을 올리면 AI 대화는 B곡을 다뤄야 한다."""
     a, b = clicks(TMP / "a.wav", 100), clicks(TMP / "b.wav", 140)
     state = app.do_separate(a)[0]
+    app.do_separate(b, way=app.WAYS[1])
+    assert ways[-2:] == [None, False], ways
     app._song_info(state)
     bpm_a = state["bpm"]
     fake_ai(ANALYZE)
@@ -447,6 +450,33 @@ def test_mix_tracks():
     for bad in (ask(dir="other"), ask({"../x": [0, 0, False, False]}), ask({k: [0, 0, True, False] for k in base}), ask({"bass": ["?", 0, 0, 0]}), ask({"bass": []})):
         assert "error" in bad, bad
     assert app.do_mix_tracks(st, "") == ""
+
+
+def test_sheet():
+    """오선 악보 자료: 고른 트랙만, 이름을 붙여 만들고, 같은 노트면 다시 만들지 않으며, 만들 수 없으면 까닭을 알려 준다."""
+    from tracktool.score import _save
+    d = TMP / "sheet"
+    st = {"stems": {k: clicks(d / "stems" / f"{k}.wav", 120) for k in ("bass", "keys", "drums")}, "dir": str(d)}
+    note = lambda t, a, b, p: {"t": t, "s": a, "e": b, "p": p, "v": .8}  # noqa: E731
+    data = {"notes": [note("bass", 1, 1.5, 40), note("keys", 2, 3, 60), note("keys", 2, 3, 64)], "maybe": [], "peaks": {}, "seconds": 12,
+            "beats": [i / 2 for i in range(24)], "bar": 0, "chords": [], "easy": [], "tracks": ["bass", "keys", "drums"]}
+    _save(data, st["stems"], d)
+    get = lambda tracks, folder="sheet": json.loads(app.do_sheet(st, json.dumps({"dir": folder, "key": "k", "tracks": tracks})))  # noqa: E731
+    files = lambda: {f.name: f.stat().st_mtime_ns for f in (d / "stems" / "listen" / "sheet").glob("*.json")}  # noqa: E731
+    r = get(["keys", "bass"])
+    assert r["key"] == "k" and "url" in r, r
+    one = files()
+    sheet = json.loads((d / "stems" / "listen" / "sheet" / next(iter(one))).read_text(encoding="utf-8"))
+    assert [p["track"] for p in sheet["parts"]] == ["bass", "keys"] and [n["p"] for n in sheet["parts"][1]["notes"]] == [60, 64], sheet["parts"]
+    assert [n["start"] for n in sheet["parts"][1]["notes"]] == [96, 96] and all(p["name"] for p in sheet["parts"])  # 2초 = 넷째 박 뒤 = 둘째 마디 첫 박
+    get(["bass", "keys"])
+    assert files() == one
+    get(["keys"])
+    assert len(files()) == 2
+    for bad in (get(["drums"]), get(["../x"]), get(["bass"], "other")):
+        assert "error" in bad and "url" not in bad, bad
+    _save(data | {"beats": []}, st["stems"], d)
+    assert "박자" in get(["bass"])["error"] and app.do_sheet(st, "") == ""
 
 
 def test_view_without_notes():

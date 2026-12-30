@@ -202,8 +202,11 @@ def do_fetch(url, progress=gr.Progress()):
     return str(wav), r.to_markdown()
 
 
+WAYS = ["꼼꼼히 (추천)", "빠르게"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다(separate.py)
+
+
 @job("트랙 분리")
-def do_separate(file, device="auto", progress=gr.Progress()):
+def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
     if not file:
         raise gr.Error("먼저 음원 파일을 올리거나 링크를 불러와 주세요.")
     if pick_device(device) == "cuda":
@@ -214,7 +217,7 @@ def do_separate(file, device="auto", progress=gr.Progress()):
         gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 output 폴더의 오래된 작업을 정리해 주세요.")
     out = _new_dir(Path(file).stem)
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device,
+        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None,
                                      progress=lambda f, m: progress(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))
@@ -397,6 +400,7 @@ def _shape(state) -> dict:
             "auto": (load_score(state["stems"], state["dir"]) or {}).get("auto") or {}}
 
 
+SHEET_VERSION = 1  # 악보 자료의 모양이 바뀌면 올린다
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
@@ -458,6 +462,46 @@ def do_mix_tracks(state, ask):
         traceback.print_exc()
         return fail("섞지 못했어요. 트랙이 바뀌었으면 잠시 뒤 다시 눌러 주세요.")
     return json.dumps(reply | {"url": file_url(out), "top": _meters.get(out.name)}, ensure_ascii=False)
+
+
+@awake
+def do_sheet(state, ask):
+    """오선 악보로 그릴 자료를 파일로 만들어 주소를 준다. 내보내는 악보(MusicXML)와 같은 음표·같은 격자다."""
+    try:
+        want = json.loads(ask)
+        folder, tracks = str(want["dir"]), [str(t) for t in want["tracks"]]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    reply = {"dir": folder, "key": want.get("key"), "n": want.get("n")}
+    fail = lambda m: json.dumps(reply | {"error": m}, ensure_ascii=False)  # noqa: E731
+    stems = (state or {}).get("stems") or {}
+    if Path((state or {}).get("dir", "")).name != folder or not set(tracks) <= set(stems):
+        return fail("트랙이 바뀌었어요. 악보를 닫았다가 다시 펼쳐 주세요.")
+    try:
+        score = load_score(stems, state["dir"])
+        if not score or len(score.get("beats") or []) <= 2:
+            return fail("이 곡은 박자를 찾지 못해 오선 악보를 만들 수 없어요.")
+        tracks = [t for t in score["tracks"] if t in tracks]
+        sign = f"{SHEET_VERSION}|{score_rev(state['dir'])}|{tracks}|{_names(state)}"
+        out = Path(state["dir"]) / "stems" / "listen" / "sheet" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.json"
+        if not out.is_file():
+            from .notation import build
+            notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
+            if not notes:
+                return fail("고른 트랙에 음표가 없어요.")
+            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), grid=12)
+            names = _names(state)
+            for p in sheet["parts"]:
+                p["name"] = _short(p["track"], names)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(f".{threading.get_ident()}.part")  # 두 화면이 함께 만들어도 섞이지 않게
+            tmp.write_text(json.dumps(sheet, ensure_ascii=False, default=lambda x: x.item()), encoding="utf-8")
+            os.replace(tmp, out)
+            tidy(out.parent, r"[0-9a-f]+\.json", out, 6)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        traceback.print_exc()
+        return fail("오선 악보를 만들지 못했어요. 새로고침한 뒤 다시 펼쳐 주세요.")
+    return json.dumps(reply | {"url": file_url(out)}, ensure_ascii=False)
 
 
 def _db(a) -> float:
@@ -1217,7 +1261,8 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
         paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
         if len(score.get("beats") or []) > 2:
             from .notation import write_musicxml
-            sheet = neat(score) | {"notes": [n for n in neat(score)["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
+            sheet = neat(score)
+            sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
             paths.append(str(write_musicxml(sheet, out / "악보.musicxml", grid=12, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
@@ -1294,7 +1339,7 @@ def do_generate(caption, lyrics, dur, bpm, key, lang, steps, think, progress=gr.
 def do_gen_auto(path, progress=gr.Progress()):
     if not path:
         raise gr.Error("먼저 곡을 만들어 주세요.")
-    return [gr.update(value=path)] + do_separate(path, "auto", progress) + [gr.Tabs(selected=1)]
+    return [gr.update(value=path)] + do_separate(path, "auto", progress=progress) + [gr.Tabs(selected=1)]
 
 
 def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
@@ -1421,7 +1466,7 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             new_src = _new_upload(state, src_path)
             src = new_src or (state or {}).get("source") or src_path
             again = not new_src and state and state.get("raw")  # 이미 찾아 둔 소리가 있으면 구성만 바꾼다(다시 연 작업도)
-            out = None if again else do_separate(src, "auto", progress)
+            out = None if again else do_separate(src, "auto", progress=progress)
             st = state if again else out[0]
             note = ""
             if again and not s["keep"]:
@@ -1539,9 +1584,11 @@ def build() -> gr.Blocks:
                             url_btn = gr.Button("링크 불러오기", scale=1)
                         gr.Markdown(NOTICE, elem_classes="tt-small")
                         src_info = gr.Markdown()
+                        way = gr.Radio(WAYS, value=WAYS[0], label="나누는 방법")
                         sep_btn = gr.Button("트랙으로 나누기", variant="primary")
-                        gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드로 3분 곡에 1~2분, "
-                                    "없으면 곡 길이의 몇 배가 걸려요."
+                        gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드(RTX 2070 SUPER)로 3분 41초 곡에 "
+                                    "꼼꼼히는 9분 22초, 빠르게는 2분 27초가 걸렸어요. "
+                                    "그래픽카드가 없으면 늘 빠르게 나누고, 곡 길이의 몇 배가 걸려요."
                                     + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**"), elem_classes="tt-small")
                         with gr.Accordion("고급", open=False):
                             device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
@@ -1560,6 +1607,8 @@ def build() -> gr.Blocks:
                 merge_ask = gr.Textbox("", show_label=False, elem_id="tt-merge-ask", container=False)
                 mix_ask = gr.Textbox("", show_label=False, elem_id="tt-mix-ask", container=False)
                 mix_out = gr.Textbox("", show_label=False, elem_id="tt-mix-out", container=False)
+                sheet_ask = gr.Textbox("", show_label=False, elem_id="tt-sheet-ask", container=False)
+                sheet_out = gr.Textbox("", show_label=False, elem_id="tt-sheet-out", container=False)
                 save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
                 save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 midi_file = gr.File(show_label=False, file_types=[".mid", ".midi"], type="filepath", elem_id="tt-midi", container=False)
@@ -1687,7 +1736,7 @@ def build() -> gr.Blocks:
 
         # 1. 곡 열기
         url_btn.click(do_fetch, [url], [src, src_info])
-        opens(sep_btn.click(do_separate, [src, device], plan_outputs))
+        opens(sep_btn.click(do_separate, [src, device, way], plan_outputs))
         opens(reopen_btn.click(do_reopen, [recent, src], plan_outputs))
         opens(load_btn.click(do_load, [stem_files, src], plan_outputs))
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden", api_visibility="private")
@@ -1703,6 +1752,7 @@ def build() -> gr.Blocks:
         got_own = own_file.upload(do_own, [state, own_file], score_box)
         got_own.then(lambda: None, None, own_file, show_progress="hidden")
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)
+        sheet_ask.change(do_sheet, [state, sheet_ask], sheet_out, show_progress="hidden", concurrency_limit=2)
         save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
         gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")
         pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
