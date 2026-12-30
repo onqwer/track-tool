@@ -7,6 +7,7 @@
 값은 녹음된 드럼 음색으로 만든 시험 곡 3개로 정하고 다른 3개로 확인했다(docs/LOGIC_PLAN.md 5단계)."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,8 @@ def find_hits(parts: dict[str, np.ndarray], sr: int) -> dict[str, list[tuple[flo
         ok = loud[i] > usual * 10 ** (-QUIET / 20)
         for rival in {"toms": ("kick", "snare"), "snare": ("toms",)}.get(k, ()):
             if rival in feats:
-                ok &= loud[i] > feats[rival][1][i]
+                r = feats[rival][1]
+                ok &= loud[i] > r[np.minimum(i, len(r) - 1)]
         out[k] = [(round(j * HOP / sr, 3), round(float(np.clip(0.8 * loud[j] / usual, 0.05, 1)), 2)) for j in i[ok]]
     return out
 
@@ -68,8 +70,9 @@ def _raw(stems, track: str) -> dict[str, Path]:
     return {k: folder / f"{k}.flac" for k in PITCH if k not in stems and _readable(folder / f"{k}.flac")} if name == "drums" else {}
 
 
-def hits_in(stems) -> list[dict]:
-    """모든 드럼 트랙의 타점을 음표 자료로."""
+def hits_in(stems, score: dict | None = None) -> list[dict]:
+    """모든 드럼 트랙의 타점을 음표 자료로. score에 구간 편집이 있으면 원자료도 같은 자리로 옮겨 본다."""
+    from .arrange import render, runs_of
     notes = []
     for track in stems:
         parts = _raw(stems, track)
@@ -79,6 +82,8 @@ def hits_in(stems) -> list[dict]:
         for k, p in parts.items():
             a, sr = sf.read(str(p), dtype="float32", always_2d=True)
             x[k] = a.mean(1)
+            if (runs := runs_of(score or {}, track)) and p.suffix == ".flac":
+                x[k] = render(x[k][None], runs, sr)[0]
         for k, hits in find_hits(x, sr).items():
             for i, (s, v) in enumerate(hits):
                 e = min(s + 0.12, hits[i + 1][0]) if i + 1 < len(hits) else s + 0.12
@@ -123,7 +128,35 @@ def _keep(folder, part: np.ndarray, sr: int) -> str:
 _shapes: dict = {}
 
 
-def _wave(path, a: int, size: int) -> np.ndarray:
+_known: dict = {}
+
+
+def _runs(folder, track: str):
+    """구간을 고친 드럼이면 원자료를 지금 자리로 옮기는 목록."""
+    from .arrange import runs_of
+    p = Path(folder) / "score.json"
+    try:
+        key = (str(p), p.stat().st_mtime_ns)
+        if key not in _known:
+            score = json.loads(p.read_text(encoding="utf-8"))
+            _known.clear()
+            _known[key] = {k: score.get(k) for k in ("runs", "time")}
+        return runs_of(_known[key], track)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _wave(path, a: int, size: int, runs=None) -> np.ndarray:
+    if runs and str(path).endswith(".flac"):
+        from .arrange import part_of
+        lead = max(-a, 0)
+        out, at = np.zeros((2, size), np.float32), min(lead, size)
+        for s, n in part_of(runs, max(a, 0), size - at):
+            if s is not None:
+                x = _wave(path, s, n)
+                out[:, at:at + n] = x if len(x) == 2 else x[:1]
+            at += n
+        return out
     with sf.SoundFile(str(path)) as f:
         f.seek(min(max(a, 0), f.frames))
         x = f.read(max(size + min(a, 0), 0), dtype="float32", always_2d=True).T / (RAW_GAIN if str(path).endswith(".flac") else 1)
@@ -233,7 +266,8 @@ def _explain(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[
     key = hashlib.sha1(np.ascontiguousarray(audio[:, ::7]).tobytes() + repr(mine).encode()).hexdigest()
     if key not in _shapes:
         size = audio.shape[1]
-        raws = {k: _wave(p, 0, size) for k, p in _raw(stems, track).items()}
+        runs = _runs(folder, track)
+        raws = {k: _wave(p, 0, size, runs) for k, p in _raw(stems, track).items()}
         _shapes.clear()  # 곡 하나치만 둔다
         _shapes[key] = _fit(base, raws, notes, track, sr)
     return _shapes[key]
@@ -266,7 +300,8 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
                 rest = 0.0  # 훨씬 큰 킥·스네어와 겹친 때 남은 소리는 거의 그쪽 것이다
         if len(parts) > 1:
             F = lambda x: librosa.stft(x, n_fft=NFFT, hop_length=STEP)  # noqa: E731
-            power = {k: (np.abs(F(_wave(p, a, y.shape[1]))) ** 2).mean(0) for k, p in parts.items()}
+            runs = _runs(folder, track)
+            power = {k: (np.abs(F(_wave(p, a, y.shape[1], runs))) ** 2).mean(0) for k, p in parts.items()}
             y = librosa.istft(F(y) * (power[own] / (sum(power.values()) + 1e-12)), hop_length=STEP, n_fft=NFFT, length=y.shape[1])
     else:
         y = cut(audio)

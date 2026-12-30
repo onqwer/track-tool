@@ -1210,8 +1210,63 @@ def test_hat_kinds():
         assert off < -10, (k, round(float(off), 1))
 
 
+def test_parts():
+    """구간 편집(8단계)을 화면 명령으로: 빼기·붙이기·표시·되돌리기, 트랙 구성을 바꿔도 이어짐, 완성본에 들어감."""
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    from test_auto_fetch import make_song
+    song = str(make_song(TMP / "part_song.wav", 16.0))
+    st = app.do_separate(song)[0]
+    d = Path(st["dir"])
+    n = load_audio(next(iter(st["stems"].values())))[0].shape[1]
+    S._save({"notes": [{"t": "bass", "s": i * 1.0, "e": i + .8, "p": 45, "v": .7} for i in range(16)], "maybe": [], "peaks": {}, "seconds": 16, "beats": [i * .5 for i in range(32)], "bar": 0,
+             "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    do = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
+    raw = lambda: {k: Path(p).read_bytes() for k, p in st["stems"].items()}  # noqa: E731
+    start = raw()
+    do("part", kind="cut", s=4, e=8, tracks=None)
+    assert all(load_audio(p)[0].shape[1] == n - 4 * SR for p in st["stems"].values()) and S.load_score(st["stems"], d)["seconds"] == 12
+    do("marks", marks=[{"s": 2, "n": "후렴"}]), do("part", kind="repeat", s=0, e=4, tracks=["bass"], times=1)
+    assert app.session.next_steps(st["stems"], d)[0] == "note"
+    page = do("undo")["value"]
+    assert "tt-score" in page and S.load_score(st["stems"], d)["marks"] == [{"s": 2, "n": "후렴"}]
+    for bad in ({"kind": "cut", "s": 0, "e": 12, "tracks": None}, {"kind": "??", "s": 0, "e": 2, "tracks": None}, {"kind": "cut", "s": 0, "e": 2, "tracks": ["없음"]}, {"s": 0}):
+        try:
+            do("part", **bad)
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+    # 들리는 소리와 완성본도 짧아진다
+    out = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {k: [1, 0, False, False, ""] for k in st["stems"]}, "clip": [0, 12]})))
+    assert "error" not in out
+    files = app.do_export(st, 0, 0, 0, 0, 0, 1.0, app.LEVELS[1], "wav", None, 0, False, True, False, *[0, 0, False, False] * app.MAX_TRACKS)[2]["value"]
+    assert load_audio(next(f for f in files if f.endswith("mix.wav")))[0].shape[1] == n - 4 * SR
+    # 트랙 구성을 바꿔도 곡 전체에 한 편집은 남는다. 모두 더하면 편집한 원곡이다
+    kept = sum(load_audio(p)[0] for p in st["stems"].values())
+    app.do_replan(st, ["bass"])
+    again = sum(load_audio(p)[0] for p in st["stems"].values())
+    assert set(st["stems"]) == {"bass", "other"} and again.shape == kept.shape and np.abs(again - kept).max() < 1e-4
+    st2 = app.do_separate(song)[0]
+    assert {k: Path(p).read_bytes()[100:] for k, p in st2["stems"].items()} == {k: v[100:] for k, v in start.items()}
+
+
 if __name__ == "__main__":
-    for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
-        fn()
-        print("통과:", fn.__name__)
+    import traceback
+    bad, skipped = [], []
+    for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:  # 하나가 실패해도 끝까지 돌리고 모아서 보여 준다
+        try:
+            fn()
+            print("통과:", fn.__name__)
+        except Exception as e:
+            if "음표 분석 기능이 설치되지" in traceback.format_exc():
+                skipped.append(fn.__name__)
+                print("건너뜀(음표 찾기 미설치):", fn.__name__)
+                continue
+            bad.append(fn.__name__)
+            traceback.print_exc()
+            print("실패:", fn.__name__, e)
+    if skipped:
+        print(f"\n건너뛴 테스트 {len(skipped)}개: {', '.join(skipped)}")
+    if bad:
+        sys.exit(f"\n실패 {len(bad)}개: {', '.join(bad)}")
     print("\n모든 테스트 통과.")

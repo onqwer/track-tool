@@ -75,6 +75,10 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-hint { font-size: 13px; color: var(--body-text-color-subdued); }
 .tt-score .tt-more summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
 .tt-score .tt-more b { font-size: 13px; min-width: 6em; }
+.tt-score .tt-more button:disabled { opacity: .45; }
+.tt-score .tt-marks { display: flex; flex-wrap: wrap; gap: 4px; }
+.tt-score .tt-range, .tt-score .tt-clip span { font-size: 13px; }
+.tt-score input[data-mark] { min-height: 40px; width: 11em; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-color-primary); background: var(--input-background-fill); color: var(--body-text-color); font-size: 16px; }
 .tt-score .tt-roll { position: relative; overflow-x: auto; overflow-y: hidden; background: #111827; touch-action: pan-x pan-y; }
 .tt-score .tt-roll:focus-visible { outline: 2px solid #f97316; }
 .tt-score .tt-roll.tt-boxing { touch-action: none; overscroll-behavior: contain; cursor: crosshair; }

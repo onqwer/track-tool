@@ -39,6 +39,7 @@ from .mega import ModelError, free_gpu, has_model
 from .play import KINDS, PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
 from .pick import PART_KO, pick_sound
+from .arrange import again, edit_part, find_sections, set_marks
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
@@ -212,6 +213,7 @@ def do_replan(state, keep):
     stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
     mark_kept(state["stats"], stems)
     state["stems"] = {k: str(v) for k, v in stems.items()}
+    again(state["stems"], state["dir"])  # 곡 전체에 한 구간 편집은 새 트랙에도 똑같이
     session.reset(state["dir"], keep_made(state["stems"], state["dir"], MAX_TRACKS - len(stems)))
     return _after_load(state) + _plan_updates(state)
 
@@ -446,7 +448,25 @@ def do_change_notes(state, ids, how):
     """고른 음의 높이·위치·길이·세기를 바꾼다. 그 음의 소리만 원본에서 떼어 바꾸고 나머지는 그대로 둔다."""
     num = lambda k, top: min(max(float(how.get(k) or 0), -top), top)  # noqa: E731
     change_notes(state["stems"], state["dir"], ids, up=round(num("up", 48)), later=num("later", 3600), longer=num("longer", 60),
-                 louder=num("louder", 24), snap=round(num("snap", 8)), legato=bool(how.get("legato")))
+                 louder=num("louder", 24), snap=round(num("snap", 8)), legato=bool(how.get("legato")), swing=bool(how.get("swing")))
+    return _score_view(state)
+
+
+@job("구간 고치기")
+def do_part(state, how):
+    """구간 빼기·되풀이·복사·옮기기·빈 자리. tracks가 있으면 그 트랙만, 없으면 곡 전체."""
+    names = how.get("tracks")
+    edit_part(state["stems"], state["dir"], str(how["kind"]), float(how["s"]), float(how["e"]), float(how.get("at") or 0), int(how.get("times") or 1),
+              None if names is None else [str(k) for k in names])
+    return _score_view(state)
+
+
+@job("구간 표시")
+def do_marks(state, how):
+    marks = how.get("marks")
+    if marks is None:
+        marks = find_sections(load_score(state["stems"], state["dir"]))
+    set_marks(state["stems"], state["dir"], marks)
     return _score_view(state)
 
 
@@ -529,7 +549,8 @@ LOOKS = {"rename", "color", "up", "down"}  # 보이는 것만 바뀌어 노트�
 
 
 def _controls_in(state, controls) -> None:
-    _remember(state, {k: controls[i * 4: i * 4 + 4] for i, k in enumerate(state["stems"])})
+    if len(state["stems"]) * 4 <= len(controls):  # 화면에 칸이 있는 만큼만 받을 수 있다
+        _remember(state, {k: controls[i * 4: i * 4 + 4] for i, k in enumerate(state["stems"])})
 
 
 def _tracks_changed(state):
@@ -600,14 +621,14 @@ _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고
 
 
 def do_note_cmd(state, ask):
-    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
+    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
         want = json.loads(ask)
         op, ids, to = want["op"], [int(i) for i in want.get("ids") or []], want.get("to")
         same = want["dir"] == Path(state["dir"]).name
-        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean") or (op in ("move", "add") and not isinstance(to, str)):
+        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks") or (op in ("move", "add") and not isinstance(to, str)):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
@@ -620,6 +641,8 @@ def do_note_cmd(state, ask):
         try:
             if op in ("undo", "redo", "clean"):
                 return {"undo": do_undo_notes, "redo": do_redo_notes, "clean": do_clean}[op](state)
+            if op in ("part", "marks"):
+                return (do_part if op == "part" else do_marks)(state, want)
             if op == "edit":
                 return do_change_notes(state, ids, want)
             if op == "add":

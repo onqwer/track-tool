@@ -1,0 +1,317 @@
+"""구간 편집: 곡 전체나 고른 트랙의 한 구간을 빼고, 되풀이하고, 복사해 붙이고, 옮긴다.
+
+편집은 "원래 소리의 몇 번째 샘플부터 몇 개를 차례로 놓는가"라는 목록 [(시작 | None, 길이)]로 정한다. None은 무음이다.
+그 목록 하나로 소리·음표·박·화음·표시를 함께 옮기므로 서로 어긋나지 않는다. 이어지는 조각은 비트까지 그대로 옮기고,
+끊긴 이음매만 FADE초 겹친다. 겹치는 곳은 이음매 앞쪽이라 새 구간의 첫소리(치는 순간)는 깎이지 않는다."""
+from __future__ import annotations
+
+import json
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from .audio_io import load_audio, save_audio, to_stereo
+
+FADE = 0.005
+EDGE = 0.002    # 박·음표 시각은 0.001초로 반올림되어 있어, 경계에 걸친 것은 이만큼 너그럽게 본다
+EARLY = 0.06    # 구간보다 이만큼 먼저 시작한 음까지는 그 구간의 음으로 본다(사람은 박보다 조금 먼저 치기도 한다)
+SPARE = 500     # 구간을 고친 뒤에도 남겨 둘 디스크(MB)
+Runs = list[tuple[int | None, int]]
+
+
+def tidy_runs(runs) -> Runs:
+    """길이 0인 조각을 버리고 이어지는 조각을 하나로."""
+    out: Runs = []
+    for s, n in runs:
+        if n <= 0:
+            continue
+        if out and (out[-1][0] is None) == (s is None) and (s is None or out[-1][0] + out[-1][1] == s):
+            out[-1] = (out[-1][0], out[-1][1] + n)
+        else:
+            out.append((s, n))
+    return out
+
+
+def part_of(runs: Runs, a: int, n: int) -> Runs:
+    """runs가 만든 소리에서 a부터 n개. 끝을 넘으면 무음."""
+    out, at, end = [], 0, a + n
+    for s, m in runs:
+        lo, hi = max(a, at), min(end, at + m)
+        if hi > lo:
+            out.append((None if s is None else s + lo - at, hi - lo))
+        at += m
+    return out + [(None, end - max(at, a))] if end > at else out
+
+
+def compose(old: Runs, new: Runs) -> Runs:
+    """old로 만든 소리를 다시 new로 고친 결과를 처음 소리에서 곧바로 만드는 목록."""
+    return tidy_runs(x for s, n in new for x in ([(None, n)] if s is None else part_of(old, s, n)))
+
+
+def plan(op: str, n: int, a: int, b: int, at: int = 0, times: int = 1, whole: bool = True) -> Runs:
+    """길이 n인 소리의 [a, b)에 op를 한 목록. whole이면 곡 전체(길이가 바뀜), 아니면 트랙만(길이 그대로, 놓는 자리를 덮어씀)."""
+    size, all_ = b - a, [(0, n)]
+    if op == "cut":
+        return tidy_runs(part_of(all_, 0, a) + ([] if whole else [(None, size)]) + part_of(all_, b, n - b))
+    if op == "blank":  # 구간 앞에 그 길이만큼 빈 자리
+        return tidy_runs(part_of(all_, 0, a) + [(None, size)] + part_of(all_, a, n - a))
+    if op == "repeat":
+        op, at = "copy", b
+    if op not in ("copy", "move"):
+        raise ValueError("알 수 없는 구간 편집이에요.")
+    piece = [(a, size)] * times
+    if whole:
+        if op == "copy":
+            return tidy_runs(part_of(all_, 0, at) + piece + part_of(all_, at, n - at))
+        if a < at < b:
+            raise ValueError("옮길 구간 안으로는 옮길 수 없어요.")
+        rest = plan("cut", n, a, b)
+        to = at if at <= a else at - size
+        return tidy_runs(part_of(rest, 0, to) + piece + part_of(rest, to, n - size - to))
+    base = plan("cut", n, a, b, whole=False) if op == "move" else all_
+    end = min(at + size * times, n)
+    return tidy_runs(part_of(base, 0, at) + part_of(piece, 0, end - at) + part_of(base, end, n - end))
+
+
+def render(x: np.ndarray, runs: Runs, sr: int) -> np.ndarray:
+    """목록대로 이어 붙인 소리. x는 (채널, 샘플)."""
+    n, out, at, f = x.shape[1], np.zeros((x.shape[0], sum(m for _, m in runs)), np.float32), 0, int(FADE * sr)
+    for i, (s, m) in enumerate(runs):
+        if s is not None:
+            out[:, at:at + m] = x[:, s:s + m]
+        end = at + m
+        nxt = runs[i + 1][0] if i + 1 < len(runs) else -1
+        if nxt == -1:
+            if s is not None and s + m < n:  # 곡의 새 끝
+                k = min(f, m)
+                out[:, end - k:end] *= _down(k)
+        else:
+            k = min(f, m)
+            out[:, end - k:end] *= _down(k)
+            if nxt is not None:
+                lead = x[:, max(nxt - k, 0):nxt]
+                if lead.shape[1]:
+                    out[:, end - lead.shape[1]:end] += lead * (1 - _down(k))[k - lead.shape[1]:]
+        at = end
+    if runs and runs[0][0]:  # 곡의 새 처음: 치는 순간을 깎지 않게 아주 짧게
+        k = min(int(0.001 * sr), out.shape[1])
+        out[:, :k] *= 1 - _down(k)
+    return out
+
+
+def _down(k: int) -> np.ndarray:
+    return (0.5 + 0.5 * np.cos(np.pi * (np.arange(k) + 0.5) / max(k, 1))).astype(np.float32)
+
+
+def _pieces(runs: Runs, sr: int):
+    """(원래 시작 | None, 길이, 새 시작) — 모두 초."""
+    at = 0
+    for s, m in runs:
+        yield (None if s is None else s / sr), m / sr, at / sr
+        at += m
+
+
+def move_points(times, runs: Runs, sr: int) -> list[tuple[float, int]]:
+    """시각들 → [(새 시각, 원래 번호)]"""
+    return [(to + t - s, i) for s, m, to in _pieces(runs, sr) if s is not None
+            for i, t in enumerate(times) if s - EDGE <= t < s + m - EDGE]
+
+
+def move_notes(notes: list[dict], runs: Runs, sr: int, clip=None) -> list[dict]:
+    """음표들을 목록대로. 시작이 잘려 나간 음은 버리고(다시 친 음이 아니다), 끝이 잘린 음은 짧아진다.
+    clip(음표)는 옮긴 드럼 타격의 조각 길이(초): 조각이 온전히 남지 않으면 조각 정보를 버린다."""
+    out = []
+    for s, m, to in _pieces(runs, sr):
+        if s is None:
+            continue
+        for n in notes:
+            late = n["s"] - s
+            if not -EARLY < late < m - (EARLY if s + m < n["e"] else EDGE):
+                continue
+            a, e = max(late, 0.0), min(n["e"] - s, m)
+            if e - a < 0.02:
+                continue
+            new = {**n, "s": round(to + a, 3), "e": round(to + e, 3)}
+            if n.get("w") and clip and (late < 0.02 or late + clip(n) > m - FADE):
+                new.pop("w")
+            out.append(new)
+    return sorted(out, key=lambda n: (n["s"], n["p"]))
+
+
+def move_chords(chords: list[dict], runs: Runs, sr: int) -> list[dict]:
+    out: list[dict] = []
+    for s, m, to in _pieces(runs, sr):
+        for c in chords if s is not None else ():
+            a, e = max(c["s"], s), min(c["e"], s + m)
+            if e - a < 0.05:
+                continue
+            a, e = round(to + a - s, 3), round(to + e - s, 3)
+            if out and out[-1]["n"] == c["n"] and abs(out[-1]["e"] - a) < EDGE:
+                out[-1]["e"] = e
+            else:
+                out.append({**c, "s": a, "e": e})
+    return out
+
+
+def move_beats(beats: list[float], bar: int, runs: Runs, sr: int) -> tuple[list[float], int]:
+    """(박, 마디 첫 박 번호). 빈 자리에는 곡의 빠르기로 박을 채운다. 마디 줄은 가장 많은 첫 박이 제자리에 오게 한다."""
+    if len(beats) < 2:
+        return [round(t, 3) for t, _ in move_points(beats, runs, sr)], bar
+    step = float(np.median(np.diff(beats)))
+    got = [(t, (i - bar) % 4 == 0) for t, i in move_points(beats, runs, sr)]
+    for s, m, to in _pieces(runs, sr):
+        if s is None:
+            got += [(to + i * step, None) for i in range(int(round(m / step)))]
+    out: list[tuple] = []
+    for t, first in sorted(got, key=lambda x: x[0]):
+        if not out or t - out[-1][0] > 0.4 * step:
+            out.append((t, first))
+    votes = [sum(first is True for i, (_, first) in enumerate(out) if i % 4 == k) for k in range(4)]
+    return [round(t, 3) for t, _ in out], int(np.argmax(votes)) if any(votes) else 0
+
+
+def _length(stems) -> tuple[int, int]:
+    got = {(i.frames, i.samplerate) for i in (sf.info(str(p)) for p in stems.values())}
+    if len(got) != 1:
+        raise ValueError("길이나 샘플레이트가 다른 트랙이 섞여 있어서 구간을 고칠 수 없어요.")
+    return got.pop()
+
+
+def runs_of(score: dict, track: str) -> Runs | None:
+    """분리 원자료(raw)를 지금 트랙과 같은 시간으로 옮기는 목록. 구간을 고친 적이 없으면 None."""
+    got = (score.get("runs") or {}).get(track) or score.get("time")
+    return [(s, n) for s, n in got] if got else None
+
+
+def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float = 0.0, times: int = 1, names: list[str] | None = None) -> dict:
+    """[start, end)초를 고친다. names가 없으면 곡 전체(음표·박·화음·표시가 함께 움직인다), 있으면 그 트랙들만."""
+    from . import score as S
+    score = S._open(stems, folder)
+    n, sr = _length(stems)
+    a, b, to = (min(max(int(round(float(t) * sr)), 0), n) for t in (start, end, at))
+    if b - a < int(0.05 * sr):
+        raise ValueError("고칠 구간이 너무 짧아요. 반복 구간을 먼저 고르세요.")
+    whole, times = names is None, min(max(int(times), 1), 16)
+    on = list(stems) if whole else [k for k in stems if k in names]
+    if not on:
+        raise ValueError("구간을 고칠 트랙을 왼쪽에서 골라 주세요.")
+    if not whole and op == "blank":
+        raise ValueError("빈 자리는 곡 전체에만 넣을 수 있어요.")
+    if not whole and op in ("copy", "repeat") and (b if op == "repeat" else to) >= n:
+        raise ValueError("곡이 끝난 뒤에는 붙일 수 없어요.")
+    runs = plan(op, n, a, b, to, times, whole)
+    size = sum(m for _, m in runs)
+    if size < sr // 10:
+        raise ValueError("곡 전체를 뺄 수는 없어요.")
+    if size > 3600 * sr:
+        raise ValueError("한 시간이 넘는 곡은 만들 수 없어요.")
+    if runs == [(0, n)]:
+        raise ValueError("바뀌는 것이 없어요.")
+    if shutil.disk_usage(folder).free < (size * 8 * len(on)) + SPARE * 2 ** 20:
+        raise ValueError(f"PC의 디스크가 모자라요. {size * 8 * len(on) / 2 ** 30:.1f}GB가 필요해요.")
+    parts = {k: Path(str(stems[k]) + ".part") for k in on}
+
+    def work(k):
+        y = render(to_stereo(load_audio(stems[k])[0]), runs, sr)
+        save_audio(y, sr, parts[k], "float")
+        return S._peaks(y.mean(0), sr)
+    try:
+        with ThreadPoolExecutor(3) as ex:
+            score["peaks"].update(zip(on, ex.map(work, on)))
+        S._swap(stems, folder, parts)
+    finally:
+        for p in parts.values():
+            p.unlink(missing_ok=True)
+
+    def clip(note):
+        try:
+            i = sf.info(str(Path(folder) / "hits" / note["w"]))
+            return i.frames / i.samplerate
+        except (OSError, sf.LibsndfileError):
+            return 1e9
+    for key in ("notes", "maybe"):
+        old = score.get(key) or []
+        score[key] = [x for x in old if x["t"] not in on] + move_notes([x for x in old if x["t"] in on], runs, sr, clip)
+    was = {k: runs_of(score, k) or [(0, n)] for k in on}
+    if whole:
+        score["beats"], score["bar"] = move_beats(score["beats"], score["bar"], runs, sr)
+        for key in ("chords", "easy"):
+            score[key] = move_chords(score[key], runs, sr)
+        marks = score.get("marks") or []
+        score["marks"] = [{**marks[i], "s": round(t, 3)} for t, i in move_points([m["s"] for m in marks], runs, sr)]
+        score["seconds"] = round(size / sr, 3)
+        score["time"] = compose([(s, m) for s, m in score.get("time") or [(0, n)]], runs)
+        score["runs"] = {k: compose(was[k], runs) for k in score.get("runs") or {} if k in was}
+    else:
+        score["runs"] = {**(score.get("runs") or {}), **{k: compose(was[k], runs) for k in on}}
+    return S._save(score, stems, folder)
+
+
+def again(stems: dict, folder) -> dict | None:
+    """트랙 구성을 원자료에서 새로 만든 뒤, 곡 전체에 했던 구간 편집을 새 트랙에도 똑같이 한다."""
+    try:
+        old = json.loads((Path(folder) / "score.json").read_text(encoding="utf-8"))
+        runs = [(s, int(n)) for s, n in old.get("time") or []]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    if not runs:
+        return None
+    for p in stems.values():
+        x, sr = load_audio(p)
+        save_audio(render(to_stereo(x), runs, sr), sr, p, "float")
+    return old
+
+
+NAME = 24
+
+
+def set_marks(stems: dict, folder, marks: list[dict]) -> dict:
+    """표시(구간 이름)를 통째로 바꾼다. 소리는 그대로이고 되돌릴 수 있다."""
+    from . import score as S
+    score = S._open(stems, folder)
+    new = {}
+    for m in marks:
+        s, name = round(min(max(float(m["s"]), 0.0), score["seconds"]), 3), " ".join(str(m["n"]).split())[:NAME]
+        if name:
+            new[s] = {"s": s, "n": name}
+    S._swap(stems, folder, {})
+    score["marks"] = [new[s] for s in sorted(new)][:200]
+    return S._save(score, stems, folder)
+
+
+def find_sections(score: dict) -> list[dict]:
+    """화음 진행과 쉬는 트랙이 되풀이되는 모양으로 곡을 나눈 표시 후보. 같은 글자는 비슷한 구간이다(근사값: 여덟 마디씩 견준다)."""
+    beats, bar = score["beats"], score["bar"] % 4
+    firsts = list(range(bar, len(beats), 4))
+    if len(firsts) < 8 or not score["easy"]:
+        raise ValueError("박자나 화음을 찾지 못했거나 너무 짧은 곡이라 구간을 나눌 수 없어요.")
+    size = 8 if len(firsts) >= 24 else 4
+
+    def chord(t):
+        return next((c["n"] for c in score["easy"] if c["s"] <= t < c["e"]), "")
+    names = [chord(t + 0.05) for t in beats]
+    peaks = {k: np.array(v, float) for k, v in score["peaks"].items() if len(v) > 1}
+
+    def busy(i, j):
+        a, b = beats[i], beats[j] if j < len(beats) else score["seconds"]
+        cut = lambda v: v[int(a / score["seconds"] * len(v)):max(int(b / score["seconds"] * len(v)), 1)]  # noqa: E731
+        return np.array([float(np.mean(cut(v))) / 100 if cut(v).size else 0 for v in peaks.values()])
+    blocks, marks = [], []
+    for x in range(0, len(firsts), size):
+        i, j = firsts[x], firsts[x + size] if x + size < len(firsts) else len(beats)
+        now, loud = names[i:j], busy(i, j)
+        found = None
+        for label, seq, level in blocks:
+            m = min(len(seq), len(now))
+            if m >= 8 and np.mean([p == q for p, q in zip(seq, now)]) >= 0.7 and np.abs(level - loud).max(initial=0) < 0.15:
+                found = label
+                break
+        if found is None:
+            found = chr(65 + min(len({b[0] for b in blocks}), 25))
+        blocks.append((found, now, loud))
+        if not marks or marks[-1]["n"] != found:
+            marks.append({"s": round(beats[i] if x else 0.0, 3), "n": found})
+    return marks

@@ -27,6 +27,7 @@ VERSION = 3
 FILE = "score.json"
 PLAIN = "view.json"   # 음표를 만들기 전에 보여 줄 파형만 든 자료
 UNDO, UNDO_MB = 10, 500  # 되돌릴 수 있는 횟수와 그동안 둘 예전 트랙 파일의 한도(MB)
+UNDO_MOST = 1500      # 곡 전체를 고치면 한 번에 수백 MB라, 이보다 많으면 마지막 하나만 남긴다(MB)
 UNPITCHED = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "tambourine", "triangle", "timpani", "wind-chimes"}
 VOICES = {"vocals", "lead-vocal", "back-vocal"}
 COPY = re.compile(r"-copy\d+$")  # 복제한 트랙 이름의 꼬리
@@ -272,12 +273,12 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             notes, maybe = fix(notes, song, judge(song))
     report(0.96, "드럼 타점 찾는 중")
     from .drums import hits_in
-    notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}) + carried["notes"]
+    notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried) + carried["notes"]
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
     return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, "made": carried["made"]}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
 
 
 def _carry(stems, folder) -> tuple[set[str], dict]:
@@ -288,7 +289,9 @@ def _carry(stems, folder) -> tuple[set[str], dict]:
         sig = dict(old["sig"][1:])
         made = [k for k in old.get("made", []) if k in stems]
         kept = {*made, *(k for k in stems if COPY.search(k) and sig.get(k) == os.stat(stems[k]).st_mtime_ns)}
-        return kept, {"made": made, "notes": [n for n in old["notes"] if n["t"] in kept]}
+        same = {k for k in stems if sig.get(k) == os.stat(stems[k]).st_mtime_ns}
+        return kept, {"made": made, "notes": [n for n in old["notes"] if n["t"] in kept], "time": old.get("time"), "marks": old.get("marks"),
+                      "runs": {k: v for k, v in (old.get("runs") or {}).items() if k in same}}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return set(), {"made": [], "notes": []}
 
@@ -507,8 +510,8 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
 
 
 def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], up: int = 0, later: float = 0.0,
-                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False) -> dict:
-    """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤).
+                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False, swing: bool = False) -> dict:
+    """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤). swing이면 둘째 자리를 셋잇단만큼 늦춘다.
     legato는 같은 트랙의 다음 음이 시작할 때까지로 길이를 맞춘다(빈틈은 잇고 겹침은 줄인다).
     원본에서 그 음의 소리만 떼어 내 바꾸고, 나머지 소리는 비트까지 그대로 둔다."""
     from .play import reshape
@@ -518,7 +521,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     chosen = sorted({i for i in ids if 0 <= i < len(score["notes"])})
     if not chosen:
         raise ValueError("바꿀 음표를 먼저 골라 주세요.")
-    grid = _grid(score["beats"], snap) if snap else None
+    grid = _grid(score["beats"], snap, swing) if snap else None
     if snap and grid is None:
         raise ValueError("박자를 찾지 못한 곡이라 맞출 수 없어요.")
     parts, fresh = {}, {}
@@ -554,7 +557,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                     after = [m["s"] for m in same if m["s"] > n["s"] + 0.05]
                     if not after or min(after) - n["s"] > 8:  # 뒤에 이을 음이 없다
                         continue
-                    size = min(after) - n["s"]
+                    size = max(min(after) - s, 0.05)  # 자리도 함께 옮겼으면 옮긴 자리부터 잰다
                 s = min(max(s, 0.0), end - 0.05)
                 new = {**n, "s": round(s, 3), "e": round(min(s + size, end), 3), "p": min(max(int(n["p"] + up), 0 if soft else 21), 127 if soft else 108),
                        "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
@@ -575,7 +578,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                     room[:, lo - left:hi - left] = part
                     rel = lambda m: {**m, "s": m["s"] - left / sr, "e": m["e"] - left / sr}  # noqa: E731
                     out[:, left:right] += reshape(room, rel(n), rel(new), sr) * gain
-            if soft:
+            if soft or not any(score["notes"][i]["t"] == k for i in fresh):  # 이을 음이 없어 하나도 바뀌지 않은 트랙은 두고 간다
                 continue
             parts[k] = Path(str(stems[k]) + ".part")
             save_audio(out, sr, parts[k], "float")
@@ -591,12 +594,12 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     return _save(score, stems, folder)
 
 
-def _grid(beats: list[float], parts: float) -> np.ndarray | None:
-    """박 사이를 parts로 나눈 자리들(초)."""
+def _grid(beats: list[float], parts: float, swing: bool = False) -> np.ndarray | None:
+    """박 사이를 parts로 나눈 자리들(초). swing이면 짝마다 뒤엣것이 2:1로 늦다."""
     if len(beats) < 2:
         return None
     b = np.array(beats)
-    return np.concatenate([b[:-1] + np.diff(b) * j / parts for j in range(int(parts))] + [b[-1:]])
+    return np.concatenate([b[:-1] + np.diff(b) * (j + (1 / 3 if swing and j % 2 else 0)) / parts for j in range(int(parts))] + [b[-1:]])
 
 
 def add_note(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, track: str, start: float, pitch: int, length: float) -> dict:
@@ -706,9 +709,9 @@ def _swap(stems, folder, parts: dict[str, Path | None]) -> None:
         shutil.rmtree(d, ignore_errors=True)
         raise
     room = UNDO_MB * 2 ** 20
-    for i, x in enumerate(reversed(_undo_dirs(folder))):  # 새것부터 본다. 3번은 늘 남긴다
+    for i, x in enumerate(reversed(_undo_dirs(folder))):  # 새것부터 본다. 3번은 되도록 남긴다
         room -= sum(f.stat().st_size for f in x.iterdir())
-        if i >= UNDO or (i >= 3 and room < 0):
+        if i >= UNDO or (i >= 3 and room < 0) or (i and room < (UNDO_MB - UNDO_MOST) * 2 ** 20):
             shutil.rmtree(x, ignore_errors=True)
     shutil.rmtree(folder / "redo", ignore_errors=True)  # 새로 고쳤으면 '다시 하기'할 것이 없다
     session.drop_redo(folder)
@@ -894,6 +897,8 @@ def copy_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
             p.unlink(missing_ok=True)
     score["notes"] += [{x: v for x, v in n.items() if x != "f"} | {"t": c} for c, k in new.items() for n in score["notes"] if n["t"] == k]
     made += [c for c, k in new.items() if k in made]
+    if score.get("runs"):
+        score["runs"].update({c: score["runs"][k] for c, k in new.items() if k in score["runs"]})
     left = dict(stems)
     stems.clear()
     for k, p in left.items():
