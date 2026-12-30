@@ -202,8 +202,11 @@ def do_fetch(url, progress=gr.Progress()):
     return str(wav), r.to_markdown()
 
 
+WAYS = ["꼼꼼히 (추천)", "빠르게"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다(separate.py)
+
+
 @job("트랙 분리")
-def do_separate(file, device="auto", progress=gr.Progress()):
+def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
     if not file:
         raise gr.Error("먼저 음원 파일을 올리거나 링크를 불러와 주세요.")
     if pick_device(device) == "cuda":
@@ -214,7 +217,7 @@ def do_separate(file, device="auto", progress=gr.Progress()):
         gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 output 폴더의 오래된 작업을 정리해 주세요.")
     out = _new_dir(Path(file).stem)
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device,
+        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None,
                                      progress=lambda f, m: progress(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))
@@ -1336,7 +1339,7 @@ def do_generate(caption, lyrics, dur, bpm, key, lang, steps, think, progress=gr.
 def do_gen_auto(path, progress=gr.Progress()):
     if not path:
         raise gr.Error("먼저 곡을 만들어 주세요.")
-    return [gr.update(value=path)] + do_separate(path, "auto", progress) + [gr.Tabs(selected=1)]
+    return [gr.update(value=path)] + do_separate(path, "auto", progress=progress) + [gr.Tabs(selected=1)]
 
 
 def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
@@ -1463,7 +1466,7 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             new_src = _new_upload(state, src_path)
             src = new_src or (state or {}).get("source") or src_path
             again = not new_src and state and state.get("raw")  # 이미 찾아 둔 소리가 있으면 구성만 바꾼다(다시 연 작업도)
-            out = None if again else do_separate(src, "auto", progress)
+            out = None if again else do_separate(src, "auto", progress=progress)
             st = state if again else out[0]
             note = ""
             if again and not s["keep"]:
@@ -1581,9 +1584,11 @@ def build() -> gr.Blocks:
                             url_btn = gr.Button("링크 불러오기", scale=1)
                         gr.Markdown(NOTICE, elem_classes="tt-small")
                         src_info = gr.Markdown()
+                        way = gr.Radio(WAYS, value=WAYS[0], label="나누는 방법")
                         sep_btn = gr.Button("트랙으로 나누기", variant="primary")
-                        gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드로 3분 곡에 1~2분, "
-                                    "없으면 곡 길이의 몇 배가 걸려요."
+                        gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드(RTX 2070 SUPER)로 3분 41초 곡에 "
+                                    "꼼꼼히는 9분 22초, 빠르게는 2분 27초가 걸렸어요. "
+                                    "그래픽카드가 없으면 늘 빠르게 나누고, 곡 길이의 몇 배가 걸려요."
                                     + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**"), elem_classes="tt-small")
                         with gr.Accordion("고급", open=False):
                             device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
@@ -1731,7 +1736,7 @@ def build() -> gr.Blocks:
 
         # 1. 곡 열기
         url_btn.click(do_fetch, [url], [src, src_info])
-        opens(sep_btn.click(do_separate, [src, device], plan_outputs))
+        opens(sep_btn.click(do_separate, [src, device, way], plan_outputs))
         opens(reopen_btn.click(do_reopen, [recent, src], plan_outputs))
         opens(load_btn.click(do_load, [stem_files, src], plan_outputs))
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden", api_visibility="private")

@@ -24,7 +24,8 @@ from fake_model import FakeModel  # noqa: E402
 
 SR = 44100
 _separate = app.separate
-app.separate = lambda file, out, **k: _separate(file, out, **k, model=FakeModel(), careful=False)  # 듣는 횟수는 test_auto_fetch가 본다
+app.separate = lambda file, out, **k: (ways.append(k.get("careful")), _separate(file, out, **{**k, "careful": False}, model=FakeModel()))[1]  # 듣는 횟수는 test_auto_fetch가 본다
+ways: list = []  # 화면이 고른 나누는 방법
 app.unload_model = lambda: None  # 테스트가 실제 Ollama를 건드리지 않게
 
 
@@ -57,6 +58,8 @@ def test_new_upload():
     """A곡을 분리한 뒤 B곡을 올리면 AI 대화는 B곡을 다뤄야 한다."""
     a, b = clicks(TMP / "a.wav", 100), clicks(TMP / "b.wav", 140)
     state = app.do_separate(a)[0]
+    app.do_separate(b, way=app.WAYS[1])
+    assert ways[-2:] == [None, False], ways
     app._song_info(state)
     bpm_a = state["bpm"]
     fake_ai(ANALYZE)
