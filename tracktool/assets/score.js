@@ -20,7 +20,7 @@
     try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; return; }
     if (!root.isConnected) return;  // 받는 사이에 또 새로 그렸다
     // 위: 듣기와 재생(넘겨도 화면에 붙어 있다) / 가운데: 악보 / 아래: 음표를 고르면 나오는 편집 줄
-    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-now"></span>
+    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button></span><span class="tt-now"></span>
         <span class="tt-right"><button data-a="out" aria-label="축소" title="축소 (-)">−</button><button data-a="in" aria-label="확대" title="확대 (+)">+</button><button
         data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button></span></div>
       <div class="tt-mix" role="status"></div></div>
@@ -272,10 +272,20 @@
     const fail = s => { mixing = hold = false; face(); say(s); };
     const say = s => { $(".tt-mix").textContent = s; };
     // 숨은 조절값(#tt-knobs)이 곧 재생·내보내기 소리다. 왼쪽 트랙 칸과 조정 칸, AI 대화가 모두 이 값을 바꾼다
+    // 원본 재생: 악기로 바꾼 트랙도 원래 소리로 들어 본다. 듣는 소리만 바뀌고 고른 악기와 내보내기는 그대로다
+    let raw = false;
+    const swapped = () => lanes.filter(l => voices[l.t] && !l.made);
+    const showAB = () => {
+      const on = swapped(); if (!on.length) raw = false;
+      $(".tt-ab").hidden = !on.length;
+      $('[data-a="hearraw"]').setAttribute("aria-pressed", raw); $('[data-a="hearplay"]').setAttribute("aria-pressed", !raw);
+      heads.forEach((x, i) => { const v = lanes[i].made || !raw ? voices[conf.tracks[i]] : ""; x.voice.hidden = !v; if (v) x.voice.textContent = "♪ " + (v.startsWith("hits:") ? "타격 바꿈" : voiceName(v)); });
+    };
+    const voiceName = v => { for (const [, ks] of conf.kinds) if (ks[v]) return ks[v]; return "악기"; };
     const knob = (k, i) => document.querySelector(`#tt-${k}-${i} input[type=${k === "gain" || k === "pan" ? "number" : "checkbox"}]`);
     const setting = i => { const n = k => +(knob(k, i) || {}).value || 0, b = k => !!(knob(k, i) || {}).checked; return [n("gain"), n("pan"), b("mute"), b("solo")]; };
     let told = JSON.stringify(voices);  // PC가 알고 있는 값
-    // 소리 나는 시간 가운데 음표가 있는 비율. 나머지 시간에는 원래 소리가 나온다
+    // 소리 나는 시간 가운데 음표가 있는 비율. 악기로 바꾸면 나머지 시간은 조용하다
     const cover = lanes.map(l => {
       const pk = D.peaks[l.t] || [], step = D.seconds / pk.length; let all = 0, hit = 0;
       pk.forEach((v, i) => { if (v < 1) return; all++; const t = (i + 0.5) * step; if (l.ns.some(n => n.s <= t && t <= n.e)) hit++; });
@@ -326,22 +336,23 @@
     let turn = 0;
     const refresh = async () => {
       if (!root.isConnected) return;
-      const clip = loop.on ? [loop.s, loop.e] : null, set = values(), key = JSON.stringify([conf.tracks.map(t => set[t]), clip]), my = ++turn;
-      save();
+      const clip = loop.on ? [loop.s, loop.e] : null, set = values(), my = ++turn;
+      save(); showAB();
+      const key = JSON.stringify([conf.tracks.map(t => set[t]), clip, raw]), plays = t => set[t][4] && !(raw && !conf.made.includes(t));
       const solo = conf.tracks.filter(t => set[t][3]), on = solo.length ? solo : conf.tracks.filter(t => !set[t][2]);
       heard = new Set(on);
       show(solo.length);
       draw(); say("");
       if (!on.length) { au.pause(); return fail("모든 트랙이 꺼져 있어요."); }
-      if (!clip && on.length === conf.tracks.length && on.every(t => !set[t][0] && !set[t][1] && !set[t][4] && !fxOn(t) && !auto[t]) && told === JSON.stringify(voices)) { meter(null, set, on); return load(conf.mix); }
+      if (!clip && on.length === conf.tracks.length && on.every(t => !set[t][0] && !set[t][1] && !plays(t) && !fxOn(t) && !auto[t]) && (raw || told === JSON.stringify(voices))) { meter(null, set, on); return load(conf.mix); }
       if (!mixes[key]) {
         wait();
         await new Promise(r => setTimeout(r, 350));  // 막대를 끄는 동안에는 기다린다
         if (my !== turn) return;
         const ask = document.querySelector("#tt-mix-ask textarea, #tt-mix-ask input"), out = document.querySelector("#tt-mix-out textarea, #tt-mix-out input");
         if (!ask || !out) return fail("소리를 바꾸려면 새로고침해 주세요.");
-        say(clip ? "반복할 구간을 만드는 중…" : on.some(t => set[t][4]) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
-        ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, quick: matchMedia("(pointer: fine)").matches, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+        say(clip ? "반복할 구간을 만드는 중…" : on.some(plays) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
+        ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, raw, quick: matchMedia("(pointer: fine)").matches, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
         for (let i = 0; i < 1500 && !mixes[key]; i++) {
           await new Promise(r => setTimeout(r, 200));
           if (my !== turn || !root.isConnected) return;  // 그사이 또 바꿨다
@@ -395,14 +406,14 @@
     const ids = () => conf.tracks.map((t, i) => i).filter(i => chosen.has(conf.tracks[i]));
     const heads = lanes.map((l, i) => {
       const h = document.createElement("div"); h.className = "tt-head1"; h.style.cssText = `height:${l.h}px;--c:${l.c}`;
-      h.innerHTML = '<button class="tt-nm" role="checkbox"></button><div><button data-k="mute">끄기</button><button data-k="solo">이것만</button></div><i class="tt-top1" title="가장 큰 순간의 크기(dB). 0을 넘으면 넘칩니다"></i>';
+      h.innerHTML = '<button class="tt-nm" role="checkbox"></button><div><button data-k="mute">끄기</button><button data-k="solo">이것만</button></div><i class="tt-by" hidden></i><i class="tt-top1" title="가장 큰 순간의 크기(dB). 0을 넘으면 넘칩니다"></i>';
       const [nm, mute, solo] = h.querySelectorAll("button");
       nm.textContent = l.label; nm.title = (conf.titles || {})[l.t] || l.label;
       const toggle = () => { chosen.has(l.t) ? chosen.delete(l.t) : chosen.add(l.t); choose(); };
       nm.onclick = toggle;
       [mute, solo].forEach(b => { b.setAttribute("aria-label", l.label + " " + b.textContent); b.onclick = () => { knob(b.dataset.k, i)?.click(); setTimeout(refresh); }; });
       $(".tt-heads").append(h);
-      return { h, nm, mute, solo, top: h.querySelector(".tt-top1") };
+      return { h, nm, mute, solo, voice: h.querySelector(".tt-by"), top: h.querySelector(".tt-top1") };
     });
     $(".tt-corner").style.height = HEAD + "px";
     const inputs = k => root.querySelectorAll(`.tt-adjust input[data-k="${k}"]`);
@@ -432,7 +443,7 @@
       sel.querySelectorAll('option[value^="kit"]').forEach(o => { o.hidden = o.disabled = !born; });
       $(".tt-name").hidden = on.length !== 1;
       if (on.length) { const n = $("[data-name]"), t = conf.tracks[on[0]]; if (n !== document.activeElement) n.value = conf.names[t] || ""; n.placeholder = lanes[on[0]].label; $("[data-color]").value = lanes[on[0]].c; }
-      $(".tt-cover").textContent = made.length ? made.map(i => `${lanes[i].label}: 소리 나는 시간의 ${cover[i]}%에 음표가 있어요`).join(" · ") + ". 음표가 없는 시간에는 원래 소리가 나와요."
+      $(".tt-cover").textContent = made.length ? made.map(i => `${lanes[i].label}: 소리 나는 시간의 ${cover[i]}%에 음표가 있어요`).join(" · ") + ". 악기는 음표만 연주하고 원래 소리는 섞지 않아요. 음표가 없는 시간은 조용해요."
         : on.length && !can.length && !on.some(i => lanes[i].drum) ? "음표가 없는 트랙이라 악기로 바꿀 수 없어요." : "";
       if (on.length) Object.keys(at).forEach(k => inputs(k).forEach(n => { if (n !== document.activeElement || n.type === "range") n.value = setting(on[0])[at[k]]; }));
     };
@@ -457,6 +468,7 @@
     $("[data-name]").onkeydown = e => { if (e.key === "Enter") e.target.blur(); };
     $("[data-color]").onchange = e => { const on = ids().map(i => conf.tracks[i]); if (on.length) join("color", on, { value: e.target.value }); };
     $('[data-k="voice"]').onchange = e => {
+      if (e.target.value) raw = false;  // 방금 고른 악기를 바로 들려준다
       const kit = e.target.value.startsWith("kit"), mine = ids().filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum && (lanes[i].made ? e.target.value : !kit));
       mine.filter(i => lanes[i].made && lanes[i].kit !== kit).forEach(i => { const l = lanes[i]; l.kit = kit; if (kit) { l.lo = Math.min(l.lo, 35); l.hi = Math.max(l.hi, 57); } }); unfold(); draw();
       mine.forEach(i => { if (e.target.value) voices[conf.tracks[i]] = e.target.value; else delete voices[conf.tracks[i]]; });
@@ -591,7 +603,9 @@
     const onRide = e => { if (!riding) return null; const [x, y] = spot(e), l = lanes.find(l => y >= l.y && y < l.y + l.h); if (!l || !chosen.has(l.t) || chosen.size !== 1) return null;
       const pts = ((auto[l.t] || {})[riding] || []).map(p => [...p]), far = matchMedia("(pointer: coarse)").matches ? 18 : 10; return { l, pts, x, y, i: pts.findIndex(([t, v]) => Math.hypot(t * px - x, rideY(l, riding, v) - y) < far) }; };
     Object.assign(parts, { rgain() { ride("gain"); }, rpan() { ride("pan"); }, rclear() { const l = lanes[ids()[0]]; if (l) putRide(l, []); }, fxoff() { ids().forEach(i => { fx[conf.tracks[i]] = {}; }); showFx(ids()); refresh(); } });
+    const hear = on => { if (raw === on || !swapped().length) return; raw = on; refresh(); keep(); };
     const does = {
+      hearraw() { hear(true); }, hearplay() { hear(false); },
       play() { follow = true; if (mixing) { hold = !hold; face(); } else au.paused ? go() : au.pause(); },
       stop() { hold = false; au.pause(); face(); seek(loop.on ? loop.s : 0); roll.scrollLeft = loop.on ? loop.s * px - 40 : 0; keep(); },
       loop() {
@@ -655,7 +669,7 @@
     roll.addEventListener("keydown", e => {
       const k = e.key, cmd = e.ctrlKey || e.metaKey, z = cmd && !e.shiftKey && k.toLowerCase() === "z", y = cmd && (k.toLowerCase() === "y" || e.shiftKey && k.toLowerCase() === "z");
       const all = () => { const on = ids().map(i => conf.tracks[i]); D.notes.forEach((n, i) => (!on.length || on.includes(n.t)) && picked.add(i)); tell(); };
-      const f = z ? does.undo : y ? does.redo : cmd && k.toLowerCase() === "a" ? all : e.ctrlKey || e.metaKey || e.altKey ? null : { " ": does.play, c: does.loop, C: does.loop, Escape: does.clear, "+": does.in, "=": does.in, "-": does.out,
+      const f = z ? does.undo : y ? does.redo : cmd && k.toLowerCase() === "a" ? all : e.ctrlKey || e.metaKey || e.altKey ? null : { " ": does.play, c: does.loop, C: does.loop, a: () => hear(!raw), A: () => hear(!raw), Escape: does.clear, "+": does.in, "=": does.in, "-": does.out,
         ArrowLeft: () => seek(au.currentTime - 2), ArrowRight: () => seek(au.currentTime + 2), Home: () => seek(0),
         ArrowUp: () => picked.size && does.up(), ArrowDown: () => picked.size && does.down(), Delete: () => picked.size && does.erase() }[k];
       if (f) { e.preventDefault(); f(); }
@@ -787,14 +801,14 @@
     $('[data-a="easy"]').textContent = easy ? "화음: 기본" : "화음: 자세히";
     el.src = conf.mix;
     if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); $('[data-a="loop"]').setAttribute("aria-pressed", loop.on); }
-    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-beats").open = !!old.beating; $(".tt-fx").open = !!old.shaping; riding = old.riding || null; showFx(ids()); $("[data-where]").value = old.some || "all"; }
+    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-beats").open = !!old.beating; $(".tt-fx").open = !!old.shaping; riding = old.riding || null; raw = !!old.raw; showFx(ids()); $("[data-where]").value = old.some || "all"; }
     unfold(); size(); range(); showChord(); refresh();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
     if (adding) { adding = false; does.add($('[data-a="add"]')); }
   }

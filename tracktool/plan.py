@@ -39,6 +39,7 @@ CHILDREN = {
     "wind": ["brass", "woodwind", "trumpet", "trombone", "french-horn", "tuba", "saxophone", "flute", "clarinet", "oboe",
              "bassoon", "harmonica"],
 }
+FOLDED = "드럼 트랙에 합쳐 둠"   # 모델이 드럼에서 빠뜨린 킥·하이햇 등. 자동으로 고를 때는 드럼 트랙 하나로 합친다
 SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
 # 세부가 서로 다른 악기인 묶음. 보컬·드럼의 세부는 한 연주의 부분이라 자동으로는 쪼개지 않는다
 NO_BASS = {"bass", "drums", "kick", "snare", "hh", "toms", "vocals", "lead-vocal", "back-vocal"}  # 베이스를 빼지 않는 트랙
@@ -97,7 +98,8 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
             why = (f"{STEM_KO.get(names[over], names[over])} 트랙과 겹치는 소리"
                    if over is not None and gram[i, over] > 0.5 * own[i] else "소리가 작음")
         rms = 10 * np.log10(max(own[i] / (2 * samples), 1e-18))
-        stats.append(StemStat(k, round(float(share), 4), round(float(active[i]), 3), round(float(rms), 1), i in kept, why))
+        fold = i in kept and PARENT.get(k) == "drums" and "drums" in names and names.index("drums") in kept
+        stats.append(StemStat(k, round(float(share), 4), round(float(active[i]), 3), round(float(rms), 1), i in kept and not fold, FOLDED if fold else why))
     return sorted(stats, key=lambda s: -s.share)
 
 
@@ -129,7 +131,12 @@ def load_stats(raw: dict[str, str | os.PathLike]) -> list[StemStat]:
     """남겨 둔 raw 트랙의 판단 표. 예전에 분리해서 표가 저장되지 않은 작업은 소리에서 다시 계산한다."""
     raw_dir = Path(next(iter(raw.values()))).parent
     try:
-        return [StemStat(**s) for s in json.loads((raw_dir / STATS_FILE).read_text(encoding="utf-8")) if s["name"] in raw]
+        stats = [StemStat(**s) for s in json.loads((raw_dir / STATS_FILE).read_text(encoding="utf-8")) if s["name"] in raw]
+        if any(s.name == "drums" and s.keep for s in stats):  # 0.19.0까지는 드럼과 킥을 함께 따로 두기도 했다
+            for s in stats:
+                if s.keep and PARENT.get(s.name) == "drums":
+                    s.keep, s.reason = False, FOLDED
+        return stats
     except (OSError, ValueError, TypeError, KeyError):
         pass
     names = list(raw)
@@ -210,6 +217,20 @@ def _grow(tracks: dict[str, np.ndarray], mix: np.ndarray) -> None:
             tracks[k] = tracks[k] * np.float32(min(size, MAX_GROW))
 
 
+def folded(stats: list[StemStat], keep) -> list[str]:
+    """드럼 트랙에 합칠 세부 드럼. 모델의 '드럼'에는 킥이 일부만 들어 있을 때가 많아(실제 녹음 50곡 가운데 12곡) 드럼만 들으면
+    킥이 빈다. 사용자가 킥을 따로 두겠다고 직접 골랐으면(keep에 있으면) 합치지 않는다."""
+    return [s.name for s in stats if s.reason == FOLDED and s.name not in keep] if "drums" in keep else []
+
+
+def fold_drums(tracks: dict[str, np.ndarray], parts: list[str]) -> None:
+    """parts를 드럼 트랙에 더한다(합은 그대로). 모든 보정이 끝난 뒤에 부른다: 먼저 합치면 돌려주기가 배우는 소리 모양이
+    뭉개져 덜 되찾는다(실제 녹음 짝수 25곡에서 드럼 10.37 → 10.10dB)."""
+    for k in parts:
+        if k in tracks:
+            tracks["drums"] = tracks["drums"] + tracks.pop(k)
+
+
 def _rivals(raw, tracks) -> dict[str, np.ndarray]:
     """따로 두지 않기로 한 악기. 그 소리는 다른 트랙에 주지 말고 '나머지'에 남겨야 한다."""
     family = {x for k in tracks for x in (k, PARENT.get(k), *CHILDREN.get(k, []), *CHILDREN.get(PARENT.get(k), []))}
@@ -220,7 +241,8 @@ def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str 
     """keep의 트랙을 out_dir에 저장하고, 원곡에서 그 트랙들을 뺀 소리를 '나머지'로 저장한다(raw는 그대로 둠)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    keep = [k for k in raw if k in set(keep)]
+    parts = folded(load_stats(raw), keep) if raw else []
+    keep = [k for k in raw if k in {*keep, *parts}]
     tracks = {}
     for k in keep:
         a, sr = load_audio(raw[k])
@@ -238,6 +260,7 @@ def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str 
         tracks = clean_tracks({**tracks, MERGE_TARGET: rest}, sr)
         tracks.pop(MERGE_TARGET)
         rest = whole - sum(tracks.values())
+        fold_drums(tracks, parts)
     new = {}
     try:
         for k, a in {**tracks, MERGE_TARGET: rest}.items():  # 다 쓴 뒤에 바꿔야 도중에 실패해도 있던 트랙이 남는다
@@ -259,7 +282,7 @@ def plan_markdown(stats: list[StemStat]) -> str:
     lines = [f"**곡 분석 결과: {len(kept) + 1}트랙으로 분리** ({', '.join([ko(s) for s in kept] + [STEM_KO[MERGE_TARGET]])})", "",
              "| 트랙 | 크기 | 들리는 시간 | 판단 |", "|---|---|---|---|"]
     for s in stats:
-        lines.append(f"| {ko(s)} | {s.share * 100:.1f}% | {s.active * 100:.0f}% | {'✅ 따로' if s.keep else '➖ 뺌'} · {s.reason} |")
+        lines.append(f"| {ko(s)} | {s.share * 100:.1f}% | {s.active * 100:.0f}% | {'✅ 따로' if s.keep else '↪ 합침' if s.reason == FOLDED else '➖ 뺌'} · {s.reason} |")
     lines += ["", "크기는 원곡 대비 비율이고, 드럼과 킥처럼 서로 겹치는 트랙이 있어 합이 100%를 넘을 수 있어요. "
               "따로 두지 않은 소리는 모두 '나머지' 트랙에 들어가서, 모든 트랙을 더하면 원곡이 됩니다.",
               "아래 체크박스로 따로 둘 트랙을 바꾸고 '이 구성으로 다시 만들기'를 누르면 분리를 다시 하지 않고 바로 바뀝니다."]

@@ -193,7 +193,7 @@ def check_play():
     assert all(np.abs(remake(src * 3, notes, sr, k)).max() <= 1.3 for k in ("saw", "sample"))
     for odd in ([], [(1, 1.01, 60, .5)], [(9, 10, 60, .5)], [(0, 4.4, 20, 1), (0, 4.4, 108, 1)]):
         assert np.isfinite(remake(src, odd, sr, "sample")).all() and np.isfinite(remake(src * 0, odd, sr, "pad")).all()
-    assert np.array_equal(remake(src, [], sr, "sample"), src)
+    assert not remake(src, [], sr, "sample").any() and np.abs(remake(src, notes[:1], sr, "pad")[:, int(1.5 * sr):]).max() < 1e-6  # 음표가 없으면 원래 소리도 없다
     print("악기로 연주하기 통과:", {k: round(v, 3) for k, v in far.items()})
 
 
@@ -213,7 +213,7 @@ def test_measure_split_drums():
             save_audio(y, sr, d / "truth" / f"{k}.wav", "float")
         M.write_raw(est, sum(truth.values()), d / "stems")
         true, raw, keep, groups, missing = M.song_case(d)
-        assert set(keep) == set(est) and not missing, (keep, missing)
+        assert set(keep) == {"drums", "bowed_strings"} and not missing, (keep, missing)  # 세부 드럼은 드럼에 합쳐 둔다
         got = M.measure_song(true, raw, keep, groups, "raw")
         assert set(got) == set(truth) and all(m["SDR"] > 60 for m in got.values()), got
     finally:

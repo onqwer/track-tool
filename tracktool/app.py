@@ -351,12 +351,15 @@ def do_restore_export(state):
     return [gr.update(value=kept[k] if type(kept.get(k)) in ((int, float) if type(v) in (int, float) else (type(v),)) else v) for k, v in plain.items()] + [state]
 
 
-def _sources(state, names=None) -> dict[str, str]:
-    """실제로 들리는 소리 파일 {트랙: 경로}. 악기로 바꾼 트랙은 연주한 파일, 나머지는 원래 트랙. 원래 트랙 파일은 건드리지 않는다."""
+def _sources(state, names=None, raw=False) -> dict[str, str]:
+    """실제로 들리는 소리 파일 {트랙: 경로}. 악기로 바꾼 트랙은 연주한 파일, 나머지는 원래 트랙. 원래 트랙 파일은 건드리지 않는다.
+    raw면 새 악기 트랙만 연주하고 나머지는 원래 소리로 둔다(원본 재생)."""
     stems, voices = state["stems"], _voices(state)
     out = {k: stems[k] for k in names or stems}
     score = load_score(stems, state["dir"])
     made = set(score.get("made", [])) if score else set()
+    if raw:
+        voices = {k: v for k, v in _voices(state).items() if k in made}
     voices = {k: voices.get(k) or new_voice() for k in out if k in made or k in voices}  # 새 악기 트랙은 늘 악기가 연주한다
     if not voices:
         return out
@@ -412,7 +415,7 @@ def do_mix_tracks(state, ask):
         keys = active_tracks(sets)
         if not keys:
             return fail("모든 트랙이 꺼져 있어요.")
-        live, shape = _sources(state, keys), _shape(state)
+        live, shape = _sources(state, keys, bool(want.get("raw"))), _shape(state)
         clip = [round(float(t), 4) for t in want["clip"]] if want.get("clip") else None
         sign = "|".join([f"{live[k]}:{os.stat(live[k]).st_mtime_ns}:{sets[k].gain_db}:{sets[k].pan}:{shape['fx'].get(k)}:{shape['auto'].get(k)}" for k in keys] + ([str(clip)] if clip else []))
         quick = bool(want.get("quick"))  # PC에서 들을 때: MP3보다 4배 빨리 만들어지는 무손실로

@@ -86,6 +86,8 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-fx input[type=range] { width: 96px; min-height: 32px; }
 .tt-score .tt-fx output { min-width: 4.2em; font-variant-numeric: tabular-nums; }
 .tt-score .tt-head1 { position: relative; }
+.tt-score .tt-by { position: absolute; left: 6px; bottom: 1px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 10px/1.2 sans-serif; color: #fdba74; }
+.tt-score .tt-ab { display: inline-flex; gap: 4px; }
 .tt-score .tt-top1 { position: absolute; right: 4px; top: 2px; font: 10px/1.2 sans-serif; font-variant-numeric: tabular-nums; color: #9ca3af; }
 .tt-score .tt-top1.tt-hot { color: #f87171; font-weight: 700; }
 .tt-score .tt-marks { display: flex; flex-wrap: wrap; gap: 4px; }

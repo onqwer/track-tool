@@ -586,7 +586,7 @@ def test_replan_locked():
     raw = {k: str(save_audio(tone(f), SR, d / "stems" / "raw" / f"{k}.flac", "flac")) for k, f in (("bass", 100), ("synth", 900))}
     save_audio(tone(100) + tone(900), SR, d / "stems" / "raw" / MIX_FILE, "flac")
     out = apply_plan(raw, ["bass", "synth"], d / "stems")
-    look = lambda: {p.name: p.read_bytes() for p in (d / "stems").iterdir() if p.is_file()}  # noqa: E731
+    look = lambda: {p.name: p.read_bytes() for p in (d / "stems").iterdir() if p.is_file() and p.name != app.pack.MARK}  # noqa: E731
     was = look()
     assert set(was) == {"bass.wav", "synth.wav", "other.wav"}
     with open(out["synth"], "rb"):
@@ -716,17 +716,19 @@ def test_replay():
              "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"])}, st["stems"], d)
     raw = {k: Path(v).read_bytes() for k, v in st["stems"].items()}
 
-    def ask(**v):
-        r = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {k: [0, 0, False, False, v.get(k, "")] for k in st["stems"]}})))
+    def ask(raw=False, **v):
+        r = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "raw": raw, "set": {k: [0, 0, False, False, v.get(k, "")] for k in st["stems"]}})))
         assert "error" not in r, r
         return r["url"]
     plain = ask()
     one = ask(bass="organ")
     live = app._sources(st)
     assert one != plain and live["bass"] != st["stems"]["bass"] and live["synth"] == st["stems"]["synth"]
+    assert ask(True, bass="organ").split("?")[0] == plain.split("?")[0]  # 원본 재생: 듣는 소리만 원래대로
+    assert app._voices(st) == {"bass": "organ"} and app._sources(st) == live  # 고른 악기와 내보내기는 그대로
     y, old = load_audio(live["bass"])[0], load_audio(st["stems"]["bass"])[0]
     cut = lambda a, s, e: a[:, int(s * SR):int(e * SR)]  # noqa: E731
-    assert np.array_equal(cut(y, 2.1, 4), cut(old, 2.1, 4)) and not np.allclose(cut(y, .6, .9), cut(old, .6, .9), atol=.02)  # 음표 없는 곳은 원래 소리
+    assert np.abs(cut(old, 2.6, 3.4)).max() > .1 and np.abs(cut(y, 2.6, 4)).max() < 1e-4 and not np.allclose(cut(y, .6, .9), cut(old, .6, .9), atol=.02)  # 음표만 연주하고 원래 소리는 남지 않는다
     # 내보내기와 DAW 프로젝트에도 같은 소리
     on = [0, 0, False, False] * app.MAX_TRACKS
     _, md, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[1], "wav", None, 0, True, True, True, *on)

@@ -84,7 +84,9 @@ def finish(raw: dict[str, np.ndarray], mix: np.ndarray) -> dict[str, np.ndarray]
     rms = lambda y: np.sqrt((y.mean(1)[:, :y.shape[2] // f * f].reshape(len(y), -1, f) ** 2).mean(-1))  # noqa: E731
     flat, m = x.reshape(len(x), -1).astype(np.float64), mix.reshape(-1).astype(np.float64)
     stats = PL.choose_stems(names, flat @ flat.T, flat @ m, float(m @ m), rms(x), rms(mix[None])[0], mix.shape[1])
-    tracks, rest = {s.name: raw[s.name].copy() for s in stats if s.keep}, mix.copy()
+    keep = [s.name for s in stats if s.keep]
+    parts = PL.folded(stats, keep)
+    tracks, rest = {s.name: raw[s.name].copy() for s in stats if s.name in {*keep, *parts}}, mix.copy()
     PL._split_groups(tracks, rest)
     PL._grow(tracks, rest)
     for a in tracks.values():
@@ -93,7 +95,9 @@ def finish(raw: dict[str, np.ndarray], mix: np.ndarray) -> dict[str, np.ndarray]
         return {PL.MERGE_TARGET: rest}
     family = {y for k in tracks for y in (k, PL.PARENT.get(k), *PL.CHILDREN.get(k, []), *PL.CHILDREN.get(PL.PARENT.get(k), []))}
     rest = give_back(tracks, rest, SR, {s.name: raw[s.name] for s in stats if s.keep and s.name not in family})
-    return clean_tracks({**tracks, PL.MERGE_TARGET: rest}, SR)
+    tracks = clean_tracks({**tracks, PL.MERGE_TARGET: rest}, SR)
+    PL.fold_drums(tracks, parts)
+    return tracks
 
 
 def points(tracks: dict, true: dict, mix) -> dict[str, float]:

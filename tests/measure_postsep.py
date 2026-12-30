@@ -197,7 +197,10 @@ def metrics(y, s):
 def post(raw: dict, keep, out_dir, variant):
     """raw 트랙 파일로 apply_plan을 한 단계씩 끄고 돌린다."""
     if variant == "raw":
-        return {k: sf.read(str(raw[k]), dtype="float32", always_2d=True)[0].T / P.RAW_GAIN for k in keep}
+        parts = P.folded(P.load_stats(raw), keep)  # 앱이 드럼에 합쳐 두는 세부 드럼도 같이 합친다
+        res = {k: sf.read(str(raw[k]), dtype="float32", always_2d=True)[0].T / P.RAW_GAIN for k in [*keep, *parts]}
+        P.fold_drums(res, parts)
+        return res
     saved = (P._grow, R.give_back, C.clean_tracks)
     try:
         if variant == "nogrow":

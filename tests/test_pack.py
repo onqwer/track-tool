@@ -2,8 +2,10 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -96,6 +98,44 @@ def test_idle_and_broken():
     assert json.loads(listed)
     pack.wake(d)
     same(was, shot(d))
+
+
+RACE = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tracktool import pack
+d, end = Path(sys.argv[2]), time.time() + 12
+n = 0
+while time.time() < end:
+    if sys.argv[3] == "both":
+        n += pack.pack(d, 0) > 0
+        pack.wake(d)
+        assert all(p.is_file() for p in ((d / "stems" / f"{k}.wav") for k in ("bass", "drums", "synth"))) or pack.is_packed(d)
+    else:
+        n += pack.pack(d, 0) > 0
+print(n)
+"""
+
+
+def test_processes():
+    """진짜 프로세스 셋이 같은 작업을 12초 동안 줄이고 풀어도 소리를 잃지 않는다."""
+    d, _ = job("race")
+    was, root = shot(d), str(Path(__file__).resolve().parents[1])
+    ps = [subprocess.Popen([sys.executable, "-c", RACE, root, str(d), how], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for how in ("both", "both", "pack")]
+    done = [(p.communicate(timeout=60), p.returncode) for p in ps]
+    assert all(code == 0 for _, code in done), done
+    assert sum(int(o) for (o, _), _ in done) >= 3, done  # 실제로 여러 번 줄였다
+    pack.wake(d)
+    same(was, shot(d))
+    assert not list(d.rglob("*.flac")) and not list(d.rglob("*.tmp"))
+    p = subprocess.Popen([sys.executable, "-c", f"import sys,time;sys.path.insert(0,{root!r});from tracktool import pack\nwith pack._lock({str(d)!r}):\n print('잡음',flush=True);time.sleep(60)"], stdout=subprocess.PIPE)
+    p.stdout.readline()
+    p.kill()  # 잠근 채 죽어도 다음이 막히지 않는다
+    p.wait()
+    at = time.time()
+    pack.wake(d)
+    assert time.time() - at < 5
 
 
 def test_app():
