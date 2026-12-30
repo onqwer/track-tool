@@ -46,7 +46,7 @@ from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_sta
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
 from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, is_drum, keep_made, load_score,
-                    load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
+                    load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
 
@@ -256,7 +256,8 @@ def _score_view(state):
         return gr.skip()
     undo_kind, redo_kind = session.next_steps(stems, state["dir"])
     view, names, voices = load_view(stems, state["dir"]), _names(state), _voices(state)
-    more = {"made": [k for k in view.get("made", []) if k in stems], "colors": session.load(state["dir"])["colors"], "names": names, "most": MAX_TRACKS, "tops": tops(stems, state["dir"])}
+    more = {"made": [k for k in view.get("made", []) if k in stems], "colors": session.load(state["dir"])["colors"], "names": names, "most": MAX_TRACKS, "grid": session.load(state["dir"])["grid"], "tops": tops(stems, state["dir"]),
+            "ear": old_ear(stems, state["dir"])}
     return gr.update(value=score_html(view, {n: _short(n, names) for n in stems}, stems, state["dir"],
                                       [n for n in stems if not is_drum(n)], undo_kind,
                                       {n: _player_label(n, stems, names) for n in stems}, voices, shown(voices.values(), sounds.names(state["dir"])),
@@ -278,13 +279,17 @@ def do_show_score(state):
 
 
 @job("노트 만들기")
-def do_score(state, progress=gr.Progress()):
+def do_score(state, progress=gr.Progress(), again=False):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
-        add_hits(state["stems"], state["dir"]) or build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
+        again = again or old_ear(state["stems"], state["dir"]) == "fresh"
+        None if again else add_hits(state["stems"], state["dir"])
+        if again or not load_score(state["stems"], state["dir"]):
+            build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
     except NotesUnavailable as e:
-        raise gr.Error(str(e))
+        if not add_hits(state["stems"], state["dir"]):  # 음표 찾기를 설치하지 않은 PC에서는 예전 노트를 그대로 쓴다
+            raise gr.Error(str(e))
     return _score_view(state)
 
 
@@ -363,7 +368,7 @@ def _sources(state, names=None, raw=False) -> dict[str, str]:
     voices = {k: voices.get(k) or new_voice() for k in out if k in made or k in voices}  # 새 악기 트랙은 늘 악기가 연주한다
     if not voices:
         return out
-    notes = notes_by_track(score) if score else {}
+    notes = notes_by_track(neat(score, session.load(state["dir"])["grid"])) if score else {}
     folder = Path(state["dir"]) / "play"
     with _play_lock:
         for k, kind in voices.items():
@@ -412,6 +417,8 @@ def do_mix_tracks(state, ask):
         sets = _settings(stems, value)
         with _note_lock:
             _remember(state, value)
+            if want.get("grid") is not None:
+                session.put_grid(state["dir"], want["grid"])
         keys = active_tracks(sets)
         if not keys:
             return fail("모든 트랙이 꺼져 있어요.")
@@ -808,15 +815,15 @@ _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고
 
 
 @awake
-def do_note_cmd(state, ask):
-    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
+def do_note_cmd(state, ask, progress=gr.Progress()):
+    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex|again, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
         want = json.loads(ask)
         op, ids, to = want["op"], [int(i) for i in want.get("ids") or []], want.get("to")
         same = want["dir"] == Path(state["dir"]).name
-        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto", "tune", "flex") or (op in ("move", "add", "auto") and not isinstance(to, str)):
+        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto", "tune", "flex", "again") or (op in ("move", "add", "auto") and not isinstance(to, str)):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
@@ -833,6 +840,8 @@ def do_note_cmd(state, ask):
                 return {"part": do_part, "marks": do_marks, "beats": do_beats, "chord": do_chord}[op](state, want)
             if op == "auto":
                 return do_auto(state, to, want)
+            if op == "again":
+                return do_score(state, progress, True)
             if op in ("tune", "flex"):
                 return (do_tune if op == "tune" else do_flex)(state, ids, want)
             if op == "fit":
@@ -1206,6 +1215,10 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
     bpm, meter = _tempo(state) if daw or midi and notes else (None, 4)
     if midi and notes:
         paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
+        if len(score.get("beats") or []) > 2:
+            from .notation import write_musicxml
+            sheet = neat(score) | {"notes": [n for n in neat(score)["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
+            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", grid=12, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
         paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes, meter=meter,
@@ -1608,7 +1621,7 @@ def build() -> gr.Blocks:
                         with gr.Row(elem_classes="tt-stack"):
                             fmt = gr.Dropdown([("WAV 24비트", "wav"), ("WAV 16비트", "wav16"), ("FLAC", "flac"), ("MP3", "mp3")], value="wav", label="형식")
                             stems_too = gr.Checkbox(True, label="트랙별 파일도")
-                            midi = gr.Checkbox(True, label="음표도 (MIDI·CSV)")
+                            midi = gr.Checkbox(True, label="음표도 (MIDI·악보·CSV)")
                             daw = gr.Checkbox(True, label="DAW 프로젝트도 (Bitwig·Studio One·Cubase 14+)")
                         exp_btn = gr.Button("내보내기", variant="primary")
                         exp_play = gr.HTML("")

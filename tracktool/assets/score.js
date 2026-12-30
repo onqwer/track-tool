@@ -20,7 +20,7 @@
     try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; return; }
     if (!root.isConnected) return;  // 받는 사이에 또 새로 그렸다
     // 위: 듣기와 재생(넘겨도 화면에 붙어 있다) / 가운데: 악보 / 아래: 음표를 고르면 나오는 편집 줄
-    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button></span><span class="tt-now"></span>
+    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button><label title="악기로 연주할 때만 쓰입니다. 원래 소리와 노트는 그대로예요">박자 <select data-grid aria-label="연주 박자"><option value="1">딱 맞춤</option><option value="0.5">반쯤 맞춤</option><option value="0">친 그대로</option></select></label></span><span class="tt-now"></span>
         <span class="tt-right"><button data-a="out" aria-label="축소" title="축소 (-)">−</button><button data-a="in" aria-label="확대" title="확대 (+)">+</button><button
         data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button></span></div>
       <div class="tt-mix" role="status"></div></div>
@@ -45,7 +45,7 @@
         <div class="tt-bar"><b>화음</b><span class="tt-chord" role="status"></span><select data-root aria-label="근음"></select><select data-shape aria-label="화음 종류"></select><button data-a="cset">바꾸기</button><button data-a="cnone">화음 없음</button></div>
         <div class="tt-bar"><b>음</b><button data-a="cfit" title="고른 음을 그 자리 화음의 가장 가까운 음으로 옮깁니다">고른 음을 화음에 맞추기</button></div></details>
       <details class="tt-more"><summary>더보기 — 화음·놓친 음·MIDI·구간·소리 예시</summary>
-        <div class="tt-bar"><b>음표 가져오기</b><button data-a="midi" title="MIDI 파일의 트랙마다 새 악기 트랙을 만듭니다">MIDI 불러오기</button></div>
+        <div class="tt-bar"><b>음표 가져오기</b><button data-a="midi" title="MIDI 파일의 트랙마다 새 악기 트랙을 만듭니다">MIDI 불러오기</button><button data-a="again" title="지금 소리에서 음표를 처음부터 다시 찾습니다. 음표에 한 편집은 사라지고 되돌릴 수 없습니다. 소리와 새 악기 트랙은 그대로입니다">노트 새로 찾기</button></div>
         <div class="tt-bar"><b>보기</b><button data-a="easy"></button><button data-a="maybe" aria-pressed="false">놓친 음 후보</button></div>
         <div class="tt-bar"><b>분리 보정</b><button data-a="clean" title="쉬는 트랙에 남은 다른 악기 소리를 제 트랙으로 옮깁니다. 모두 더한 소리는 그대로입니다">새어 든 소리 치우기</button></div>
         <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="span">반복 구간</button><button data-a="whole">곡 전체</button></div>
@@ -219,7 +219,7 @@
       root.querySelectorAll(".tt-live").forEach(b => { b.hidden = beat || ids.some(i => conf.made.includes(D.notes[i].t)); });
       $(".tt-act select").hidden = $('[data-a="move"]').hidden = beat;
       $('[data-a="back"]').hidden = !ids.some(i => D.notes[i].f);
-      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
+      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 더보기의 '노트 새로 찾기'를 누르면 소리가 이어지는 대로 다시 찾아요. " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
       draw();
     };
     // 편집은 PC에 맡긴다. rev가 다르면(다른 기기에서 먼저 고침) PC가 거절해 엉뚱한 음표가 바뀌지 않는다
@@ -273,7 +273,8 @@
     const say = s => { $(".tt-mix").textContent = s; };
     // 숨은 조절값(#tt-knobs)이 곧 재생·내보내기 소리다. 왼쪽 트랙 칸과 조정 칸, AI 대화가 모두 이 값을 바꾼다
     // 원본 재생: 악기로 바꾼 트랙도 원래 소리로 들어 본다. 듣는 소리만 바뀌고 고른 악기와 내보내기는 그대로다
-    let raw = false;
+    let raw = false, grid = conf.grid ?? 1;
+    $("[data-grid]").value = String(grid); $("[data-grid]").onchange = e => { grid = +e.target.value; conf.grid = grid; raw = false; refresh(); keep(); };
     const swapped = () => lanes.filter(l => voices[l.t] && !l.made);
     const showAB = () => {
       const on = swapped(); if (!on.length) raw = false;
@@ -338,7 +339,7 @@
       if (!root.isConnected) return;
       const clip = loop.on ? [loop.s, loop.e] : null, set = values(), my = ++turn;
       save(); showAB();
-      const key = JSON.stringify([conf.tracks.map(t => set[t]), clip, raw]), plays = t => set[t][4] && !(raw && !conf.made.includes(t));
+      const key = JSON.stringify([conf.tracks.map(t => set[t]), clip, raw, raw ? 0 : grid]), plays = t => set[t][4] && !(raw && !conf.made.includes(t));
       const solo = conf.tracks.filter(t => set[t][3]), on = solo.length ? solo : conf.tracks.filter(t => !set[t][2]);
       heard = new Set(on);
       show(solo.length);
@@ -352,7 +353,7 @@
         const ask = document.querySelector("#tt-mix-ask textarea, #tt-mix-ask input"), out = document.querySelector("#tt-mix-out textarea, #tt-mix-out input");
         if (!ask || !out) return fail("소리를 바꾸려면 새로고침해 주세요.");
         say(clip ? "반복할 구간을 만드는 중…" : on.some(plays) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
-        ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, raw, quick: matchMedia("(pointer: fine)").matches, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+        ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, raw, grid, quick: matchMedia("(pointer: fine)").matches, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
         for (let i = 0; i < 1500 && !mixes[key]; i++) {
           await new Promise(r => setTimeout(r, 200));
           if (my !== turn || !root.isConnected) return;  // 그사이 또 바꿨다
@@ -625,6 +626,10 @@
       zero() { ids().forEach(i => { ["gain", "pan"].forEach(k => knob(k, i) && type(knob(k, i), "0")); if (!lanes[i].made) delete voices[conf.tracks[i]]; fx[conf.tracks[i]] = {}; }); base = null; refresh(); },
       same() { const k = new Set([...picked].map(i => D.notes[i].t + "|" + D.notes[i].p)); D.notes.forEach((n, i) => k.has(n.t + "|" + n.p) && picked.add(i)); tell(); },
       move() { act("move", $(".tt-pick select").value); }, erase() { act("erase"); }, back() { act("back"); },
+      again(b) {
+        if (!conf.rev) return; if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; return act("again"); }
+        b.dataset.sure = 1; b.textContent = "편집한 음표가 사라져요 — 한 번 더 누르기"; setTimeout(() => { if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; } }, 6000);
+      },
       undo() { step1("undo"); }, redo() { step1("redo"); }, clean() { act("clean"); },
       soft() {
         const by = {}; (picked.size > 1 ? [...picked] : D.notes.map((n, i) => i).filter(i => [...picked].some(j => D.notes[j].t === D.notes[i].t))).forEach(i => (by[D.notes[i].t] ??= []).push(i));

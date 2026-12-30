@@ -486,6 +486,8 @@ def test_wrong_notes_moved():
     # 확신이 모자라거나(0) 지금 트랙의 음일 수도 있으면(1) 두고, 보컬과 짝이 없는 음은 건드리지 않는다
     assert [(n["t"], n.get("f")) for n in sure] == [("bass", None), ("bass", None), ("synth", "bass"), ("vocals", None), ("bass", None)], sure
     assert [(n["t"], n["p"]) for n in maybe] == [("synth", 64)] and "f" not in have[2]
+    twice, _ = fix([*have, note("synth", 1.03, 72)], song, np.array([[.05, .4], [.2, .9], [.05, .9], [.1, .8], [.01, .02]]))
+    assert [(n["t"], n["s"]) for n in twice if n["p"] == 72] == [("vocals", 1.0), ("synth", 1.03)], twice  # 옮겨 갈 트랙에 이미 있으면 하나만
     d = TMP / "moved"
     st = {"dir": str(d), "stems": {k: str(save_audio(np.ones((2, 100)) * .1, SR, d / "stems" / f"{k}.wav", "float")) for k in ("bass", "synth", "vocals")}}
     _save({"notes": sure, "maybe": maybe, "peaks": {}, "seconds": 1, "beats": [], "bar": 0, "chords": [], "easy": [], "tracks": ["bass", "synth", "vocals"]}, st["stems"], d)
@@ -729,6 +731,17 @@ def test_replay():
     y, old = load_audio(live["bass"])[0], load_audio(st["stems"]["bass"])[0]
     cut = lambda a, s, e: a[:, int(s * SR):int(e * SR)]  # noqa: E731
     assert np.abs(cut(old, 2.6, 3.4)).max() > .1 and np.abs(cut(y, 2.6, 4)).max() < 1e-4 and not np.allclose(cut(y, .6, .9), cut(old, .6, .9), atol=.02)  # 음표만 연주하고 원래 소리는 남지 않는다
+    # 박자에 맞춰 연주: 조금 늦게 친 음은 제자리로 가고, 저장된 음표와 원래 트랙은 그대로다
+    sc = S.load_score(st["stems"], d)
+    late = [dict(n, s=n["s"] + .03) if n["t"] == "bass" else n for n in sc["notes"]]
+    S._save(sc | {"notes": late, "beats": [i * .5 for i in range(8)]}, st["stems"], d)
+    at = {}
+    for grid in (0, 1):
+        app.session.put_grid(d, grid)
+        a = np.abs(load_audio(app._sources(st)["bass"])[0].mean(0))
+        at[grid] = np.argmax(a > .02) / SR
+    assert abs(at[0] - .53) < .01 and abs(at[1] - .5) < at[0] - .5 - .012 and S.load_score(st["stems"], d)["notes"][0]["s"] == late[0]["s"], at
+    S._save(sc, st["stems"], d)
     # 내보내기와 DAW 프로젝트에도 같은 소리
     on = [0, 0, False, False] * app.MAX_TRACKS
     _, md, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[1], "wav", None, 0, True, True, True, *on)

@@ -1,5 +1,6 @@
 """음표 분석(실제 Basic Pitch 모델), 유사 샘플 검색·추천(학습 안 된 작은 CLAP 모델로 코드 경로),
 DAWproject 내보내기 구조 점검 테스트.   python tests/test_extras.py"""
+import json
 import sys
 import atexit
 import shutil
@@ -71,9 +72,26 @@ def run():
             except ValueError:
                 continue
             raise AssertionError(bad)
+        from tracktool import app
+        from tracktool.score import EAR, FILE, old_ear
+        st = {"dir": str(d), "stems": paths}
+        def older():  # 예전 방식으로 찾은 노트처럼 만든다
+            x = json.loads((d / FILE).read_text(encoding="utf-8"))
+            del x["ear"]
+            (d / FILE).write_text(json.dumps(x), encoding="utf-8")
+        older()
+        assert old_ear(paths, d) == "edited"
+        app.do_score(st)  # 고친 노트는 저절로 바꾸지 않는다
+        assert "ear" not in load_score(paths, d) and load_score(paths, d)["notes"] == s2["notes"]
         gone, _ = move_notes(paths, d, pick, None)  # 지우기
         after = load_audio(paths["synth"])[0][0]
         assert len(gone["notes"]) == len(s["notes"]) - 1 and np.sum((after - lead) ** 2) / np.sum(stray ** 2) < 0.1
+        app.do_score(st, again=True)  # 직접 누르면 처음부터 다시 찾는다
+        assert old_ear(paths, d) == "" and load_score(paths, d)["ear"] == EAR and not any(n["p"] == 84 for n in load_score(paths, d)["notes"])
+        older()
+        assert old_ear(paths, d) == "fresh"
+        app.do_score(st)  # 고친 적이 없으면 열 때 새 방식으로 바뀐다
+        assert load_score(paths, d)["ear"] == EAR
         print(f"노트 보기: 음표 {len(s['notes'])}개, 화음 {[c['n'] for c in s['easy']]}, 옮기고 남은 소리 {left:.1%}")
     except NotesUnavailable:
         print("Basic Pitch 미설치 → 노트 보기 건너뜀")

@@ -229,6 +229,19 @@ def fix(notes: list[dict], song: Song, q: np.ndarray) -> tuple[list[dict], list[
             if q[i, j] >= SURE and q[i, song.tracks.index(n["t"])] < WRONG:
                 n["t"], n["f"] = song.tracks[j], n["t"]
         out.append(n)
+    # 옮겨 간 트랙에 그 음이 이미 있으면 같은 소리가 새어 두 번 잡힌 것이다. 하나만 남긴다(남기면 그 음만 두 배로 크게 연주된다)
+    own: dict[tuple, list[float]] = {}
+    for n in out:
+        if "f" not in n:
+            own.setdefault((n["t"], n["p"]), []).append(n["s"])
+    keep = []
+    for n in out:
+        if "f" in n:
+            if any(abs(n["s"] - x) < SAME for x in own.get((n["t"], n["p"]), ())):
+                continue
+            own.setdefault((n["t"], n["p"]), []).append(n["s"])
+        keep.append(n)
+    out = keep
     for i in np.where(q.max(1) >= SURE)[0]:
         c = song.notes[i]
         if i not in used and not any(o["p"] == c["p"] and abs(o["s"] - c["s"]) < SAME for o in out):
