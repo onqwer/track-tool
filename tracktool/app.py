@@ -397,6 +397,7 @@ def _shape(state) -> dict:
             "auto": (load_score(state["stems"], state["dir"]) or {}).get("auto") or {}}
 
 
+SHEET_VERSION = 1  # 악보 자료의 모양이 바뀌면 올린다
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
@@ -458,6 +459,46 @@ def do_mix_tracks(state, ask):
         traceback.print_exc()
         return fail("섞지 못했어요. 트랙이 바뀌었으면 잠시 뒤 다시 눌러 주세요.")
     return json.dumps(reply | {"url": file_url(out), "top": _meters.get(out.name)}, ensure_ascii=False)
+
+
+@awake
+def do_sheet(state, ask):
+    """오선 악보로 그릴 자료를 파일로 만들어 주소를 준다. 내보내는 악보(MusicXML)와 같은 음표·같은 격자다."""
+    try:
+        want = json.loads(ask)
+        folder, tracks = str(want["dir"]), [str(t) for t in want["tracks"]]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    reply = {"dir": folder, "key": want.get("key")}
+    fail = lambda m: json.dumps(reply | {"error": m}, ensure_ascii=False)  # noqa: E731
+    stems = (state or {}).get("stems") or {}
+    if Path((state or {}).get("dir", "")).name != folder or not set(tracks) <= set(stems):
+        return fail("트랙이 바뀌었어요. 악보를 닫았다가 다시 펼쳐 주세요.")
+    try:
+        score = load_score(stems, state["dir"])
+        if not score or len(score.get("beats") or []) <= 2:
+            return fail("이 곡은 박자를 찾지 못해 오선 악보를 만들 수 없어요.")
+        tracks = [t for t in score["tracks"] if t in tracks]
+        sign = f"{SHEET_VERSION}|{score_rev(state['dir'])}|{tracks}|{_names(state)}"
+        out = Path(state["dir"]) / "stems" / "listen" / "sheet" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.json"
+        if not out.is_file():
+            from .notation import build
+            notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
+            if not notes:
+                return fail("고른 트랙에 음표가 없어요.")
+            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), grid=12)
+            names = _names(state)
+            for p in sheet["parts"]:
+                p["name"] = _short(p["track"], names)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(".part")
+            tmp.write_text(json.dumps(sheet, ensure_ascii=False, default=lambda x: x.item()), encoding="utf-8")
+            os.replace(tmp, out)
+            tidy(out.parent, r"[0-9a-f]+\.json", out, 6)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        traceback.print_exc()
+        return fail("오선 악보를 만들지 못했어요. 새로고침한 뒤 다시 펼쳐 주세요.")
+    return json.dumps(reply | {"url": file_url(out)}, ensure_ascii=False)
 
 
 def _db(a) -> float:
@@ -1560,6 +1601,8 @@ def build() -> gr.Blocks:
                 merge_ask = gr.Textbox("", show_label=False, elem_id="tt-merge-ask", container=False)
                 mix_ask = gr.Textbox("", show_label=False, elem_id="tt-mix-ask", container=False)
                 mix_out = gr.Textbox("", show_label=False, elem_id="tt-mix-out", container=False)
+                sheet_ask = gr.Textbox("", show_label=False, elem_id="tt-sheet-ask", container=False)
+                sheet_out = gr.Textbox("", show_label=False, elem_id="tt-sheet-out", container=False)
                 save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
                 save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 midi_file = gr.File(show_label=False, file_types=[".mid", ".midi"], type="filepath", elem_id="tt-midi", container=False)
@@ -1703,6 +1746,7 @@ def build() -> gr.Blocks:
         got_own = own_file.upload(do_own, [state, own_file], score_box)
         got_own.then(lambda: None, None, own_file, show_progress="hidden")
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)
+        sheet_ask.change(do_sheet, [state, sheet_ask], sheet_out, show_progress="hidden", concurrency_limit=2)
         save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
         gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")
         pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
