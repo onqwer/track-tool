@@ -245,7 +245,7 @@
 | TinySoundFont | MIT | 샘플 재생: 가까운 음에서 속도 바꾸기, 되풀이 구간, 음량 곡선 |
 | Tone.js | MIT | 샘플러·신스의 구성과 기본값 |
 | signal (ryohey) | MIT | 피아노롤 조작 방식 |
-| openDAW · GridSound · Ardour · LMMS · Pedalboard | AGPL·GPL | **코드를 가져오지 않음.** 가져오면 트랙 툴 전체의 라이선스를 바꿔야 한다 |
+| openDAW · GridSound · Ardour · LMMS · Pedalboard | AGPL·GPL | 가져와도 된다(사용자, 2026-12-31). 넣어 배포하면 트랙 툴 전체의 라이선스를 바꿔야 할 수 있다 |
 
 ## 실행 기록
 
