@@ -1,11 +1,16 @@
 """분리 뒤 보정(키우기·되찾기·노이즈 치우기)이 노이즈·음 소실·음량 편차를 어떻게 바꾸는지 정답과 견줘 잰다.
-(합격/불합격 테스트가 아니라 재는 도구. docs/LOGIC_PLAN.md 3단계 보완)
+(합격/불합격 테스트가 아니라 재는 도구)
 
    python tests/measure_postsep.py                       # 합성 곡 + 분리 모델 흉내, 시험 곡 1·2·3, 상황 3가지
    python tests/measure_postsep.py --seeds 4,5,6         # 검증용 시험 곡
-   python tests/measure_postsep.py --stems 폴더1 폴더2 …  # 실제 모델: 이미 분리한 트랙 폴더(output\\곡\\stems)들로
-                                                         #   정답 곡을 만들어 다시 분리해 잰다(처음엔 모델 약 1.4GB)
-   --fake 를 붙이면 --stems 에서도 가짜 모델(대역으로 나눔)을 쓴다(동작 확인용).
+   python tests/measure_postsep.py --songs 곡1 곡2 …     # 정답을 아는 곡 폴더로 잰다(실제 모델)
+
+정답 곡 폴더(--songs)의 모양:
+   곡\\truth\\vocals.wav, drums.wav …   원본 트랙(정답). 파일 이름 = 악기 이름(TrackTool 트랙 이름: vocals, drums, bass, keys …)
+   곡\\stems\\raw\\…                     그 트랙들을 더한 곡을 TrackTool로 분리한 결과. 없으면 이 도구가 분리해서 만든다
+                                        (처음엔 모델 약 1.4GB. --fake 를 붙이면 가짜 모델로 동작만 확인)
+분리 결과를 정답으로 쓰지 않으므로, 모델이 흘린 소리가 조용한 연주로 잘못 세지지 않는다.
+정답에 있지만 따로 나오지 않은 트랙은 '나머지'로 가므로 재지 않고 이름만 알린다.
 
 재는 것(트랙마다, 0.05초 칸):
 - 쉼잡음%: 정답이 완전히 쉬는 칸 중 결과가 평소 크기(위에서 10%)보다 45dB 작은 소리를 넘는 비율
@@ -217,38 +222,42 @@ def write_raw(est, mix, d):
     return raw
 
 
-def real_case(folders, fake=False):
-    """이미 분리한 트랙 폴더들에서 악기마다 한 곡씩 골라 정답으로 삼고, 트랙마다 다른 때 5초씩 쉬게 해 섞은 뒤 다시 분리한다."""
+ALIAS = {"vocal": "vocals", "voice": "vocals", "drum": "drums", "piano": "keys", "keyboard": "keys"}
+
+
+def song_case(folder, fake=False):
+    """정답 곡 폴더 하나: (정답 {이름: 소리}, raw 트랙 {이름: 파일}, 잴 트랙, 작업 폴더)."""
     from tracktool.audio_io import load_audio
-    from tracktool.separate import separate
-    truth, used = {}, set()
-    for i, d in enumerate(folders):
-        for f in sorted(Path(d).glob("*.wav")):
-            if f.stem in used or f.stem == "other":
-                continue
-            truth[f.stem] = load_audio(f, sr=SR)[0][:2]
-            used.add(f.stem)
-            break
-    if len(truth) < 2:
-        raise SystemExit("트랙이 2개 이상 필요해요(폴더마다 다른 악기의 wav).")
-    n = min(min(a.shape[1] for a in truth.values()), 90 * SR)
-    for i, k in enumerate(truth):
-        a = truth[k][:, :n].copy()
-        s = int((5 + i * 9) * SR) % max(n - 5 * SR, 1)
-        a[:, s:s + 5 * SR] = 0
-        truth[k] = a
-    tmp = Path(tempfile.mkdtemp(prefix="measure_real_"))
-    mixf = tmp / "mix.wav"
-    sf.write(str(mixf), sum(truth.values()).T, SR, subtype="FLOAT")
-    model = None
-    if fake:
-        from fake_model import FakeModel
-        model = FakeModel()
-    final, raw, stats = separate(mixf, tmp / "sep", model=model)
-    keep = [k for k in final if k in truth]
+    folder = Path(folder)
+    files = sorted((folder / "truth").glob("*.wav")) + sorted((folder / "truth").glob("*.flac"))
+    if len(files) < 2:
+        raise SystemExit(f"{folder}\\truth 에 정답 트랙이 2개 이상 있어야 해요.")
+    truth = {}
+    for f in files:
+        name = ALIAS.get(f.stem.lower(), f.stem.lower())
+        a = load_audio(f, sr=SR)[0]
+        a = np.repeat(a, 2, 0) if a.shape[0] == 1 else a[:2]
+        truth[name] = truth[name] + a if name in truth else a
+    n = min(a.shape[1] for a in truth.values())
+    truth = {k: a[:, :n] for k, a in truth.items()}
+    sep = folder / "stems"
+    raw_dir = sep / "raw"
+    if not (raw_dir / P.MIX_FILE).is_file():
+        from tracktool.separate import separate
+        mixf = folder / "_truth_mix.wav"
+        sf.write(str(mixf), sum(truth.values()).T, SR, subtype="FLOAT")
+        model = None
+        if fake:
+            from fake_model import FakeModel
+            model = FakeModel()
+        separate(mixf, sep, model=model)
+    raw = {f.stem: f for f in sorted(raw_dir.glob("*.flac"))}
+    stats = P.load_stats(raw)
+    keep = [s.name for s in stats if s.keep and s.name in truth]
+    missing = [k for k in truth if k not in keep]
     if not keep:
-        raise SystemExit(f"다시 분리한 트랙({list(final)})과 정답 트랙({list(truth)}) 이름이 겹치지 않아요.")
-    return truth, raw, keep, tmp
+        raise SystemExit(f"{folder}: 따로 나온 트랙({[s.name for s in stats if s.keep]})과 정답 트랙({list(truth)}) 이름이 겹치지 않아요.")
+    return truth, raw, keep, missing
 
 
 def table(title, rows):
@@ -264,18 +273,27 @@ def main():
     ap.add_argument("--seeds", default="1,2,3")
     ap.add_argument("--cases", default="base,pad,vary")
     ap.add_argument("--variants", default=",".join(VARIANTS))
-    ap.add_argument("--stems", nargs="*")
+    ap.add_argument("--songs", nargs="*")
     ap.add_argument("--fake", action="store_true")
     ap.add_argument("--json")
     a = ap.parse_args()
     variants = a.variants.split(",")
     result = {}
-    if a.stems:
-        truth, raw, keep, tmp = real_case(a.stems, a.fake)
+    if a.songs:
+        cases = [(Path(f), *song_case(f, a.fake)) for f in a.songs]
+        for f, _, _, keep, missing in cases:
+            print(f"{f.name}: 잴 트랙 {keep}" + (f" · 따로 나오지 않아 재지 않음 {missing}" if missing else ""))
         for v in variants:
-            out = post(raw, keep, tmp / v, v)
-            result[v] = {k: metrics(out[k], truth[k]) for k in keep}
-            table(f"실제 곡 · {v}", result[v])
+            per = []
+            for f, truth, raw, keep, _ in cases:
+                work = Path(tempfile.mkdtemp(prefix=f"measure_{f.name}_"))
+                out = post(raw, keep, work / "stems", v)
+                per.append({k: metrics(out[k], truth[k]) for k in keep})
+                result[f"{f.name}/{v}"] = per[-1]
+            names = sorted({k for r in per for k in r})
+            result[f"평균/{v}"] = {k: {m: float(np.nanmean([r[k][m] for r in per if k in r])) for m in next(r[k] for r in per if k in r)}
+                                 for k in names}
+            table(f"정답 곡 {len(cases)}개 평균 · {v}", result[f"평균/{v}"])
     else:
         for case in a.cases.split(","):
             for v in variants:
