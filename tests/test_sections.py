@@ -239,6 +239,17 @@ def test_shapes():
         pass
 
 
+def test_from_stems():
+    """앱에서 부르는 길: 트랙 파일 + score 자료(박·마디)."""
+    import tempfile
+    from tracktool.audio_io import save_audio
+    st, beats, *_ = make_song(TEST[0])
+    with tempfile.TemporaryDirectory() as d:
+        stems = {k: save_audio(np.stack([v, v]), SR, Path(d) / f"{k}.wav", "float") for k, v in st.items()}
+        got = SEC.from_stems(stems, {"beats": beats, "bar": 0, "meter": 4})
+    assert got == SEC.find_sections(*_parts(st), beats), got
+
+
 def test_compare():
     t0 = time.time()
     compare(TRAIN, "정하기 곡(TRAIN)")
