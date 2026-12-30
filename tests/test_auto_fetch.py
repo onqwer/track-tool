@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,6 +70,39 @@ def check_separation(tmp: Path):
     assert np.abs(load_audio(f3["drums"])[0] - (d - k)).max() < 1e-4
     assert set(apply_plan(raw, [], out)) == {"other"}
     assert (out / "raw" / MIX_FILE).exists()
+
+    # 보컬이 있으면 보컬을 줄인 곡을 한 번 더 듣는다. 보컬은 첫 번째 것, 악기는 두 번째 것. 보컬이 없으면 한 번만
+    class Greedy(FakeModel):   # 보컬이 크면 베이스 절반을 보컬로 끌어가는 모델
+        heard = 0
+
+        def separate_chunk(self, wav):
+            self.heard += 1
+            out = super().separate_chunk(wav)
+            g, v = self.names.index("bass"), self.names.index("vocal")
+            pull = 0.5 * (float(out[v].abs().max()) > 0.5 * self.peak)
+            out[v] += pull * out[g]
+            out[g] = (1 - pull) * out[g]
+            return out
+
+    song = make_song(tmp / "twice.wav", 12.0)
+    clean = FakeModel().separate_chunk(torch.as_tensor(load_audio(song)[0]).float())
+    m = Greedy()
+    m.peak = float(clean[m.names.index("vocal")].abs().max())
+    final, raw, _ = separate(song, tmp / "twice", model=m)
+    twice = m.heard
+    mid = slice(3 * 44100, 9 * 44100)
+    want = clean[m.names.index("bass")].numpy()[:, mid]
+    got = load_audio(raw["bass"])[0][:, mid] * 2
+    voice = load_audio(raw["vocals"])[0][:, mid] * 2
+    # 한 번만 들으면 베이스가 0.5배. 보컬(베이스 절반 포함)을 0.8만큼 줄이면 베이스가 1 - 0.8 × 0.5 = 0.6배 남고 더 끌려가지 않는다
+    assert np.sqrt(np.mean((got - 0.6 * want) ** 2) / np.mean(want ** 2)) < 0.03, "두 번째로 들은 악기를 써야 함"
+    assert np.abs(voice - clean[m.names.index("vocal")].numpy()[:, mid] - 0.5 * want).max() < 0.02, "보컬은 첫 번째 것"
+    assert np.abs(total(final) - load_audio(song)[0]).max() < 1e-5
+    quiet = Greedy()
+    quiet.peak = 1e9
+    x = load_audio(song)[0] - clean[m.names.index("vocal")].numpy()
+    separate(save_audio(x, 44100, tmp / "novoice.wav", "float"), tmp / "novoice", model=quiet)
+    assert twice == 2 * quiet.heard, (twice, quiet.heard)
 
     silent = save_audio(np.zeros((1, 44100 * 3)), 44100, tmp / "silent.wav", "wav")
     final, raw0, stats0 = separate(silent, tmp / "silent", model=FakeModel())

@@ -35,6 +35,9 @@ RENAME = {"vocal": "vocals"}
 
 CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
 STEP = CHUNK // 2
+VOICE = ("vocals", "lead-vocal", "back-vocal")
+CUT = 0.8         # 두 번째로 들을 때 보컬을 줄이는 정도. 0.4·0.7·0.9·1.0을 정답 곡에서 견줘 0.7~0.9가 좋았다(docs/LOGIC_PLAN.md)
+SUNG = 0.01       # 보컬이 원곡 에너지의 이만큼보다 작으면 다시 듣지 않는다
 
 ProgressCB = Callable[[float, str], None]
 
@@ -123,31 +126,55 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
 
     idx = [i for i, s in enumerate(model.names) if s not in SKIP]
     names = [RENAME.get(model.names[i], model.names[i]) for i in idx]
-    gram, dot, energy, frames, mix_frames = np.zeros((len(idx),) * 2), np.zeros(len(idx)), 0.0, [], []
     frame = int(sr * FRAME_SEC)
     n = mix.shape[1]
     files = {k: raw_dir / f"{k}.flac" for k in names}
-    writers = [sf.SoundFile(str(f), "w", sr, 2, format="FLAC", subtype="PCM_24") for f in files.values()]
+    writers: list = []
+
+    def listen(x, known: dict, lo: float, hi: float, msg: str):
+        """x를 나눠 파일로 쓰고 고르는 데 쓸 값을 모은다. known에 있는 트랙은 다시 쓰지 않고 그 파일의 소리를 쓴다."""
+        gram, dot, energy, frames, mix_frames = np.zeros((len(idx),) * 2), np.zeros(len(idx)), 0.0, [], []
+        writers[:] = [None if k in known else sf.SoundFile(str(f), "w", sr, 2, format="FLAC", subtype="PCM_24") for k, f in files.items()]
+        report(lo, msg)
+        for s, block in _blocks(model, x):
+            block = block[idx]
+            m = block.shape[-1]
+            for i, k in enumerate(names):
+                if k in known:
+                    block[i] = known[k].read(m, dtype="float32", always_2d=True, fill_value=0).T / RAW_GAIN
+            ref = mix[:, s:s + m]
+            flat = block.reshape(len(idx), -1)
+            gram += flat @ flat.T
+            dot += flat @ ref.reshape(-1)
+            energy += float(np.sum(ref.astype(np.float64) ** 2))
+            frames.append(_frame_rms(block, frame))
+            mix_frames.append(_frame_rms(ref[None], frame)[0])
+            list(pool.map(lambda w, b: w and w.write(np.clip(b * RAW_GAIN, -1, 1).T), writers, block))
+            report(min(hi, lo + (hi - lo) * (s + m) / n), msg)
+        for w in writers:
+            if w:
+                w.close()
+        return gram, dot, energy, frames, mix_frames
+
+    known: dict = {}
     try:
-        report(start, "트랙 분리 중")
         with ThreadPoolExecutor(8) as pool:
-            for s, block in _blocks(model, mix):
-                block = block[idx]
-                ref = mix[:, s:s + block.shape[-1]]
-                flat = block.reshape(len(idx), -1)
-                gram += flat @ flat.T
-                dot += flat @ ref.reshape(-1)
-                energy += float(np.sum(ref.astype(np.float64) ** 2))
-                frames.append(_frame_rms(block, frame))
-                mix_frames.append(_frame_rms(ref[None], frame)[0])
-                list(pool.map(lambda w, b: w.write(np.clip(b * RAW_GAIN, -1, 1).T), writers, block))
-                report(start + (0.93 - start) * (s + block.shape[-1]) / n, "트랙 분리 중")
+            half = (start + 0.93) / 2
+            heard = listen(mix, {}, start, half, "트랙 분리 중 (1/2)")
+            v = names.index("vocals") if "vocals" in names else -1
+            if v >= 0 and heard[0][v, v] >= SUNG * max(heard[2], 1e-9):
+                # 보컬이 큰 동안 다른 악기의 높은 소리가 보컬로 끌려간다. 보컬을 줄인 곡을 한 번 더 들으면 악기가 더 온전히 나온다
+                voice = sf.read(str(files["vocals"]), dtype="float32", always_2d=True)[0].T / RAW_GAIN
+                known = {k: sf.SoundFile(str(files[k])) for k in names if k in VOICE}
+                heard = listen(mix - np.float32(CUT) * voice, known, half, 0.93, "보컬을 줄이고 악기를 다시 듣는 중 (2/2)")
+            gram, dot, energy, frames, mix_frames = heard
     except torch.cuda.OutOfMemoryError as e:
         raise mega.ModelError("그래픽카드 메모리가 부족해요. 곡 생성 서버나 게임처럼 그래픽카드를 쓰는 프로그램을 끄고 "
                               "다시 하거나, 연산 장치를 cpu로 바꿔 주세요(느려요).") from e
     finally:
-        for w in writers:
-            w.close()
+        for w in [*writers, *known.values()]:
+            if w:
+                w.close()
         if own:
             del model
             gc.collect()
