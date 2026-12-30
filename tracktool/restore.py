@@ -7,6 +7,7 @@
  3. 앞뒤 몇 초 안에 같은 음역에서 울린 트랙일수록 주인일 가능성을 높게 본다.
  4. 어느 트랙과도 닮지 않은 소리는 나머지에 남긴다.
  5. 트랙이 쉬는 동안에는 그 트랙다운 크기의 소리(끊긴 연주)만 돌려준다. 작은 조각까지 주면 쉬는 곳에 잡음이 깔린다.
+ 6. 보컬에는 부르는 동안에도 끊긴 소리만 돌려준다. 묻히는 작은 조각은 대개 다른 악기라, 실제 녹음 50곡에서 보컬을 0.7dB 나쁘게 했다.
 실제 곡 3개에서 보컬·드럼을 일부러 끊어 넣었을 때 약 70%를 되찾았다. 범위와 반복 횟수는 그 시험으로 정한 값이다."""
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ ROUNDS = 3
 EVENT = 10.0       # 쉬는 트랙에는 평소 큰 소리보다 이만큼(dB) 작은 소리까지만 돌려준다
 UNDER = 6.0        # 연주 중인 트랙에는 지금 소리보다 이만큼(dB) 작은 조각을 돌려준다(연주에 묻힌다)
 # 기준 둘은 실제 곡 3개에서 되찾는 비율(74→72%)과 쉬는 곳의 잡음(-33→-54dB)을 함께 재서 정했다
+CLEAR = {"vocals", "lead-vocal", "back-vocal"}  # 묻히는 작은 조각은 받지 않는 트랙
 HOLD = {"bass"}    # 이미 정확해서 돌려받으면 오히려 나빠지는 트랙
 BLOCK, EDGE = 60, 5  # 초. 긴 곡도 메모리를 일정하게 쓰도록 나눠 처리한다
 
@@ -66,14 +68,16 @@ class _Restorer:
         r = int(NEAR * self.sr / HOP)
         return self.torch.nn.functional.max_pool1d(self.power(Z)[None], 2 * r + 1, 1, r)[0]
 
-    def gate(self, got, own, usual: float):
-        """시간마다 돌려줘도 되는지(0~1). got·own: 돌려줄 소리와 지금 트랙의 스펙트럼."""
+    def gate(self, got, own, usual: float, hide: bool = True):
+        """시간마다 돌려줘도 되는지(0~1). got·own: 돌려줄 소리와 지금 트랙의 스펙트럼. hide: 연주에 묻히는 작은 조각도 줄지."""
         t = self.torch
         roll = lambda x, r, f: f(x[None, None], 2 * r + 1, 1, r)[0, 0]  # noqa: E731
         high, mean = t.nn.functional.max_pool1d, t.nn.functional.avg_pool1d
         g, o = ((z.abs() ** 2).mean(0).sum(0) for z in (got, own))
         event = (roll(g, 3, mean) > usual * 10 ** (-EVENT / 10)).float()
         event = roll(event, 3, high)  # 소리의 시작과 끝이 잘리지 않게 앞뒤 0.07초를 더한다
+        if not hide:
+            return roll(event, 1, mean)
         hidden = (g < roll(o, 2, mean) * 10 ** (-UNDER / 10)).float()
         return roll(t.maximum(event, hidden), 1, mean)
 
@@ -99,7 +103,7 @@ class _Restorer:
             left = R
             for k in give:
                 d = R * (self.back @ (like[k] / total * sure))[None]
-                d = d * self.gate(d, Z[k], usual[k])
+                d = d * self.gate(d, Z[k], usual[k], k not in CLEAR)
                 got[k], Z[k], left = got[k] + d, Z[k] + d, left - d
             R = left
         return {k: t.istft(z, NFFT, HOP, window=self.win, length=rest.shape[1]).cpu().numpy() for k, z in got.items()}
