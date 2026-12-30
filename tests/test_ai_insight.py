@@ -32,7 +32,8 @@ def plucks(sec=10, rev=0.0, drive=0.0, decay=25.0):
         ir_t = np.arange(int(SR * 2.0)) / SR
         ir = np.random.default_rng(1).standard_normal(len(ir_t)) * np.exp(-ir_t * 6.9 / rev) * 0.02
         ir[0] = 1.0
-        y = np.convolve(y, ir)[: len(t)]
+        from scipy.signal import fftconvolve
+        y = fftconvolve(y, ir)[: len(t)]
     if drive:
         y = np.tanh(y * drive) / np.tanh(drive)
     y = y / np.max(np.abs(y)) * 0.8

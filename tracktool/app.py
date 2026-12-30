@@ -1151,6 +1151,10 @@ def _preview(path):
 def _samples_table(rows):
     data = []
     for i, (s, score, why) in enumerate(rows, 1):
+        if s.audio_role and s.audio_role != s.role:
+            why += f" · 이름과 다름(음향 추정 {ROLES[s.audio_role][0]})"
+        elif s.role_by == "clap":
+            why += " · 음향 추정"
         data.append([i, s.name, ROLES.get(s.role, (s.role,))[0], s.kind, s.bpm or "-", s.key or "-",
                      f"{s.duration:.1f}s", f"{score:.2f}", why])
     choices = [(f"{i}. {s.name}", s.path) for i, (s, _, _) in enumerate(rows, 1)]
@@ -1359,7 +1363,10 @@ def do_index(folder, progress=gr.Progress()):
 
 
 def _index_or_error(folder):
-    infos, vecs = load_index(folder.strip().strip('"'), OUTPUT_ROOT)
+    try:
+        infos, vecs = load_index(folder.strip().strip('"'), OUTPUT_ROOT)
+    except SamplesUnavailable as exc:
+        raise gr.Error(str(exc)) from exc
     if not infos:
         raise gr.Error("먼저 샘플 폴더를 색인해 주세요.")
     return infos, vecs

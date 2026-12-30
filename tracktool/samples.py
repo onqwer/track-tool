@@ -10,6 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import tempfile
+import zipfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -50,6 +53,8 @@ class SampleInfo:
     role: str
     role_by: str           # filename | clap
     mtime: float
+    size: int = -1
+    audio_role: str | None = None
 
 
 class SamplesUnavailable(Exception):
@@ -104,38 +109,61 @@ def get_embedder() -> ClapEmbedder:
     return _embedder
 
 
-def _clip(path_or_audio, sr: int, start: float = 0.0, end: float | None = None, max_sec: float = 10.0):
+def _clip(path_or_audio, sr: int, start: float = 0.0, end: float | None = None):
     if isinstance(path_or_audio, np.ndarray):
         y = path_or_audio
     else:
         a, _ = load_audio(path_or_audio, sr=sr)
         y = a.mean(axis=0)
-    a0 = int(start * sr)
-    a1 = len(y) if not end else min(len(y), int(end * sr))
-    y = y[a0:a1]
-    n = int(max_sec * sr)
-    if len(y) > n:  # 가장 큰 10초 구간
-        hop = sr
-        starts = range(0, len(y) - n + 1, hop)
-        best = max(starts, key=lambda s: float(np.mean(y[s:s + n] ** 2)))
-        y = y[best:best + n]
+    if y.ndim == 2:
+        y = y.mean(axis=0)
+    if start < 0 or (end and end <= start):
+        raise SamplesUnavailable("검색 구간의 시작과 끝을 확인해 주세요.")
+    y = y[int(start * sr):int(end * sr) if end else None]
+    if not len(y):
+        raise SamplesUnavailable("검색 구간에 소리가 없습니다.")
     return y
 
 
+def _embedding(emb, y):
+    # 긴 소리는 앞·중간·끝에서 최대 10초씩, 겹치지 않는 구간을 사용한다.
+    n = 10 * emb.sr
+    count = min(3, (len(y) + n - 1) // n)
+    if len(y) <= 3 * n:
+        clips = np.array_split(y, count)
+    else:
+        starts = (0, (len(y) - n) // 2, len(y) - n)
+        clips = [y[start:start + n] for start in starts]
+    active = [c for c in clips if np.any(c)]
+    if not active:
+        raise SamplesUnavailable("무음 구간은 검색할 수 없습니다.")
+    v = emb.audio(active).mean(axis=0)
+    norm = np.linalg.norm(v)
+    if not np.isfinite(norm) or norm == 0:
+        raise SamplesUnavailable("음색을 판별할 수 없습니다.")
+    return v / norm
+
+
+def _tokens(name):
+    return re.findall(r"[a-z]+|[0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower())
+
+
 def role_from_name(name: str) -> str | None:
-    low = name.lower().replace("_", " ").replace("-", " ")
-    for role, (_, words, _) in ROLES.items():
-        if any(w in low for w in words):
-            return role
-    return None
+    words = set(_tokens(name))
+    aliases = {"snares":"snare", "drums":"drum", "hats":"hat", "vocals":"vocal",
+               "strings":"string", "pads":"pad", "synths":"synth", "guitars":"guitar",
+               "kicks":"kick", "loops":"loop", "contrabass":"bass", "drumloop":"drum"}
+    words.update(aliases[w] for w in words.copy() if w in aliases)
+    matches = [role for role, (_, hints, _) in ROLES.items() if words.intersection(hints)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def bpm_from_name(name: str) -> float | None:
     """파일 이름에 적힌 BPM(예: 'loop_120bpm', 'Am_128')이 있으면 그 값을 쓴다(샘플 팩 관례)."""
-    import re
     low = name.lower()
+    low = re.sub(r"(?<!\d)\d+(?:[.,]\d+)?[ _-]*(?:khz|hz|kbps|bit|ms|db)", " ", low)
     # 'bpm'이 붙은 숫자를 먼저 보고, 없으면 60~200 사이의 첫 숫자를 쓴다('loop_01_120', '808_bass_140'의 01·808은 건너뜀)
-    for pat in (r"(?<!\d)(\d{2,3})[\s_-]*bpm", r"bpm[\s_-]*(\d{2,3})(?!\d)", r"(?<!\d)(\d{2,3})(?!\d)"):
+    for pat in (r"(?<!\d)(\d{2,3})[\s_-]*bpm", r"bpm[\s_-]*(\d{2,3})(?!\d)", r"(?<![a-z0-9])(\d{2,3})(?![a-z0-9])"):
         for m in re.finditer(pat, low):
             if 60 <= int(m.group(1)) <= 200:
                 return float(m.group(1))
@@ -148,29 +176,35 @@ def index_dir(folder: str | os.PathLike, root: str | os.PathLike) -> Path:
 
 
 def build_index(folder: str | os.PathLike, index_root: str | os.PathLike, embedder=None, progress=None,
-                max_files: int = 20000) -> tuple[list[SampleInfo], np.ndarray]:
+                max_files: int | None = None) -> tuple[list[SampleInfo], np.ndarray]:
     """샘플 폴더(하위 폴더 포함)를 색인한다. 바뀌지 않은 파일은 다시 계산하지 않는다."""
     from .analyze import estimate_key
 
     import librosa
-    folder = Path(folder)
+    if not str(folder).strip():
+        raise SamplesUnavailable("샘플 폴더를 선택해 주세요.")
+    folder = Path(folder).resolve()
     if not folder.is_dir():
         raise SamplesUnavailable(f"폴더를 찾을 수 없습니다: {folder}")
     report = progress or (lambda f, m: None)
     emb = embedder or get_embedder()
     idx = index_dir(folder, index_root)
-    old_info, old_vec = load_index(folder, index_root)
+    try:
+        old_info, old_vec = load_index(folder, index_root)
+    except SamplesUnavailable:
+        old_info, old_vec = [], None
     old = {i.path: (i, v) for i, v in zip(old_info, old_vec)} if old_info else {}
 
-    files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in AUDIO_EXT)[:max_files]
+    files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in AUDIO_EXT and p.is_file())[:max_files]
     if not files:
         raise SamplesUnavailable("폴더에 오디오 파일이 없습니다.")
     role_vecs = None
     infos, vecs = [], []
     for n, f in enumerate(files):
         report(n / len(files), f"샘플 색인 중 {n + 1}/{len(files)}")
-        mt = f.stat().st_mtime
-        if str(f) in old and old[str(f)][0].mtime == mt:
+        stat = f.stat()
+        mt = stat.st_mtime_ns
+        if str(f) in old and old[str(f)][0].mtime == mt and old[str(f)][0].size == stat.st_size:
             infos.append(old[str(f)][0]); vecs.append(old[str(f)][1])
             continue
         try:
@@ -180,50 +214,85 @@ def build_index(folder: str | os.PathLike, index_root: str | os.PathLike, embedd
         mono = a.mean(axis=0)
         dur = len(mono) / sr
         y22 = librosa.resample(mono, orig_sr=sr, target_sr=22050)
-        bpm = None
-        kind = "loop" if dur >= 3.5 else "one-shot"
-        if kind == "loop" and (bpm := bpm_from_name(f.stem)) is None:
-            t, _ = librosa.beat.beat_track(y=y22, sr=22050)
-            t = float(np.atleast_1d(t)[0])
-            bpm = round(t, 1) if t > 0 else None
+        tags = set(_tokens(f.stem))
+        single = "oneshot" in tags or {"one", "shot"} <= tags
+        explicit_loop = bool(tags & {"loop", "loops", "drumloop"})
+        bpm = bpm_from_name(f.stem)
+        kind = "one-shot"
+        if not single and (explicit_loop or bpm or dur >= 1):
+            # 박이 세 개 이상 있어야 두 박 간격을 비교할 수 있다.
+            beats = []
+            if not explicit_loop or not bpm:
+                tempo, beats = librosa.beat.beat_track(y=y22, sr=22050, trim=False)
+                if bpm is None and len(beats) >= 3:
+                    bpm = round(float(np.atleast_1d(tempo)[0]), 1)
+            if explicit_loop or len(beats) >= 3 or "bpm" in f.stem.lower() and bpm:
+                kind = "loop"
+        if kind == "one-shot":
+            bpm = None
         key, conf = estimate_key(y22, 22050)
         if conf is not None and conf < 0.5:
             key = None
         y48 = librosa.resample(mono, orig_sr=sr, target_sr=emb.sr)
-        v = emb.audio([_clip(y48, emb.sr)])[0]
+        try:
+            v = _embedding(emb, y48)
+        except SamplesUnavailable:
+            continue
         role = role_from_name(f.stem) or role_from_name(f.parent.name)
-        by = "filename"
-        if role is None:
+        if role_vecs is None:
             try:
-                if role_vecs is None:
-                    role_vecs = emb.text([r[2] for r in ROLES.values()])
-                role = list(ROLES)[int(np.argmax(role_vecs @ v))]
-                by = "clap"
-            except Exception:
-                role, by = "fx", "unknown"
-        infos.append(SampleInfo(str(f), f.name, round(dur, 2), kind, bpm, key, role, by, mt))
+                role_vecs = emb.text([r[2] for r in ROLES.values()])
+            except (AttributeError, SamplesUnavailable):
+                role_vecs = False  # 오디오 전용 모델은 텍스트 비교를 지원하지 않는다.
+        audio_role = None if role_vecs is False else list(ROLES)[int(np.argmax(role_vecs @ v))]
+        by = "filename" if role else ("clap" if audio_role else "unknown")
+        infos.append(SampleInfo(str(f), f.name, round(dur, 2), kind, bpm, key,
+                                role or audio_role or "unknown", by, mt, stat.st_size, audio_role))
         vecs.append(v)
     if not vecs:
         raise SamplesUnavailable("읽을 수 있는 오디오 파일이 하나도 없습니다. 파일이 깨졌는지 확인해 주세요.")
     idx.mkdir(parents=True, exist_ok=True)
-    np.save(idx / "vectors.npy", np.stack(vecs))
-    (idx / "samples.json").write_text(json.dumps({"folder": str(folder), "samples": [asdict(i) for i in infos]},
-                                                 ensure_ascii=False, indent=0), encoding="utf-8")
+    matrix = np.stack(vecs)
+    meta = json.dumps({"model": CLAP_MODEL, "folder": str(folder), "samples": [asdict(i) for i in infos]},
+                      ensure_ascii=False).encode()
+    with tempfile.NamedTemporaryFile(dir=idx, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        with pending.open("wb") as stream:
+            np.savez(stream, metadata=np.frombuffer(meta, dtype=np.uint8), vectors=matrix)
+        pending.replace(idx / "index-v2.npz")
+    finally:
+        pending.unlink(missing_ok=True)
     report(1.0, "색인 완료")
-    return infos, np.stack(vecs)
+    return infos, matrix
 
 
 def load_index(folder, index_root) -> tuple[list[SampleInfo], np.ndarray | None]:
     idx = index_dir(folder, index_root)
-    if not (idx / "samples.json").exists():
+    path = idx / "index-v2.npz"
+    if not path.exists():
+        if (idx / "samples.json").exists():
+            raise SamplesUnavailable("이전 버전 색인입니다. 색인 만들기·갱신을 한 번 실행해 주세요.")
         return [], None
-    data = json.loads((idx / "samples.json").read_text(encoding="utf-8"))
-    return [SampleInfo(**d) for d in data["samples"]], np.load(idx / "vectors.npy")
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            meta = json.loads(data["metadata"].tobytes())
+            vectors = data["vectors"]
+        infos = [SampleInfo(**row) for row in meta["samples"]]
+        if (meta["model"] != CLAP_MODEL or Path(meta["folder"]) != Path(folder).resolve()
+                or not infos or vectors.ndim != 2 or vectors.shape[0] != len(infos)
+                or not vectors.shape[1] or not np.isfinite(vectors).all()):
+            raise ValueError("inconsistent index")
+        return infos, vectors
+    except (ValueError, TypeError, KeyError, OSError, EOFError, zipfile.BadZipFile) as exc:
+        raise SamplesUnavailable("색인을 읽을 수 없습니다. 색인 만들기·갱신을 실행해 주세요.") from exc
 
 
 def search(query, infos, vecs, embedder=None, start=0.0, end=None, top_n=10) -> list[tuple[SampleInfo, float]]:
     emb = embedder or get_embedder()
-    q = emb.audio([_clip(query, emb.sr, start, end)])[0]
+    q = _embedding(emb, _clip(query, emb.sr, start, end))
+    if vecs.ndim != 2 or vecs.shape != (len(infos), len(q)):
+        raise SamplesUnavailable("색인과 검색 모델이 다릅니다. 색인을 다시 만들어 주세요.")
     sims = vecs @ q
     order = np.argsort(sims)[::-1][:top_n]
     return [(infos[i], float(sims[i])) for i in order]
@@ -252,8 +321,10 @@ def key_match(song: str | None, sample: str | None) -> tuple[float, str]:
 
 
 def bpm_match(song: float | None, sample: float | None, kind: str) -> tuple[float, str]:
-    if kind == "one-shot" or not sample:
+    if kind == "one-shot":
         return 0.6, "원샷이라 템포 상관없음"
+    if not sample:
+        return 0.5, "샘플 BPM 미상"
     if not song:
         return 0.5, "곡 BPM 미상"
     best = min(abs(sample * m / song - 1) for m in (0.5, 1, 2))
@@ -270,7 +341,7 @@ def recommend(song_bpm, song_key, present_roles: set[str], infos, vecs, song_cli
     style = None
     if song_clip is not None:
         emb = embedder or get_embedder()
-        style = vecs @ emb.audio([_clip(song_clip, emb.sr)])[0]
+        style = vecs @ _embedding(emb, _clip(song_clip, emb.sr))
     missing = [r for r in ROLES if r not in present_roles]
     out = []
     for role in missing + [r for r in ROLES if r in present_roles]:
