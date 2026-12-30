@@ -44,6 +44,7 @@ SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest))+$")  # 겹·�
 NO_BASS = {"bass", "drums", "kick", "snare", "hh", "toms", "vocals", "lead-vocal", "back-vocal"}  # 베이스를 빼지 않는 트랙
 MIXED = ("percussion", "guitar", "keys", "bowed_strings", "wind")
 PARENT = {c: p for p, cs in CHILDREN.items() for c in cs}
+DRUMS = "drums"
 
 
 @dataclass
@@ -82,6 +83,7 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
     b = names.index("bass") if "bass" in names else -1
     if b >= 0 and b not in kept and active[b] >= MIN_ACTIVE and own[b] >= MIN_GAIN * energy:
         kept = kept[:MAX_AUTO - 1] + [b]
+    kept = _one_drum_set(names, kept, gram, dot, energy)
 
     stats = []
     for i, k in enumerate(names):
@@ -92,6 +94,8 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
             why = "소리가 충분히 있어 따로 둠"
         elif active[i] < MIN_ACTIVE:
             why = f"들리는 시간이 {MIN_ACTIVE * 100:.0f}% 미만"
+        elif names[i] in CHILDREN[DRUMS] and DRUMS in names and names.index(DRUMS) in kept:
+            why = f"{STEM_KO.get(DRUMS, DRUMS)} 트랙과 겹치는 소리"
         else:
             over = max(kept, key=lambda j: gram[i, j], default=None)
             why = (f"{STEM_KO.get(names[over], names[over])} 트랙과 겹치는 소리"
@@ -99,6 +103,35 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
         rms = 10 * np.log10(max(own[i] / (2 * samples), 1e-18))
         stats.append(StemStat(k, round(float(share), 4), round(float(active[i]), 3), round(float(rms), 1), i in kept, why))
     return sorted(stats, key=lambda s: -s.share)
+
+
+def _one_drum_set(names, kept, gram, dot, energy) -> list[int]:
+    """드럼이 `drums`와 세부(킥·스네어·하이햇·탐)로 갈려 함께 남지 않게 한다.
+
+    언제 갈리나: 모델의 `drums`에 킥 소리가 일부만 들면(실제 곡에서 킥 음역의 12~58%) 남은 킥이 원곡의 1% 넘게 남아
+    `kick`도 따로 둘 이유가 생긴다. 또 `kick`이 먼저 뽑히고 `drums`의 효과가 그 0.9배보다 작으면 `kick`이 남은 채
+    뒤에 `drums`가 더 뽑힌다. 그러면 `_split_groups`가 `drums`에서 킥을 빼서, 드럼 트랙만 들으면 킥이 빈다.
+    고치는 법: `drums`만 두어도 원곡에서 설명하는 소리가 1% 안쪽으로만 줄면 `drums`만 둔다. 그보다 많이 줄면
+    소리를 잃지 않게 둘 다 고른 채로 두고, `fold_drums`가 두 소리를 드럼 트랙 하나로 합친다.
+    드럼 밖의 트랙은 넣거나 빼지 않는다."""
+    if DRUMS not in names or names.index(DRUMS) not in kept:
+        return kept
+    inside = {names.index(c) for c in CHILDREN[DRUMS] if c in names}
+    if not inside & set(kept):
+        return kept
+    left = lambda ks: energy - 2 * dot[ks].sum() + gram[np.ix_(ks, ks)].sum()  # noqa: E731
+    alone = [k for k in kept if k not in inside]
+    return alone if left(alone) <= left(kept) + MIN_GAIN * energy else kept
+
+
+def fold_drums(tracks: dict[str, np.ndarray]) -> None:
+    """함께 고른 `drums`와 세부 드럼(킥·스네어·하이햇·탐)을 드럼 트랙 하나로 합친다(합은 그대로라 원곡은 안 바뀐다).
+    `_split_groups`와 `_grow` 뒤에 부른다. 세부만 고른 경우(`drums` 없음)는 그대로 둔다."""
+    if DRUMS not in tracks:
+        return
+    for c in CHILDREN[DRUMS]:
+        if c in tracks:
+            tracks[DRUMS] = tracks[DRUMS] + tracks.pop(c)
 
 
 def _split_mixed(names, kept, gram, dot, energy, active) -> list[int]:
