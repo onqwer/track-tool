@@ -36,6 +36,12 @@
         <div class="tt-bar"><b>고칠 곳</b><select data-where aria-label="고칠 곳"><option value="all">곡 전체</option><option value="some">고른 트랙만</option></select><button data-a="pcut"></button><button data-a="prepeat">바로 뒤에 한 번 더</button><button data-a="pcopy">복사</button><button data-a="pmove">오려 두기</button><button data-a="pblank" title="이 구간 앞에 같은 길이의 빈 자리를 넣습니다">앞에 빈 자리 넣기</button></div>
         <div class="tt-bar tt-clip" hidden><b>붙이기</b><span></span><button data-a="ppaste" class="tt-go">재생 위치에 붙이기</button><button data-a="pdrop">그만두기</button></div>
         <div class="tt-bar"><b>표시</b><span class="tt-marks"></span><input type="text" data-mark maxlength="24" placeholder="이름 (예: 후렴)" aria-label="표시 이름"><button data-a="markadd">재생 위치에 표시</button><button data-a="markdel" hidden>이 표시 지우기</button><button data-a="markfind" title="화음과 쉬는 트랙이 되풀이되는 모양을 여덟 마디씩 견줍니다. 틀릴 수 있어요">비슷한 구간 찾기</button></div></details>
+      <details class="tt-more tt-beats"><summary>박자·화음 고치기</summary>
+        <div class="tt-bar"><b>빠르기</b><span class="tt-bpm"></span><button data-a="bdouble">2배로</button><button data-a="bhalf">절반으로</button><button data-a="bsteady" title="처음부터 끝까지 같은 빠르기로 만든 곡이면 박을 한 줄로 고르게 맞춥니다">고르게</button></div>
+        <div class="tt-bar"><b>마디</b><select data-meter aria-label="한 마디의 박 수"></select><button data-a="bfirst">재생 위치가 첫 박</button></div>
+        <div class="tt-bar"><b>박 자리</b><button data-a="bpull" title="재생 위치에서 가장 가까운 박 하나를 재생 위치로 옮깁니다">가까운 박을 재생 위치로</button><button data-a="bback" aria-label="모든 박을 0.01초 앞으로">모두 ◀</button><button data-a="bahead" aria-label="모든 박을 0.01초 뒤로">모두 ▶</button><button data-a="bfine" title="박마다 소리가 커지는 순간을 찾아 맞춥니다">소리에 맞추기</button><button data-a="bfound">처음 찾은 박으로</button></div>
+        <div class="tt-bar"><b>화음</b><span class="tt-chord" role="status"></span><select data-root aria-label="근음"></select><select data-shape aria-label="화음 종류"></select><button data-a="cset">바꾸기</button><button data-a="cnone">화음 없음</button></div>
+        <div class="tt-bar"><b>음</b><button data-a="cfit" title="고른 음을 그 자리 화음의 가장 가까운 음으로 옮깁니다">고른 음을 화음에 맞추기</button></div></details>
       <details class="tt-more"><summary>더보기 — 화음·놓친 음·MIDI·구간·소리 예시</summary>
         <div class="tt-bar"><b>음표 가져오기</b><button data-a="midi" title="MIDI 파일의 트랙마다 새 악기 트랙을 만듭니다">MIDI 불러오기</button></div>
         <div class="tt-bar"><b>보기</b><button data-a="easy"></button><button data-a="maybe" aria-pressed="false">놓친 음 후보</button></div>
@@ -52,7 +58,7 @@
         <span>세기 <button data-a="softer" aria-label="작게">−</button><button data-a="louder" aria-label="크게">＋</button></span>
         <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option><option value="2s">8분 스윙</option><option value="4s">16분 스윙</option></select><button data-a="snap">박자 맞추기</button></span></div></div>
       <audio preload="none"></audio>`;
-    const small = root.clientWidth < 600;
+    const small = root.clientWidth < 600, M = D.meter || 4;  // 한 마디의 박 수
     let heard = new Set(conf.tracks);
     const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $("canvas"), g = cv.getContext("2d"), el = $("audio");
     // 구간 반복: <audio>는 되감을 때 수십 ms가 비므로, 그 구간만 받아 샘플 단위로 되풀이한다. 나머지 코드는 어느 쪽이든 au로만 다룬다
@@ -92,6 +98,7 @@
     const at = s => { const m = /^\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*$/.exec(s); return m ? (+m[1] || 0) * 60 + +m[2] : NaN; };
     const spans = k => ((field(k) || {}).value || "").split(/[,\n]/).map(p => p.split(/[-~]/).map(at)).filter(p => p.length === 2 && p[1] > p[0]);
     const fine = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0");
+    let chord = null;  // 고치려고 고른 화음 칸 {s, e, n}
     let sel = null;  // 마디 줄을 끌어 고르는 중인 반복 구간 [처음, 지금](초)
     let scrub = null;  // 재생 바를 끄는 동안의 위치(초). 놓을 때 소리를 옮긴다
     const at0 = () => scrub === null ? au.currentTime : scrub;
@@ -117,14 +124,14 @@
       g.fillStyle = "#111827"; g.fillRect(0, 0, w, H);
       D.beats.forEach((t, i) => {
         if (t < a - 1 || t > b + 1) return;
-        const x = t * px - x0, k = ((i - D.bar) % 4 + 4) % 4 === 0;
+        const x = t * px - x0, k = ((i - D.bar) % M + M) % M === 0;
         g.fillStyle = k ? "#4b5563" : "#1f2937"; g.fillRect(x, k ? 0 : HEAD, 1, H);
-        if (k) { g.fillStyle = "#9ca3af"; g.font = "10px sans-serif"; g.fillText(Math.floor((i - D.bar) / 4) + 1, x + 3, 10); }
+        if (k) { g.fillStyle = "#9ca3af"; g.font = "10px sans-serif"; g.fillText(Math.floor((i - D.bar) / M) + 1, x + 3, 10); }
       });
       (easy ? D.easy : D.chords).forEach((c, i) => {
         if (c.e < a || c.s > b) return;
         const x = c.s * px - x0, cw = (c.e - c.s) * px - 2;
-        g.fillStyle = "#1e3a5f"; g.fillRect(x, 14, cw, 26);
+        g.fillStyle = chord && Math.abs(c.s - chord.s) < 0.01 ? "#f97316" : "#1e3a5f"; g.fillRect(x, 14, cw, 26);
         g.fillStyle = "#e0f2fe"; g.font = "bold 14px sans-serif";
         g.save(); g.beginPath(); g.rect(x, 14, cw, 26); g.clip(); g.fillText(c.n, Math.max(x, 0) + 5, 32); g.restore();
       });
@@ -203,9 +210,9 @@
       busy = Date.now();
       clearTimeout(saver); saver = 0;
       const was = !au.paused || hold; hold = false; au.pause();  // 듣는 중이었으면 반영된 뒤 이어서 재생한다
-      keep(); Object.assign(window.ttView, { picked: op === "edit" ? [...picked] : [], from: conf.rev, play: was });  // 이어서 또 고칠 수 있게 고른 음을 지킨다
+      keep(); Object.assign(window.ttView, { picked: op === "edit" || op === "fit" ? [...picked] : [], from: conf.rev, play: was });  // 이어서 또 고칠 수 있게 고른 음을 지킨다
       root.classList.add("tt-busy");  // 끝나면 화면이 새로 그려진다. 실패하면 진행 막대가 사라질 때 푼다
-      const wait = setInterval(() => { if (!root.isConnected) clearInterval(wait); else if (Date.now() - busy > 2500 && !(document.querySelector("#tt-jobs")?.textContent || "").includes("⏳")) { clearInterval(wait); root.classList.remove("tt-busy"); if (lost) { held = lost; range(); } if (was) go(); } }, 500);
+      const wait = setInterval(() => { if (!root.isConnected) clearInterval(wait); else if (Date.now() - busy > 2500 && !(document.querySelector("#tt-jobs")?.textContent || "").includes("⏳")) { clearInterval(wait); root.classList.remove("tt-busy"); $("[data-meter]").value = M; if (lost) { held = lost; range(); } if (was) go(); } }, 500);
       box.value = JSON.stringify({ ...more, op, to, set: full() ? values() : undefined, ids: [...picked], rev: conf.rev, dir: conf.dir, n: busy }); box.dispatchEvent(new Event("input", { bubbles: true }));
     };
     // 고른 음 고치기: 한 번에 움직이는 크기는 1/4박(박자를 못 찾은 곡은 0.1초)
@@ -441,15 +448,15 @@
     const seek = t => { au.currentTime = Math.min(Math.max(t, 0), D.seconds); follow = true; draw(); now(); };
     const type = (n, v) => { n.value = v; n.dispatchEvent(new Event("input", { bubbles: true })); n.dispatchEvent(new Event("blur")); };
     // 구간 편집: 노란 반복 구간이 곧 고칠 구간이다
-    const barAt = t => { if (D.beats.length < 2) return ""; const i = D.beats.findLastIndex(b => b <= t + 0.03); return Math.floor((i - D.bar) / 4) + 1; };
-    let held = before.held || null, lost = null, mark = -1;  // held: 복사하거나 오려 둔 구간 {s, e, move, tracks}
+    const barAt = t => { if (D.beats.length < 2) return ""; const i = D.beats.findLastIndex(b => b <= t + 0.03); return Math.floor((i - D.bar) / M) + 1; };
+    let showing = null, held = before.held || null, lost = null, mark = -1;  // held: 복사하거나 오려 둔 구간 {s, e, move, tracks}
     const where = () => $("[data-where]").value === "some";
     const range = () => {
       const some = where(), on = ids();
       $(".tt-range").textContent = loop.on ? `${fine(loop.s)} ~ ${fine(loop.e)}${D.beats.length > 1 ? ` (마디 ${barAt(loop.s)}~${Math.max(barAt(loop.e - 0.05), barAt(loop.s))})` : ""}` : "⟲ 반복을 켜고 위쪽 마디 줄을 끌어 구간을 고르세요.";
       ["pcut", "prepeat", "pcopy", "pmove", "pblank"].forEach(a => { $(`[data-a="${a}"]`).disabled = !loop.on || some && !on.length; });
       $('[data-a="pcut"]').textContent = some ? "소리 비우기" : "빼고 당겨 붙이기"; $('[data-a="pblank"]').hidden = some;
-      $(".tt-clip").hidden = !held;
+      $(".tt-clip").hidden = !held; if (showing) showing();
       if (held) $(".tt-clip span").textContent = `${held.move ? "옮길" : "복사한"} 구간 ${fine(held.s)} ~ ${fine(held.e)} · ${held.tracks ? held.tracks.map(t => conf.labels[t] || t).join(", ") + " (그 자리를 덮어써요)" : "곡 전체 (그 자리에 끼워 넣어요)"}`;
     };
     const part = (kind, more = {}) => {
@@ -472,12 +479,36 @@
       markdel() { if (mark >= 0) act("marks", null, { marks: D.marks.filter((_, i) => i !== mark) }); }, markfind() { act("marks"); },
     };
     $("[data-where]").onchange = range; marks();
+    // 박자·화음 고치기: 소리는 그대로이고 박 자리·화음 이름만 바뀐다(화음에 맞추기는 음의 소리도 옮긴다)
+    [2, 3, 4, 5, 6, 7].forEach(n => choice($("[data-meter]"), n, n + "박" + (n === 4 ? " (보통)" : n === 3 ? " (왈츠)" : "")));
+    $("[data-meter]").value = M; $("[data-meter]").onchange = e => beat("meter", { at: au.currentTime, value: +e.target.value });
+    [["", "메이저"], ["m", "마이너 (m)"], ["7", "7"], ["maj7", "maj7"], ["m7", "m7"], ["dim", "dim"], ["sus4", "sus4"]].forEach(([v, n]) => choice($("[data-shape]"), v, n));
+    NAMES.forEach(n => choice($("[data-root]"), n, n));
+    const FLATS = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#" };
+    const beat = (how, more = {}) => act("beats", null, { how, ...more });
+    { const b = D.beats, gaps = b.slice(1).map((t, i) => t - b[i]).sort((x, y) => x - y), mid = gaps[gaps.length >> 1]; let n = 0; b.slice(1).forEach((t, i) => { n += Math.max(Math.round((t - b[i]) / mid), 1); });
+      $(".tt-bpm").textContent = b.length > 3 ? `${(60 * n / (b[b.length - 1] - b[0])).toFixed(1)} BPM` : "박을 찾지 못했어요"; root.querySelectorAll(".tt-beats button[data-a^=b], [data-meter]").forEach(x => { x.disabled = b.length < 4; }); }
+    $('[data-a="bfound"]').hidden = !D.found;
+    const showChord = () => {
+      $(".tt-chord").textContent = chord ? `${fine(chord.s)} ~ ${fine(chord.e)} ${chord.n}` : "악보 위쪽의 화음 칸을 누르거나, 반복 구간을 고르세요.";
+      ["cset", "cnone"].forEach(a => { $(`[data-a="${a}"]`).disabled = !chord && !loop.on; });
+      if (!chord) return;
+      const m = /^([A-G][#b]?)(.*)$/.exec(chord.n); if (m) { $("[data-root]").value = FLATS[m[1]] || m[1]; $("[data-shape]").value = m[2]; }
+    };
+    showing = showChord;
+    const chordAt = t => { const c = D.chords.find(c => c.s <= t && t < c.e); chord = c && chord && c.s === chord.s ? null : c || null; showChord(); draw(); };
+    const putChord = name => { const c = chord || (loop.on ? loop : null); if (c) act("chord", null, { s: c.s, e: c.e, name }); };
+    Object.assign(parts, {
+      bdouble() { beat("double"); }, bhalf() { beat("half"); }, bsteady() { beat("steady"); }, bfirst() { beat("first", { at: au.currentTime }); }, bpull() { beat("pull", { at: au.currentTime }); },
+      bback() { beat("shift", { value: -0.01 }); }, bahead() { beat("shift", { value: 0.01 }); }, bfine() { beat("fine"); }, bfound() { beat("found"); },
+      cset() { putChord($("[data-root]").value + $("[data-shape]").value); }, cnone() { putChord(""); }, cfit() { if (picked.size) act("fit"); else say("화음에 맞출 음표를 먼저 고르세요."); },
+    });
     const does = {
       play() { follow = true; if (mixing) { hold = !hold; face(); } else au.paused ? go() : au.pause(); },
       stop() { hold = false; au.pause(); face(); seek(loop.on ? loop.s : 0); roll.scrollLeft = loop.on ? loop.s * px - 40 : 0; keep(); },
       loop() {
         if (loop.on) return cycle(false);
-        const t = au.currentTime, bars = D.beats.filter((_, i) => ((i - D.bar) % 4 + 4) % 4 === 0); let i = Math.max(bars.findLastIndex(b => b <= t + 0.01), 0);
+        const t = au.currentTime, bars = D.beats.filter((_, i) => ((i - D.bar) % M + M) % M === 0); let i = Math.max(bars.findLastIndex(b => b <= t + 0.01), 0);
         if (loop.e <= loop.s || t < loop.s || t >= loop.e) { if (i && D.seconds - bars[i] < 0.5) i--; loop.s = bars.length > 1 ? bars[i] : Math.min(t, Math.max(D.seconds - 1, 0)); loop.e = Math.min(bars.length > 1 ? bars[i + 4] || D.seconds : loop.s + 8, D.seconds); }
         cycle(true); $(".tt-hint").textContent = "위쪽 마디 줄을 끌면 반복할 구간이 바뀌어요.";
       },
@@ -626,7 +657,7 @@
       }
       const got = find(e), best = got && got.n;
       if (best) { picked.has(best.id) ? picked.delete(best.id) : picked.add(best.id); tell(); }
-      else seek(x / px);
+      else { seek(x / px); if ($(".tt-beats").open && cy >= 13 && cy < HEAD - 4) chordAt(x / px); }
     }
     // 사용자가 직접 넘기면 재생 위치를 따라가지 않는다
     roll.addEventListener("wheel", e => {
@@ -650,14 +681,14 @@
     $('[data-a="easy"]').textContent = easy ? "화음: 기본" : "화음: 자세히";
     el.src = conf.mix;
     if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); $('[data-a="loop"]').setAttribute("aria-pressed", loop.on); }
-    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $("[data-where]").value = old.some || "all"; }
-    unfold(); size(); range(); refresh();
+    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-beats").open = !!old.beating; $("[data-where]").value = old.some || "all"; }
+    unfold(); size(); range(); showChord(); refresh();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, beating: $(".tt-beats").open, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
     if (adding) { adding = false; does.add($('[data-a="add"]')); }
   }

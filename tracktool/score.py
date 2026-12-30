@@ -19,7 +19,8 @@ import numpy as np
 
 from . import session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
-from .chords import SR, bar_offset, chord_name, find_chords
+from .beats import change, find, settle
+from .chords import FLAT, SHAPES, SHARP, SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
 
@@ -230,8 +231,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     y = sum(mono.values()) if mono else np.zeros(int(seconds * SR), np.float32)
     beats = []
     if np.abs(y).max() > 1e-3 and seconds > 3:
-        _, f = librosa.beat.beat_track(y=y, sr=SR, trim=False)
-        beats = librosa.frames_to_time(f, sr=SR).tolist()
+        beats = find(y)
     tones = [k for k in mono if not is_drum(k) and COPY.sub("", k) not in VOICES]
     chords = []
     if len(beats) >= 3 and tones:
@@ -277,7 +277,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
-    return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "tracks": list(stems),
+    return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "tracks": list(stems),
                   "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
 
 
@@ -510,8 +510,10 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
 
 
 def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], up: int = 0, later: float = 0.0,
-                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False, swing: bool = False) -> dict:
+                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False, swing: bool = False,
+                 ups: dict[int, int] | None = None) -> dict:
     """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤). swing이면 둘째 자리를 셋잇단만큼 늦춘다.
+    ups는 음마다 다르게 올릴 반음 수 {번호: 반음}.
     legato는 같은 트랙의 다음 음이 시작할 때까지로 길이를 맞춘다(빈틈은 잇고 겹침은 줄인다).
     원본에서 그 음의 소리만 떼어 내 바꾸고, 나머지 소리는 비트까지 그대로 둔다."""
     from .play import reshape
@@ -531,7 +533,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             a, sr = (np.zeros((2, 0), np.float32), SR) if soft else load_audio(stems[k])
             a = to_stereo(a)
             if is_drum(k) and not soft:
-                if up or longer or legato:
+                if up or longer or legato or ups:
                     raise ValueError("드럼 타격은 높이와 길이를 바꿀 수 없어요. 위치와 세기는 바꿀 수 있어요.")
                 from .drums import edit_hits
                 want = {}
@@ -559,7 +561,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                         continue
                     size = max(min(after) - s, 0.05)  # 자리도 함께 옮겼으면 옮긴 자리부터 잰다
                 s = min(max(s, 0.0), end - 0.05)
-                new = {**n, "s": round(s, 3), "e": round(min(s + size, end), 3), "p": min(max(int(n["p"] + up), 0 if soft else 21), 127 if soft else 108),
+                new = {**n, "s": round(s, 3), "e": round(min(s + size, end), 3), "p": min(max(int(n["p"] + (ups.get(i, 0) if ups else up)), 0 if soft else 21), 127 if soft else 108),
                        "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
                 fresh[i] = new
                 if soft:
@@ -600,6 +602,77 @@ def _grid(beats: list[float], parts: float, swing: bool = False) -> np.ndarray |
         return None
     b = np.array(beats)
     return np.concatenate([b[:-1] + np.diff(b) * (j + (1 / 3 if swing and j % 2 else 0)) / parts for j in range(int(parts))] + [b[-1:]])
+
+
+def edit_beats(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, how: str, at: float = 0.0, value: float = 0.0) -> dict:
+    """박을 고친다(beats.change의 규칙). "found"는 처음 찾은 박으로, "fine"은 소리가 커지는 순간에 다시 맞추기. 소리는 바뀌지 않는다."""
+    score = _open(stems, folder)
+    first = score.get("found") or {k: score.get(k) for k in ("beats", "bar", "meter")}
+    if how == "found":
+        if "found" not in score:
+            raise ValueError("박을 고친 적이 없어요.")
+        now = first
+    elif how == "fine":
+        import librosa
+        audio, sr = _all({k: p for k, p in stems.items() if k not in score.get("made", [])})
+        y = librosa.resample(sum(audio.values()).mean(0), orig_sr=sr, target_sr=SR)
+        now = {"beats": settle(np.array(score["beats"]) + (0.028 if score.get("fine") else 0), y).tolist()}
+        score["fine"] = 1
+    else:
+        now = dict(zip(("beats", "bar", "meter"), change(score["beats"], score["bar"], score.get("meter") or 4, how, at, value, score["seconds"])))
+    _swap(stems, folder, {})
+    score.update({k: v for k, v in now.items() if v is not None}, found=first)
+    score["beats"] = [round(b, 3) for b in score["beats"]]
+    if how == "found":
+        score.pop("found")
+        score["meter"] = first.get("meter") or 4
+    return _save(score, stems, folder)
+
+
+def parse_chord(name: str) -> tuple[int, str]:
+    """"F#m7" → (6, "m7")"""
+    root = name[:2] if name[1:2] in ("#", "b") else name[:1]
+    names = SHARP if root in SHARP else FLAT
+    if root not in names or name[len(root):] not in SHAPES:
+        raise ValueError("알 수 없는 화음이에요.")
+    return names.index(root), name[len(root):]
+
+
+def set_chord(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, start: float, end: float, name: str) -> dict:
+    """[start, end)의 화음을 name으로 바꾼다. 빈 이름이면 화음 없음."""
+    score = _open(stems, folder)
+    start, end = max(float(start), 0.0), min(float(end), score["seconds"])
+    if end - start < 0.1:
+        raise ValueError("화음 칸이 너무 짧아요.")
+    kind = parse_chord(name)[1] if name else ""
+    _swap(stems, folder, {})
+    for key in ("chords", "easy"):
+        out = [{**c, "s": round(max(a, c["s"]), 3), "e": round(min(b, c["e"]), 3)} for c in score[key] for a, b in ((0, start), (end, 1e9)) if min(b, c["e"]) - max(a, c["s"]) > 0.05]
+        if name:
+            out.append({"s": round(start, 3), "e": round(end, 3), "n": name if key == "chords" else name[:len(name) - len(kind)] + EASY.get(kind, kind)})
+        score[key] = sorted(out, key=lambda c: c["s"])
+    return _save(score, stems, folder)
+
+
+def fit_chords(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int]) -> dict:
+    """고른 음을 그때 울리는 화음의 가장 가까운 음으로 옮긴다. 이미 화음 안에 있는 음은 건드리지 않는다."""
+    score, ups = _open(stems, folder), {}
+    pitched = [i for i in ids if 0 <= i < len(score["notes"]) and not is_drum(score["notes"][i]["t"])]
+    if not pitched:
+        raise ValueError("화음에 맞출 음표를 먼저 골라 주세요.")
+    for i in pitched:
+        n = score["notes"][i]
+        over = lambda c: min(c["e"], n["e"]) - max(c["s"], n["s"])  # noqa: E731
+        c = max(score["chords"], key=over, default=None)
+        if c is None or over(c) <= 0:
+            continue
+        root, kind = parse_chord(c["n"])
+        tones = {(root + s) % 12 for s in SHAPES[kind][0]}
+        ups[i] = next(d for d in (0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6) if (n["p"] + d) % 12 in tones)
+    move = {i: d for i, d in ups.items() if d}
+    if not move:
+        raise ValueError("고른 음이 모두 화음 안에 있거나, 그 자리에 화음이 없어요.")
+    return change_notes(stems, folder, list(move), ups=move)
 
 
 def add_note(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, track: str, start: float, pitch: int, length: float) -> dict:

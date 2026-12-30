@@ -59,7 +59,7 @@ def _channel(parent, ids, role, dest=None, gain_db=0.0, pan=0.0, mute=False, sol
 
 def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions | None = None,
                       bpm: float | None = None, notes: dict[str, list] | None = None,
-                      title: str = "TrackTool export", names: dict[str, str] | None = None, colors: dict[str, str] | None = None) -> Path:
+                      title: str = "TrackTool export", names: dict[str, str] | None = None, colors: dict[str, str] | None = None, meter: int = 4) -> Path:
     """notes: {트랙이름: [(시작초, 끝초, MIDI번호, 세기0~1), ...]} — 음표 분석을 한 트랙만."""
     opt = opt or EditOptions()
     label, color = lambda k: (names or {}).get(k, k), lambda k: (colors or {}).get(k) or COLORS.get(k, "#888888")  # noqa: E731
@@ -75,7 +75,7 @@ def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions |
     tempo = float(bpm) * float(opt.tempo) if bpm else 120.0
     ET.SubElement(tr, "Tempo", {"max": "999.0", "min": "20.0", "unit": "bpm", "value": f"{tempo:.3f}",
                                 "id": ids(), "name": "Tempo"})
-    ET.SubElement(tr, "TimeSignature", {"denominator": "4", "numerator": "4", "id": ids()})
+    ET.SubElement(tr, "TimeSignature", {"denominator": "4", "numerator": str(meter), "id": ids()})
     struct = ET.SubElement(proj, "Structure")
 
     master_track_id = ids()

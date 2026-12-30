@@ -65,12 +65,13 @@ PROGRAMS = {"vocals": 53, "lead-vocal": 53, "back-vocal": 52, "bass": 33, "guita
 
 
 def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float | None = None, names: dict[str, str] | None = None,
-                voices: dict[str, str] | None = None) -> list[Path]:
+                voices: dict[str, str] | None = None, meter: int = 4) -> list[Path]:
     """트랙별 음표 {이름: [(시작, 끝, 음, 세기)]} → [트랙이 나뉜 MIDI 파일 하나, 음표 목록 CSV]. names는 보여 줄 이름, voices는 고른 악기."""
     import pretty_midi
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     mid = pretty_midi.PrettyMIDI(initial_tempo=bpm or 120, resolution=1920)  # 한 칸이 1ms보다 훨씬 짧게
+    mid.time_signature_changes.append(pretty_midi.TimeSignature(meter, 4, 0.0))
     rows = []
     for name, notes in tracks.items():
         kind = (voices or {}).get(name, "")

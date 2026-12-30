@@ -156,12 +156,12 @@ def move_chords(chords: list[dict], runs: Runs, sr: int) -> list[dict]:
     return out
 
 
-def move_beats(beats: list[float], bar: int, runs: Runs, sr: int) -> tuple[list[float], int]:
+def move_beats(beats: list[float], bar: int, runs: Runs, sr: int, meter: int = 4) -> tuple[list[float], int]:
     """(박, 마디 첫 박 번호). 빈 자리에는 곡의 빠르기로 박을 채운다. 마디 줄은 가장 많은 첫 박이 제자리에 오게 한다."""
     if len(beats) < 2:
         return [round(t, 3) for t, _ in move_points(beats, runs, sr)], bar
     step = float(np.median(np.diff(beats)))
-    got = [(t, (i - bar) % 4 == 0) for t, i in move_points(beats, runs, sr)]
+    got = [(t, (i - bar) % meter == 0) for t, i in move_points(beats, runs, sr)]
     for s, m, to in _pieces(runs, sr):
         if s is None:
             got += [(to + i * step, None) for i in range(int(round(m / step)))]
@@ -169,7 +169,7 @@ def move_beats(beats: list[float], bar: int, runs: Runs, sr: int) -> tuple[list[
     for t, first in sorted(got, key=lambda x: x[0]):
         if not out or t - out[-1][0] > 0.4 * step:
             out.append((t, first))
-    votes = [sum(first is True for i, (_, first) in enumerate(out) if i % 4 == k) for k in range(4)]
+    votes = [sum(first is True for i, (_, first) in enumerate(out) if i % meter == k) for k in range(meter)]
     return [round(t, 3) for t, _ in out], int(np.argmax(votes)) if any(votes) else 0
 
 
@@ -210,8 +210,9 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
         raise ValueError("한 시간이 넘는 곡은 만들 수 없어요.")
     if runs == [(0, n)]:
         raise ValueError("바뀌는 것이 없어요.")
-    if shutil.disk_usage(folder).free < (size * 8 * len(on)) + SPARE * 2 ** 20:
-        raise ValueError(f"PC의 디스크가 모자라요. {size * 8 * len(on) / 2 ** 30:.1f}GB가 필요해요.")
+    need, free = size * 8 * len(on) / 2 ** 30 + SPARE / 1024, shutil.disk_usage(folder).free / 2 ** 30
+    if free < need:
+        raise ValueError(f"PC의 디스크가 모자라요. {need:.1f}GB가 비어 있어야 하는데 {free:.1f}GB 남았어요.")
     parts = {k: Path(str(stems[k]) + ".part") for k in on}
 
     def work(k):
@@ -237,7 +238,10 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
         score[key] = [x for x in old if x["t"] not in on] + move_notes([x for x in old if x["t"] in on], runs, sr, clip)
     was = {k: runs_of(score, k) or [(0, n)] for k in on}
     if whole:
-        score["beats"], score["bar"] = move_beats(score["beats"], score["bar"], runs, sr)
+        score["beats"], score["bar"] = move_beats(score["beats"], score["bar"], runs, sr, score.get("meter") or 4)
+        if score.get("found"):
+            f = score["found"]
+            f["beats"], f["bar"] = move_beats(f["beats"], f["bar"], runs, sr, f.get("meter") or 4)
         for key in ("chords", "easy"):
             score[key] = move_chords(score[key], runs, sr)
         marks = score.get("marks") or []
@@ -284,8 +288,8 @@ def set_marks(stems: dict, folder, marks: list[dict]) -> dict:
 
 def find_sections(score: dict) -> list[dict]:
     """화음 진행과 쉬는 트랙이 되풀이되는 모양으로 곡을 나눈 표시 후보. 같은 글자는 비슷한 구간이다(근사값: 여덟 마디씩 견준다)."""
-    beats, bar = score["beats"], score["bar"] % 4
-    firsts = list(range(bar, len(beats), 4))
+    beats, meter = score["beats"], score.get("meter") or 4
+    firsts = list(range(score["bar"] % meter, len(beats), meter))
     if len(firsts) < 8 or not score["easy"]:
         raise ValueError("박자나 화음을 찾지 못했거나 너무 짧은 곡이라 구간을 나눌 수 없어요.")
     size = 8 if len(firsts) >= 24 else 4

@@ -1236,7 +1236,18 @@ def test_parts():
             raise AssertionError(bad)
         except app.gr.Error:
             pass
-    # 들리는 소리와 완성본도 짧아진다
+    # 박자·화음 고치기(9단계)
+    do("beats", how="double"), do("beats", how="meter", at=0, value=3), do("chord", s=0, e=4, name="Am7")
+    s = S.load_score(st["stems"], d)
+    assert len(s["beats"]) == 48 and s["meter"] == 3 and s["easy"][0]["n"] == "Am" and app._tempo(st) == (240.0, 3), (len(s["beats"]), app._tempo(st))
+    try:
+        do("fit", ids=[0, 1])                   # A2(45)는 이미 Am7 안에 있다
+        raise AssertionError("맞은 음을 옮김")
+    except app.gr.Error:
+        pass
+    do("chord", s=0, e=4, name="G"), do("fit", ids=[0, 1])
+    assert [n["p"] for n in S.load_score(st["stems"], d)["notes"][:2]] == [43, 43]
+    do("undo"), do("beats", how="found")        # 옮긴 음은 되돌린다(구성을 바꾸면 음표 편집은 사라지므로)
     out = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {k: [1, 0, False, False, ""] for k in st["stems"]}, "clip": [0, 12]})))
     assert "error" not in out
     files = app.do_export(st, 0, 0, 0, 0, 0, 1.0, app.LEVELS[1], "wav", None, 0, False, True, False, *[0, 0, False, False] * app.MAX_TRACKS)[2]["value"]

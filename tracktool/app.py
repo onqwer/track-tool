@@ -40,11 +40,12 @@ from .play import KINDS, PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
 from .pick import PART_KO, pick_sound
 from .arrange import again, edit_part, find_sections, set_marks
+from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, is_drum, keep_made, load_score,
-                    load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, undo)
+from .score import (COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, is_drum, keep_made, load_score,
+                    load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, set_chord, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
 
@@ -461,6 +462,24 @@ def do_part(state, how):
     return _score_view(state)
 
 
+@job("박자 고치기")
+def do_beats(state, how):
+    edit_beats(state["stems"], state["dir"], str(how["how"]), float(how.get("at") or 0), float(how.get("value") or 0))
+    return _score_view(state)
+
+
+@job("화음 고치기")
+def do_chord(state, how):
+    set_chord(state["stems"], state["dir"], float(how["s"]), float(how["e"]), str(how["name"]))
+    return _score_view(state)
+
+
+@job("화음에 맞추기")
+def do_fit(state, ids):
+    fit_chords(state["stems"], state["dir"], ids)
+    return _score_view(state)
+
+
 @job("구간 표시")
 def do_marks(state, how):
     marks = how.get("marks")
@@ -621,14 +640,14 @@ _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고
 
 
 def do_note_cmd(state, ask):
-    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
+    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
         want = json.loads(ask)
         op, ids, to = want["op"], [int(i) for i in want.get("ids") or []], want.get("to")
         same = want["dir"] == Path(state["dir"]).name
-        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks") or (op in ("move", "add") and not isinstance(to, str)):
+        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit") or (op in ("move", "add") and not isinstance(to, str)):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
@@ -641,8 +660,10 @@ def do_note_cmd(state, ask):
         try:
             if op in ("undo", "redo", "clean"):
                 return {"undo": do_undo_notes, "redo": do_redo_notes, "clean": do_clean}[op](state)
-            if op in ("part", "marks"):
-                return (do_part if op == "part" else do_marks)(state, want)
+            if op in ("part", "marks", "beats", "chord"):
+                return {"part": do_part, "marks": do_marks, "beats": do_beats, "chord": do_chord}[op](state, want)
+            if op == "fit":
+                return do_fit(state, ids)
             if op == "edit":
                 return do_change_notes(state, ids, want)
             if op == "add":
@@ -959,6 +980,12 @@ def _song_info(state) -> tuple[float | None, str | None]:
     return state["bpm"], state["key"]
 
 
+def _tempo(state) -> tuple[float | None, int]:
+    """(빠르기, 한 마디의 박 수). 노트의 박이 있으면 그것(고친 것까지), 없으면 원본을 분석한 값."""
+    score = load_score(state["stems"], state["dir"]) or {}
+    return tempo(score.get("beats") or []) or _song_info(state)[0], score.get("meter") or 4
+
+
 LEVELS = ["원래대로 (최고점만 맞춤)", "손대지 않음", *LOUDNESS]
 
 
@@ -1001,11 +1028,12 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
     names |= {k: _short(k, names) for k in on if MADE.fullmatch(k)}
     paths, score = [str(p) for p in files.values()], load_score(state["stems"], state["dir"])
     notes = {k: v for k, v in (notes_by_track(score) if score else {}).items() if k in on}
+    bpm, meter = _tempo(state) if daw or midi and notes else (None, 4)
     if midi and notes:
-        paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (_song_info(state)[0] or 120) * opt.tempo, names, _voices(state))]
+        paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
-        paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=_song_info(state)[0], notes=notes,
+        paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes, meter=meter,
                                            title=Path(state["dir"]).name, names=names, colors=session.load(state["dir"])["colors"])))
     page = player_html(f"완성본 ({files['mix'].name})", files["mix"], out / "listen")
     lines = [f"저장한 곳: `{out}`"]
