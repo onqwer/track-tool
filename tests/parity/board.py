@@ -7,10 +7,14 @@
 
 문항 한 줄: 종류 문항 => 합격 기준 @재는법 ^근거 [!]
    종류 R 결과(8개 이상), S 세부 설정(6), X 거친 상황(3), H 조작(3)
+        V 참고(점수에 세지 않음. 로직 등과 견준 값과 중간 목표)
    재는법 a 자동, h 손, e 귀, k 다른 앱과 견줌
    근거 L 로직 설명서, C 큐베이스 설명서, M 기억(설명서로 확인 못 함), D 이 계획이 정함
    ! 꼭 통과할 기준
-안 잰 문항은 불합격으로 센다. 같은 문항을 여러 번 재면 마지막 것만 센다."""
+기준은 낮추지 않는다(사용자, 2026-12-31). 소리를 듣고 맞히는 기능도 정확도 99%가 기준이고, 로직과 견준 값은 참고로만 적는다.
+분리의 99%는 틀린 소리가 그 트랙 에너지의 1% 이하, 곧 SDR 20dB로 본다(이 채점판의 해석).
+대신하는 방법은 통과로 적지 않는다. 진짜 기능이 앱에서 될 때만 '통과'다.
+꼭 통과할 기준을 하나라도 못 넘은 기능은 문항 전부를 0점으로 센다. 안 잰 문항은 불합격으로 센다. 같은 문항을 여러 번 재면 마지막 것만 센다."""
 import argparse
 import csv
 import hashlib
@@ -23,10 +27,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NEED = {"R": 8, "S": 6, "X": 3, "H": 3}
-KIND = {"R": "결과", "S": "세부 설정", "X": "거친 상황", "H": "조작"}
+KIND = {"R": "결과", "S": "세부 설정", "X": "거친 상황", "H": "조작", "V": "참고"}
 HOW = {"a": "자동", "h": "손", "e": "귀", "k": "견줌"}
 FROM = {"L": "로직 설명서", "C": "큐베이스 설명서", "M": "기억", "D": "이 계획"}
-LINE = re.compile(r"^([RSXH]) (.+?) => (.+?) @([ahek]) \^([LCMD])( !)?$")
+LINE = re.compile(r"^([RSXHV]) (.+?) => (.+?) @([ahek]) \^([LCMD])( !)?$")
 COLS = ["문항", "날짜", "판", "값", "결과", "사고", "잰사람"]
 
 
@@ -125,24 +129,25 @@ def score(folder: Path) -> list[dict]:
     for f in features(folder).values():
         menus.setdefault(f["번호"][0], []).append(f)
     for m, feats in sorted(menus.items()):
-        total = good = done = real = accidents = 0
+        total = good = done = accidents = 0
         weak, miss, unwritten = [], [], []
         for f in feats:
-            items = qs.get(f["번호"], []) if f["번호"] in lk else []
+            items = [q for q in qs.get(f["번호"], []) if q["kind"] != "V"] if f["번호"] in lk else []
             if not items:
                 unwritten.append(f["번호"])
             hit = [q for q in items if res.get(q["id"], {}).get("결과") == "통과"]
             size = len(items) or sum(NEED.values())
-            total, good, done = total + size, good + len(hit), done + sum(q["id"] in res for q in items)
-            real += 0 if f["판정"] == "대체" else len(hit)
+            if not items or any(q["must"] and q not in hit for q in items):
+                miss.append(f["번호"])
+                hit = []
+            total, done = total + size, done + sum(q["id"] in res for q in items)
+            good += len(hit)
             accidents += sum(bool(res[q["id"]]["사고"]) for q in items if q["id"] in res)
             if len(hit) < .95 * size:
                 weak.append(f["번호"])
-            if not items or any(q["must"] and q not in hit for q in items):
-                miss.append(f["번호"])
         ok = good >= .99 * total and not weak and not miss and not accidents
         rows.append({"메뉴": m, "이름": feats[0]["분야"], "기능": len(feats), "문항": total, "잰 문항": done, "통과": good,
-                     "점수": round(100 * good / total, 1), "대체 빼면": round(100 * real / total, 1), "95% 안 되는 기능": len(weak),
+                     "점수": round(100 * good / total, 1), "95% 안 되는 기능": len(weak),
                      "꼭 통과 못 한 기능": len(miss), "사고": accidents, "문항 없는 기능": len(unwritten), "판정": "달성" if ok else "미달"})
     return rows
 

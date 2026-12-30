@@ -11,13 +11,13 @@ import board as B  # noqa: E402
 REAL = Path(B.__file__).resolve().parent
 
 
-def make(n_feat=6, sub=None) -> Path:
+def make(n_feat=6) -> Path:
     d = Path(tempfile.mkdtemp())
     (d / "questions").mkdir()
     lines, rows = [], []
     for i in range(1, n_feat + 1):
         f = f"A{i:02d}"
-        rows.append({"번호": f, "분야": "엔진", "기능": f, "판정": "대체" if f == sub else "정확"})
+        rows.append({"번호": f, "분야": "엔진", "기능": f, "판정": "정확"})
         lines.append(f"# {f}")
         for k, n in B.NEED.items():
             lines += [f"{k} 문항{j} => 기준 @a ^D" + (" !" if k == "R" and j == 0 else "") for j in range(n)]
@@ -53,17 +53,21 @@ def main():
     fill(d, fail={"A01-S1", "A02-S1"})  # 98.3점
     assert verdict(d)["판정"] == "미달"
     fill(d, fail={"A01-R1"})  # 꼭 통과할 기준
-    assert verdict(d)["꼭 통과 못 한 기능"] == 1 and verdict(d)["판정"] == "미달"
+    assert verdict(d)["꼭 통과 못 한 기능"] == 1 and verdict(d)["통과"] == 100 and verdict(d)["판정"] == "미달"
     fill(d, accident={"A03-X1"})
     assert verdict(d)["사고"] == 1 and verdict(d)["판정"] == "미달"
     big = make(20)
     B.lock(big, "A")
     fill(big, fail={"A01-S1", "A01-S2"})  # 99.5점이지만 한 기능이 90%
     assert verdict(big)["점수"] == 99.5 and verdict(big)["95% 안 되는 기능"] == 1 and verdict(big)["판정"] == "미달"
-    s = make(20, sub="A03")
-    B.lock(s, "A")
-    fill(s)
-    assert verdict(s)["대체 빼면"] == 95.0 and verdict(s)["점수"] == 100
+    q = big / "questions" / "A.txt"  # 참고 문항은 못 넘어도 점수에 영향이 없다
+    q.write_text(q.read_text(encoding="utf-8") + "\n# A21\n" + "\n".join(
+        f"{k} 문항{j} => 기준 @a ^D" + (" !" if k == "R" and j == 0 else "") for k, n in B.NEED.items() for j in range(n)) + "\nV 견줌 => 적음 @k ^L", encoding="utf-8")
+    with open(big / "features.csv", "a", encoding="utf-8", newline="") as f:
+        f.write("A21,엔진,A21,정확\n")
+    B.lock(big, "A")
+    fill(big, fail={"A21-V1"})
+    assert verdict(big)["점수"] == 100 and verdict(big)["문항"] == 420 and verdict(big)["판정"] == "달성"
 
     # 다시 재면 마지막 것만, 잠그지 않은 문항에는 기록 못 함
     B.add(d, "A03-X1", "불합격", "값", "1", "시험", "")
@@ -75,7 +79,7 @@ def main():
     assert B.check(d) == ["A01: 잠근 뒤 문항이 바뀜"]
     p.write_text(text.replace("# A06", "# A07"), encoding="utf-8")
     assert "A06: 잠근 기능의 문항이 사라짐" in B.check(d)
-    for x in (d, big, s):
+    for x in (d, big):
         shutil.rmtree(x)
 
     assert B.check(REAL) == [], B.check(REAL)
