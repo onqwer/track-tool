@@ -8,9 +8,11 @@ import threading
 
 import numpy as np
 
-PLAY_VERSION = 2    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
+PLAY_VERSION = 3    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
 LEAD = 0.003        # 소리가 커지는 순간보다 이만큼 앞에서 자른다
 RELEASE = 0.06
+LAYERS, CLEAN, VEL = 3, 0.3, 4.0  # 높이마다 모을 세기 층 수, 깨끗하다고 볼 겹침 비율, 세기 차이의 무게(tests/measure_tone.py로 정함)
+TONE_OCT, TONE_DB = 0.5, 12.0     # 톤 맞춤: 고르게 펴는 너비(옥타브), 최대 보정(dB)
 hz = lambda p: 440.0 * 2 ** ((p - 69) / 12)  # noqa: E731
 
 # 이름: (화면 이름, 배음 크기, 배음별 줄어드는 빠르기, 커지는 시간, 여운, 살짝 어긋난 겹 수)
@@ -85,20 +87,57 @@ class Sampled:
     release = RELEASE
 
     def __init__(self, audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int):
-        self.sr, self.zones = sr, {}
+        self.sr, self.zones, self.layers = sr, {}, {}
         notes = sorted(notes)
         by: dict[int, list] = {}
         for i, (s, e, p, v) in enumerate(notes):
             near = [m for m in notes[max(i - 40, 0):i + 40] if m is not notes[i] and m[0] < e and m[1] > s]
             over = sum(min(e, m[1]) - max(s, m[0]) for m in near) / max(e - s, 1e-3)
-            by.setdefault(p, []).append((over - 0.6 * min(e - s, 1.0) - 0.5 * v, i, near))
+            by.setdefault(p, []).append((over - 0.6 * min(e - s, 1.0) - 0.5 * v, i, near, over))
         for p, c in by.items():
-            for _, i, near in sorted(c, key=lambda x: x[:2])[:3]:
+            c = sorted(c, key=lambda x: x[:2])
+            for _, i, near, _ in c[:3]:
                 z = self._cut(audio, notes, i, near)
                 if z:
                     self.zones[p] = z
                     break
+            if p in self.zones:
+                self.layers[p] = self._layers(audio, notes, c, self.zones[p])
         self.made: dict[tuple[int, int], np.ndarray] = {}
+
+    def _layers(self, audio, notes, cands, main):
+        """같은 높이에서 세기가 다른 깨끗한 소리를 LAYERS개까지 더 모은다. 세게 친 소리는 더 밝아서, 세기에 맞는 소리를 쓰면 원래 톤에 가깝다."""
+        clean = [x for x in cands if x[3] <= CLEAN]
+        if len(clean) < 2:
+            return [main]
+        vs = np.array([max(notes[x[1]][3], 0.05) for x in clean])
+        want = np.quantile(vs, np.linspace(0, 1, LAYERS))
+        picked: list[int] = []
+        for w in want:  # 세기 범위를 고르게 덮도록, 각 목표 세기에 가장 가까운 소리
+            j = min((j for j in range(len(clean)) if j not in picked), key=lambda j: abs(np.log(vs[j] / w)), default=None)
+            if j is not None:
+                picked.append(j)
+        out = [main]
+        for j in picked:
+            if abs(np.log(vs[j] / main["v"])) < 0.15:
+                continue
+            z = self._cut(audio, notes, clean[j][1], clean[j][2])
+            if z and all(abs(np.log(z["v"] / o["v"])) >= 0.15 for o in out):
+                out.append(z)
+        return sorted(out, key=lambda z: z["v"])
+
+    def pick(self, pitch: int, v: float):
+        """연주할 음(높이, 세기)에 쓸 소리 (높이, 층 번호): 높이 차이(반음)와 세기 차이(VEL×로그 비율)의 합이 가장 작은 것.
+        어느 높이에도 층이 하나뿐이면 None(예전처럼 가장 가까운 높이의 소리를 쓴다. 내 소리·음 하나 옮기기가 이 경우다)."""
+        if not any(len(zs) > 1 for zs in self.layers.values()):
+            return None
+        best = None
+        for q, zs in self.layers.items():
+            for j, z in enumerate(zs):
+                c = abs(q - pitch) + VEL * abs(np.log(max(v, 0.05) / z["v"]))
+                if best is None or c < best[0] - 1e-9 or (abs(c - best[0]) < 1e-9 and q < best[1]):
+                    best = (c, q, j)
+        return best[1], best[2]
 
     def _cut(self, audio, notes, i, near):
         sr = self.sr
@@ -130,10 +169,10 @@ class Sampled:
             y[:, -x:] *= np.cos(np.linspace(0, np.pi / 2, x)) ** 2
         return {"y": y, "tune": tune, "v": max(v, 0.05), "loop": loop}
 
-    def tone(self, pitch: int, n: int) -> np.ndarray:
+    def tone(self, pitch: int, n: int, which=None) -> np.ndarray:
         if not self.zones:
             return np.zeros((2, n), np.float32)
-        z = self.zones[min(self.zones, key=lambda q: (abs(q - pitch), q))]
+        z = self.layers[which[0]][which[1]] if which else self.zones[min(self.zones, key=lambda q: (abs(q - pitch), q))]
         ratio = 2 ** ((pitch - z["tune"]) / 12)
         lead = LEAD * self.sr
         at = (np.arange(n) - lead) * ratio + lead  # 커지는 순간은 음높이를 바꿔도 제자리에 둔다
@@ -209,14 +248,16 @@ def perform(notes: list[tuple[float, float, int, float]], seconds: float, sr: in
     out = np.zeros((2, size), np.float32)
     notes = [n for n in notes if n[0] < seconds and n[1] > n[0]]
     rel, lead = int(voice.release * sr), int(LEAD * sr) if isinstance(voice, Sampled) else 0
-    longest: dict[int, int] = {}
-    for s, e, p, _ in notes:
-        longest[p] = max(longest.get(p, 0), int((min(e, seconds) - s) * sr) + rel + lead)
+    pick = getattr(voice, "pick", None)  # 세기 층이 있으면 음마다 높이·세기에 맞는 소리를 고른다
+    which = [(p, pick(p, v) if pick else None) for _, _, p, v in notes]
+    longest: dict = {}
+    for (s, e, _, _), k in zip(notes, which):
+        longest[k] = max(longest.get(k, 0), int((min(e, seconds) - s) * sr) + rel + lead)
     fade = np.cos(np.linspace(0, np.pi / 2, rel)) ** 2  # 여운
-    for p, n in longest.items():
-        base = voice.tone(p, n)
-        for s, e, q, v in notes:
-            if q != p:
+    for k, n in longest.items():
+        base = voice.tone(k[0], n, k[1]) if k[1] is not None else voice.tone(k[0], n)
+        for (s, e, q, v), kk in zip(notes, which):
+            if kk != k:
                 continue
             hold = int((min(e, seconds) - s) * sr) + lead
             w = base[:, :hold + rel] * v
@@ -230,6 +271,48 @@ def perform(notes: list[tuple[float, float, int, float]], seconds: float, sr: in
     if x:
         out[:, -x:] *= np.linspace(1, 0, x)  # 여운이 곡 끝에 걸려도 뚝 끊기지 않게
     return out
+
+
+def _avg_spec(y: np.ndarray, notes, sr: int, n: int = 4096) -> np.ndarray | None:
+    """음표가 울리는 칸만 모은 평균 파워 스펙트럼."""
+    m = y.mean(0).astype(np.float64)
+    if len(m) < n:
+        return None
+    starts = np.arange(0, len(m) - n + 1, n // 2)
+    mid = (starts + n / 2) / sr
+    on = np.zeros(len(starts), bool)
+    for s, e, _, _ in notes:
+        on |= (mid >= s) & (mid <= e + 0.05)
+    if not on.any():
+        return None
+    w = np.hanning(n)
+    return np.mean([np.abs(np.fft.rfft(m[a:a + n] * w)) ** 2 for a in starts[on]], axis=0)
+
+
+def match_tone(new: np.ndarray, old: np.ndarray, notes, ref_notes=None, sr: int = 44100) -> np.ndarray:
+    """다시 연주한 소리의 톤(주파수별 평균 크기)을 원래 트랙에 맞춘다. 맞춤 EQ(매치 EQ)와 같은 생각이다.
+    주파수마다 원래/새 소리의 평균 크기 비를 TONE_OCT 옥타브 너비로 고르게 펴고 ±TONE_DB로 묶어 위상이 바뀌지 않는 필터로 건다.
+    전체 크기는 바꾸지 않는다(match_level이 맞춘다). ref_notes는 원래 트랙의 음표(없으면 notes)."""
+    n = 4096
+    a, b = _avg_spec(new, notes, sr, n), _avg_spec(old, notes if ref_notes is None else ref_notes, sr, n)
+    if a is None or b is None or a.sum() <= 0 or b.sum() <= 0:
+        return new
+    f = np.fft.rfftfreq(n, 1 / sr)
+    lf = np.log2(np.maximum(f, 20.0))
+    ca, cb = np.cumsum(a), np.cumsum(b)
+    lo = np.searchsorted(lf, lf - TONE_OCT / 2)
+    hi = np.minimum(np.searchsorted(lf, lf + TONE_OCT / 2, "right"), len(f) - 1)
+    sa = (ca[hi] - ca[lo] + a[lo]) / (hi - lo + 1)
+    sb = (cb[hi] - cb[lo] + b[lo]) / (hi - lo + 1)
+    floor_a, floor_b = sa.max() * 1e-6, sb.max() * 1e-6
+    g = 10 * np.log10((sb + floor_b) / (sa + floor_a))
+    g = np.clip(g - np.sum(g * sa) / np.sum(sa), -TONE_DB, TONE_DB)  # 새 소리가 실제로 있는 곳 기준으로 0dB
+    g[(sa < floor_a * 10) | (sb < floor_b * 10)] = 0.0  # 한쪽에 소리가 없는 곳은 건드리지 않는다
+    h = np.roll(np.fft.irfft(10 ** (g / 20), n), n // 2) * np.hanning(n + 1)[:-1]
+    size = new.shape[1]
+    m = 1 << int(np.ceil(np.log2(size + n)))
+    out = np.fft.irfft(np.fft.rfft(new.astype(np.float64), m, axis=1) * np.fft.rfft(h, m), m, axis=1)[:, n // 2:n // 2 + size]
+    return out.astype(np.float32)
 
 
 def match_level(new: np.ndarray, old: np.ndarray) -> np.ndarray:
@@ -370,6 +453,8 @@ def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: 
     voice = voice or (Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr))
     new = perform(notes, audio.shape[1] / sr, sr, voice)[:, :audio.shape[1]]
     spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기는 음표가 있는 시간끼리 견준다
+    if isinstance(voice, (Font, Synth)):  # 다른 악기는 톤을 원래 트랙에 맞춘다. 뽑은 소리·내 소리는 맞추지 않는다(뽑은 소리는 맞추면 오히려 멀어졌다, tests/measure_tone.py)
+        new = match_tone(new, audio - spot, notes, sr=sr)
     return keep_rest(match_level(new, audio - spot), audio, notes, sr)
 
 
