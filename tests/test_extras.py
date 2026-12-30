@@ -197,5 +197,31 @@ def check_play():
     print("악기로 연주하기 통과:", {k: round(v, 3) for k, v in far.items()})
 
 
+def test_measure_split_drums():
+    """재는 도구: 드럼이 여러 트랙으로 나뉘어 나와도 앱처럼 모두 보정하고, 잴 때는 더해서 정답 드럼과 견준다."""
+    import measure_postsep as M
+    d, sr = Path(tempfile.mkdtemp()), M.SR
+    try:
+        t, r = np.arange(sr * 8) / sr, np.random.default_rng(0)
+        hit = lambda at: np.exp(-((t - at) % 1) * 30)  # noqa: E731
+        est = {"drums": .2 * np.sin(2 * np.pi * 60 * t) * hit(0), "snare": .15 * r.standard_normal(len(t)) * hit(.5),
+               "hh": .1 * r.standard_normal(len(t)) * hit(.25), "bowed_strings": .1 * np.sin(2 * np.pi * 440 * t)}
+        est = {k: np.stack([y, y]).astype("f4") for k, y in est.items()}
+        truth = {"drums": est["drums"] + est["snare"] + est["hh"], "strings": est["bowed_strings"]}
+        (d / "truth").mkdir()
+        for k, y in truth.items():
+            save_audio(y, sr, d / "truth" / f"{k}.wav", "float")
+        M.write_raw(est, sum(truth.values()), d / "stems")
+        true, raw, keep, groups, missing = M.song_case(d)
+        assert set(keep) == set(est) and not missing, (keep, missing)
+        got = M.measure_song(true, raw, keep, groups, "raw")
+        assert set(got) == set(truth) and all(m["SDR"] > 60 for m in got.values()), got
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("재는 도구 통과")
+
+
 if __name__ == "__main__":
     run()
+    test_odd_audio()
+    test_measure_split_drums()

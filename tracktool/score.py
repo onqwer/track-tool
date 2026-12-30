@@ -260,10 +260,13 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         if every:
             song = Song(every, tools, lambda k: _padded(stems[k], sr, size), sr, float(np.median(np.diff(beats))) if len(beats) > 1 else 0.5)
             notes, maybe = fix(notes, song, judge(song))
-    report(0.98, "정리하는 중")
-    shutil.rmtree(Path(folder) / "undo", ignore_errors=True)  # 예전 트랙의 되돌리기 자료는 쓸 수 없다
+    report(0.96, "드럼 타점 찾는 중")
+    from .drums import hits_in
+    notes = notes + hits_in(stems)
+    for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다
+        shutil.rmtree(Path(folder) / old, ignore_errors=True)
     return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1}, stems, folder)
 
 
 def notes_by_track(score: dict) -> dict[str, list]:
@@ -311,8 +314,14 @@ def _ring_out(note: dict, rest: list[dict], power: np.ndarray, sr: int) -> dict:
     peak, stop = line[a:b].max(), b + int(2 * sr / HOP)
     nxt = [n["s"] for n in rest if n["p"] == note["p"] and n["s"] > note["s"] + 0.05]
     stop = min(stop, len(line), int(min(nxt) * sr / HOP) - 1 if nxt else len(line))
+    first, start = line[max(b - 2, a):b + 1].max(), b
     while b < stop and line[b] > peak * 1e-3:
+        # 여운이면 계속 작아진다. 1초에 25dB보다 느리게 줄거나 다시 커지면 음표를 못 찾은 다른 연주가 이어지는 것이다
+        if line[b] > first * 10 ** (0.2 - 2.5 * (b - start) * HOP / sr):
+            break
         b += 1
+    if line[b:b + 1].size and line[b] > first * 0.1 and b - start < 0.4 * sr / HOP:
+        b = start  # 줄다가 금방 되살아났으면 여운이 아니라 이어진 연주다
     return {**note, "e": max(note["e"], b * HOP / sr)}
 
 
@@ -325,6 +334,14 @@ def move_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
     if target is not None and target not in stems:
         raise ValueError("옮길 트랙을 골라 주세요.")
     chosen = {i for i in ids if 0 <= i < len(score["notes"]) and score["notes"][i]["t"] != target}
+    hits = {i for i in chosen if score["notes"][i]["t"] in UNPITCHED}
+    if hits and target:
+        raise ValueError("드럼 타격은 다른 트랙으로 옮길 수 없어요. 위치·세기를 바꾸거나 지울 수 있어요.")
+    if hits:
+        chosen -= hits
+        if not chosen:
+            return _erase_hits(score, stems, folder, hits)
+        raise ValueError("드럼 타격과 다른 음표는 따로 지워 주세요.")
     if not chosen:
         raise ValueError("다른 트랙으로 옮길 음표를 먼저 골라 주세요.")
     dst, rate = load_audio(stems[target]) if target else (None, 0)
@@ -369,6 +386,38 @@ def move_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
     return _save(score, stems, folder), changed
 
 
+def _erase_hits(score, stems, folder, ids) -> tuple[dict, set[str]]:
+    from .drums import edit_hits
+    new, notes, sr = {}, [dict(n) for n in score["notes"]], 0
+    for k in {notes[i]["t"] for i in ids}:
+        a, sr = load_audio(stems[k])
+        new[k] = edit_hits(stems, folder, k, to_stereo(a), sr, notes, {i: None for i in ids if notes[i]["t"] == k})
+    _replace(score, stems, folder, new, sr)
+    score["notes"] = [n for i, n in enumerate(score["notes"]) if i not in ids]
+    return _save(score, stems, folder), set(new)
+
+
+def add_hits(stems, folder) -> dict | None:
+    """드럼 타점이 없던 예전 노트에 타점을 더한다. 되돌리기 자료에도 같이 넣어 되돌려도 사라지지 않게 한다."""
+    score = load_score(stems, folder)
+    if score is None or score.get("hits"):
+        return score
+    from .drums import hits_in
+    hits = hits_in(stems)
+    for d in _undo_dirs(folder):
+        try:
+            old = json.loads((d / FILE).read_text(encoding="utf-8"))
+            if not old.get("hits"):
+                old["notes"] += hits
+                old["hits"] = 1
+                (d / FILE).write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+        except (OSError, ValueError, KeyError):
+            pass
+    score["notes"] += hits
+    score["hits"] = 1
+    return _save(score, stems, folder)
+
+
 def _between(shape, note: dict, others: list[dict], sr: int) -> np.ndarray:
     """배음 사이의 소리(뜯는 소리, 활 긋는 소리)에서 이 음의 몫. 혼자 나는 동안은 모두 이 음의 것이고, 겹치는 동안은
     막 시작한 음이 갖는다. 함께 시작했으면 똑같이 나눈다(근사값). 다른 음의 배음 자리는 건드리지 않는다."""
@@ -407,8 +456,16 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
         n["s"] = max(n["s"], 0.0)
     X = librosa.stft(y, n_fft=NFFT, hop_length=HOP)
     mine = _ring_out(move(note), near + [move(note)], (np.abs(X) ** 2).sum(0), sr)
-    M = np.maximum(_mask(X.shape[-2:], [mine], near, sr), _between(X.shape[-2:], mine, near, sr))
+    M, gap = _mask(X.shape[-2:], [mine], near, sr), _between(X.shape[-2:], mine, near, sr)
+    # 그 순간 소리의 대부분이 이 음의 배음일 때만 배음 사이까지 갖는다. 아니면 음표를 못 찾은 다른 소리가 함께 나는 것이다
+    P = (np.abs(X) ** 2).mean(0)
+    known = _mask(X.shape[-2:], [mine, *near], [], sr) > 0
+    clear = (P * known).sum(0) / (P.sum(0) + 1e-12)
+    M = np.maximum(M, gap * np.clip((clear - 0.8) / 0.15, 0, 1))
     part = librosa.istft(X * M, hop_length=HOP, n_fft=NFFT, length=y.shape[1])
+    # 짧은 음은 분석 창이 앞뒤로 번지므로 시간에서도 다듬는다
+    when = np.arange(part.shape[1]) / sr
+    part = part * (np.clip((when - mine["s"] + 0.04) / 0.02, 0, 1) * np.clip((mine["e"] + 0.07 - when) / 0.05, 0, 1)).astype(np.float32)
     return part[:, :hi - lo], lo
 
 
@@ -431,6 +488,24 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         for k in dict.fromkeys(score["notes"][i]["t"] for i in chosen):
             a, sr = load_audio(stems[k])
             a = to_stereo(a)
+            if k in UNPITCHED:
+                if up or longer:
+                    raise ValueError("드럼 타격은 높이와 길이를 바꿀 수 없어요. 위치와 세기는 바꿀 수 있어요.")
+                from .drums import edit_hits
+                want = {}
+                for i in [i for i in chosen if score["notes"][i]["t"] == k]:
+                    n = score["notes"][i]
+                    s = float(grid[np.abs(grid - n["s"]).argmin()]) if snap else n["s"] + later
+                    s = round(min(max(s, 0.0), a.shape[1] / sr - 0.05), 3)
+                    want[i] = {**n, "s": s, "e": round(s + n["e"] - n["s"], 3), "gain": 10 ** (louder / 20),
+                               "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
+                notes = [dict(n) for n in score["notes"]]
+                out = edit_hits(stems, folder, k, a, sr, notes, want)
+                fresh |= {i: notes[i] for i in want}
+                parts[k] = Path(str(stems[k]) + ".part")
+                save_audio(out, sr, parts[k], "float")
+                score["peaks"][k] = _peaks(out.mean(0), sr)
+                continue
             same, out, end = [n for n in score["notes"] if n["t"] == k], a.copy(), a.shape[1] / sr
             for i in [i for i in chosen if score["notes"][i]["t"] == k]:
                 n = score["notes"][i]
@@ -488,6 +563,12 @@ def add_note(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, tra
     end = a.shape[1] / sr
     if not (0 <= start < end - 0.05 and 21 <= pitch <= 108):
         raise ValueError("그 자리에는 음표를 넣을 수 없어요.")
+    if track in UNPITCHED:
+        from .drums import new_hit
+        out, new = new_hit(stems, folder, track, a, sr, score["notes"], start, pitch)
+        _replace(score, stems, folder, {track: out}, sr)
+        score["notes"].append(new)
+        return _save(score, stems, folder)
     voice = Sampled(a, notes, sr)
     if not voice.zones:
         raise ValueError("이 트랙에서 깨끗한 소리를 뽑지 못해 새로 넣을 수 없어요.")
@@ -676,6 +757,8 @@ def merge_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         raise ValueError("트랙이 바뀌었어요. 다시 열어 주세요.")
     if len(names) < 2:
         raise ValueError("합칠 트랙을 둘 이상 골라 주세요.")
+    if 0 < len([k for k in names if k in UNPITCHED]) < len(names):
+        raise ValueError("드럼 트랙은 드럼끼리만 합칠 수 있어요.")
     audio, sr = _all({k: stems[k] for k in names})
     to = max(names, key=lambda k: float((audio[k] ** 2).sum()))
     _replace(score, stems, folder, {to: sum(audio.values()), **{k: None for k in names if k != to}}, sr)

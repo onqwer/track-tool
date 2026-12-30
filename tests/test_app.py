@@ -819,6 +819,12 @@ def test_note_edit():
             raise AssertionError("고른 음이 없는데 고침")
         except app.gr.Error:
             pass
+    # 음표를 못 찾은 소리가 함께 나거나 같은 음이 이어지면, 고른 음의 시간과 배음만 떼고 나머지는 남긴다(0.6.0의 결함)
+    u = np.arange(SR * 6) / SR
+    held, other = .2 * np.sin(2 * np.pi * 220 * u), .15 * np.sin(2 * np.pi * 311 * u)
+    got, lo = S._one(np.stack([held + other] * 2).astype("f4"), SR, {"s": 2.0, "e": 2.5, "p": 57}, [])
+    got = np.pad(got.mean(0), (lo, 0))
+    assert np.abs(got[int(2.8 * SR):]).max() < .01 and abs(np.abs(got[int(2.1 * SR):int(2.4 * SR)]).max() - .2) < .03
     # 새어 든 소리는 건반으로 돌아가고 합은 그대로다
     whole = sum(heard(k) for k in first)
     was = np.abs(heard("bass")[:, int(9.8 * SR):int(10.2 * SR)]).max()
@@ -827,6 +833,15 @@ def test_note_edit():
     assert np.abs(sum(heard(k) for k in first) - whole).max() < 1e-5
     send("undo")
     assert raw() == first
+    # 32dB 작게 연주해도 다른 트랙에 묻히지 않는 음이면 그대로 두고, 남의 음이 샌 것만 옮긴다(0.7.0의 결함)
+    from tracktool.clean import clean_tracks
+    v = np.arange(SR * 12) / SR
+    tone = lambda f, a, b, g: np.stack([g * np.sin(2 * np.pi * f * v) * ((v > a) & (v < b))] * 2).astype("f4")
+    loud, small = tone(880, 0, 12, .3), .3 * 10 ** (-32 / 20)
+    bass = tone(110, 0, 4, .3) + tone(110, 5, 7, small) + tone(880, 9, 11, small)
+    kept = clean_tracks({"bass": bass, "keys": loud, "other": loud * 0}, SR, device="cpu")["bass"]
+    part = lambda x, a, b: np.abs(x[:, int(a * SR):int(b * SR)]).max()
+    assert abs(part(kept, 5.5, 6.5) / small - 1) < .01 and part(kept, 9.5, 10.5) < small / 30
     # 합치기: 트랙이 하나 줄고 소리·음표가 모이며, 되돌리면 처음과 같다
     order, both = list(st["stems"]), heard("guitar") + heard("keys")
     on = [-3, .5, False, False] * app.MAX_TRACKS
@@ -837,6 +852,112 @@ def test_note_edit():
     assert S.can_undo(st["stems"], d) == "merge"
     app.do_merge(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}), *on)
     assert raw() == first and list(st["stems"]) == order and len(S.load_score(st["stems"], d)["notes"]) == 4
+
+
+def test_drum_hits():
+    """드럼 다시 치기: 타점을 찾고, 옮기기·세기·지우기·넣기가 그 타격 둘레만 바꾸며, 되돌리면 비트까지 처음과 같다."""
+    import pretty_midi
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    d, sec, r = app.OUTPUT_ROOT / "drum_song", 12, np.random.default_rng(0)
+    u = np.arange(int(.35 * SR)) / SR
+    noise = np.diff(r.standard_normal(len(u) + 1))
+    sound = {"kick": .8 * np.sin(2 * np.pi * (50 * u + 4 * (1 - np.exp(-30 * u)))) * np.exp(-14 * u),
+             "snare": (.3 * np.sin(2 * np.pi * 190 * u) + .12 * r.standard_normal(len(u))) * np.exp(-22 * u), "hh": .1 * noise * np.exp(-60 * u)}
+    when = {"kick": np.arange(.5, 11, 1.0), "snare": np.arange(1, 11, 1.0), "hh": np.arange(.5, 11, .25) + .004}
+    parts = {}
+    for k, w in sound.items():
+        y = np.zeros(sec * SR)
+        for s in when[k]:
+            a = int(s * SR)
+            y[a:a + len(w)] += w
+        parts[k] = np.stack([y, y]).astype("f4") * .5
+        save_audio(parts[k] / 2, SR, d / "stems" / "raw" / f"{k}.flac", "flac")
+    x = np.arange(sec * SR) / SR
+    bass = np.stack([.2 * np.sin(2 * np.pi * 82.4 * x)] * 2).astype("f4")
+    save_audio(sum(parts.values()), SR, d / "stems" / "drums.wav", "float")
+    save_audio(bass, SR, d / "stems" / "bass.wav", "float")
+    st = {"dir": str(d), "source": None, "stems": {k: str(d / "stems" / f"{k}.wav") for k in ("bass", "drums")}}
+    old = {"notes": [{"t": "bass", "s": 0.0, "e": 11.9, "p": 40, "v": .8}], "maybe": [], "peaks": {}, "seconds": sec, "beats": [i * .5 for i in range(24)],
+           "bar": 0, "chords": [], "easy": [], "tracks": ["bass", "drums"]}
+    S._save(old, st["stems"], d)
+    s = S.add_hits(st["stems"], d)  # 예전 노트에도 타점이 더해진다
+    assert s["notes"][0]["t"] == "bass" and S.add_hits(st["stems"], d) == s
+    for k, p in (("kick", 36), ("snare", 38), ("hh", 42)):
+        got = [n["s"] for n in s["notes"] if n["t"] == "drums" and n["p"] == p]
+        assert len(got) == len(when[k]) and np.abs(np.array(got) - when[k]).max() < .012, (k, len(got), len(when[k]))
+    first, y0 = Path(st["stems"]["drums"]).read_bytes(), load_audio(st["stems"]["drums"])[0]
+    now = lambda: load_audio(st["stems"]["drums"])[0]  # noqa: E731
+    send = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
+    i = next(i for i, n in enumerate(s["notes"]) if n["t"] == "drums" and n["p"] == 38 and abs(n["s"] - 5) < .02)
+    cut = lambda a, b, e: a[:, round(b * SR):round(b * SR) + round((e - b) * SR)]  # noqa: E731
+    size = lambda a: float(np.sqrt((a ** 2).mean()))  # noqa: E731
+    send("edit", ids=[i], later=.125)
+    y1, snare = now(), cut(parts["snare"], 5, 5.1)
+    assert np.array_equal(y1[:, :int(4.5 * SR)], y0[:, :int(4.5 * SR)]) and np.array_equal(y1[:, int(6.7 * SR):], y0[:, int(6.7 * SR):])
+    assert size(cut(y1 - (y0 - parts["snare"]), 5, 5.1)) < size(snare) * .3  # 원래 자리에서 빠졌다
+    assert size(cut(y1 - (y0 - parts["snare"]), 5.125, 5.225) - snare) < size(snare) * .3  # 새 자리에 같은 소리
+    send("edit", ids=[i], later=-.125)  # 두 번 옮겨도 닳지 않는다
+    assert np.abs(now() - y0).max() < 1e-4, np.abs(now() - y0).max()
+    send("undo"), send("undo")
+    assert Path(st["stems"]["drums"]).read_bytes() == first
+    send("edit", ids=[i], louder=-6)
+    assert size(cut(now() - (y0 - parts["snare"] / 2), 5, 5.1)) < size(snare) * .3
+    send("undo")
+    send("erase", ids=[i])
+    assert size(cut(now() - (y0 - parts["snare"]), 5, 5.1)) < size(snare) * .3 and len(S.load_score(st["stems"], d)["notes"]) == len(s["notes"]) - 1
+    send("undo")
+    send("add", to="drums", at=5.375, p=37, len=.1)
+    new = S.load_score(st["stems"], d)["notes"][-1]
+    assert new["p"] in (36, 38) and size(cut(now() - y0, 5.375, 5.475)) > .02
+    _, _, files, _ = app.do_export(st, 0, 0, 0, 0, 0, 1, app.LEVELS[1], "wav", None, 0, False, True, False, *[0, 0, False, False] * app.MAX_TRACKS)
+    mid = pretty_midi.PrettyMIDI(next(q for q in files["value"] if q.endswith(".mid")))
+    drum = next(m for m in mid.instruments if m.is_drum)
+    assert any(abs(n.start - 5.375) < .01 and n.pitch == new["p"] for n in drum.notes)
+    send("undo")
+    assert Path(st["stems"]["drums"]).read_bytes() == first
+    for bad in (dict(op="edit", ids=[i], up=1), dict(op="edit", ids=[i], longer=.1), dict(op="move", ids=[i], to="bass"), dict(op="erase", ids=[0, i])):
+        try:
+            send(**bad)
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+
+
+def test_hat_kinds():
+    """열린·닫힌 하이햇은 파형이 달라 따로 떼야 한다. 늘 킥·스네어와 겹쳐도 옮긴 결과가 정답과 같다. 깨진 원자료는 건너뛴다."""
+    from tracktool import drums as D
+    d, sec, r = app.OUTPUT_ROOT / "hat_song", 16, np.random.default_rng(3)
+    u = np.arange(int(.3 * SR)) / SR
+    air = lambda fall: .1 * np.diff(r.standard_normal(len(u) + 1)) * np.exp(-fall * u)  # noqa: E731
+    sound = {"shut": air(60), "open": air(14), "kick": .6 * np.sin(2 * np.pi * 55 * u) * np.exp(-14 * u),
+             "snare": (.3 * np.sin(2 * np.pi * 190 * u) + .1 * r.standard_normal(len(u))) * np.exp(-22 * u)}
+    beats = np.arange(.5, 15, .5)
+    when = {"shut": [b for i, b in enumerate(beats) if i % 7 != 3], "open": [b for i, b in enumerate(beats) if i % 7 == 3], "kick": beats[::4], "snare": beats[2::4]}
+    y = {k: np.zeros(sec * SR) for k in sound}
+    for k, w in sound.items():
+        for s in when[k]:
+            y[k][int(s * SR):int(s * SR) + len(w)] += w
+    y = {k: np.stack([v, v]).astype("f4") for k, v in y.items()}
+    whole = sum(y.values())
+    for k, v in {"kick": y["kick"], "snare": y["snare"], "hh": y["shut"] + y["open"]}.items():
+        save_audio(v / 2, SR, d / "stems" / "raw" / f"{k}.flac", "flac")
+    (d / "stems" / "raw" / "toms.flac").write_bytes(b"broken")
+    st = {"drums": save_audio(whole, SR, d / "stems" / "drums.wav", "float")}
+    notes = D.hits_in(st)
+    assert {n["p"] for n in notes} == {36, 38, 42}
+    pos = [D._place(n, SR) for n in notes if n["p"] == 42]
+    kinds = D._groups(y["shut"] + y["open"], pos, SR)
+    assert sorted(len(k[0]) for k in kinds) == sorted([len(when["shut"]), len(when["open"])])
+    for k in ("shut", "open"):
+        at = when[k][len(when[k]) // 2]
+        i = next(i for i, n in enumerate(notes) if n["p"] == 42 and abs(n["s"] - at) < .02)
+        got = D.edit_hits(st, d, "drums", whole, SR, [dict(n) for n in notes], {i: {**notes[i], "s": round(notes[i]["s"] + .2, 3)}})
+        want, a, one = whole.copy(), int(at * SR), sound[k].astype("f4")
+        want[:, a:a + len(one)] -= one
+        want[:, a + round(.2 * SR):a + round(.2 * SR) + len(one)] += one
+        off = 10 * np.log10(((got - want) ** 2).sum() / (2 * (one ** 2).sum()))
+        assert off < -10, (k, round(float(off), 1))
 
 
 if __name__ == "__main__":

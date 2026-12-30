@@ -42,7 +42,7 @@ from .pick import PART_KO, pick_sound
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (UNPITCHED, add_note, build_score, can_redo, can_undo, change_notes, clean_stems, load_score, load_view, merge_tracks,
+from .score import (UNPITCHED, add_hits, add_note, build_score, can_redo, can_undo, change_notes, clean_stems, load_score, load_view, merge_tracks,
                     move_notes, notes_by_track, put_back, redo, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
@@ -197,7 +197,7 @@ def _score_view(state):
     return gr.update(value=score_html(load_view(stems, state["dir"]), {n: _label(n).rpartition(" (")[0] for n in stems}, stems, state["dir"],
                                       [n for n in stems if n not in UNPITCHED], can_undo(stems, state["dir"]),
                                       {n: _player_label(n, stems) for n in stems}, _voices(state), shown(_voices(state).values()),
-                                      can_redo(stems, state["dir"])))
+                                      can_redo(stems, state["dir"]), [n for n in stems if n in UNPITCHED]))
 
 
 def do_pick_track(state, name):
@@ -216,7 +216,7 @@ def do_score(state, progress=gr.Progress()):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
-        load_score(state["stems"], state["dir"]) or build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
+        add_hits(state["stems"], state["dir"]) or build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
     except NotesUnavailable as e:
         raise gr.Error(str(e))
     return _score_view(state)
@@ -263,7 +263,7 @@ def _sources(state, names=None) -> dict[str, str]:
     folder = Path(state["dir"]) / "play"
     with _play_lock:
         for k, kind in voices.items():
-            if not notes.get(k):
+            if not notes.get(k) or k in UNPITCHED:
                 continue
             sign = f"{PLAY_VERSION}|{os.stat(stems[k]).st_mtime_ns}|{kind}|{notes[k]}"
             f = folder / f"{k}.{hashlib.sha1(sign.encode()).hexdigest()[:12]}.wav"

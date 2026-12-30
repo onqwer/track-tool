@@ -4,6 +4,7 @@
     "#4ade80", "#e879f9", "#2dd4bf", "#fca5a5", "#93c5fd", "#d9f99d"];
   const HEAD = 46, NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const clock = t => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+  const HITS = { 36: "킥", 38: "스네어", 42: "하이햇", 45: "탐" };
   const pitch = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 
   // Gradio는 새 내용을 그릴 때 바깥 상자(host)를 다시 쓴다. 상자에 동작을 걸면 다시 그릴 때마다 쌓이므로 안에 새 칸을 만들어 쓴다
@@ -49,7 +50,9 @@
       let lo = Math.min(...ps, 200) - 1, hi = Math.max(...ps, 0) + 1;
       if (!ps.length) { lo = 60; hi = 72; }
       while (hi - lo < 14) { hi++; lo--; }
-      return { t, ns, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: COLORS[i % COLORS.length], label: conf.labels[t] || t };
+      const drum = conf.drums.includes(t);
+      if (drum) { lo = 35; hi = 46; }
+      return { t, ns, drum, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
     let H = HEAD;
     const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h; }); };
@@ -107,6 +110,7 @@
           const u = (l.h - 22) / (l.hi - l.lo + 1);
           for (let p = l.lo; p <= l.hi; p++) {
             const ny = l.y + 18 + (l.hi - p) * u; g.globalAlpha = 1;
+            if (l.drum) { if (HITS[p]) { g.fillStyle = "#ffffff10"; g.fillRect(0, ny, w, u); g.fillStyle = "#9ca3af"; g.font = "10px sans-serif"; g.fillText(HITS[p], 3, ny + u - 1); } continue; }
             if ([1, 3, 6, 8, 10].includes(p % 12)) { g.fillStyle = "#00000055"; g.fillRect(0, ny, w, u); }
             if (p % 12 === 0) { g.fillStyle = "#4b5563"; g.fillRect(0, ny + u, w, 1); g.fillStyle = "#9ca3af"; g.font = "9px sans-serif"; g.fillText(pitch(p), 3, ny + u - 1); }
           }
@@ -142,12 +146,16 @@
       const t = at0(), c = (easy ? D.easy : D.chords).find(c => c.s <= t && t < c.e);
       $(".tt-now").textContent = clock(t) + " / " + clock(D.seconds) + (c ? " · " + c.n : "");
     };
+    const isHit = n => conf.drums.includes(n.t);
     const tell = () => {
       const ids = [...picked], n = ids.length && D.notes[ids[ids.length - 1]];
       $(".tt-pick").hidden = !ids.length;
-      if (n) $(".tt-picked").textContent = `음표 ${ids.length}개 · ${conf.labels[n.t] || n.t} ${pitch(n.p)} (${clock(n.s)})${n.f ? ` · 원래 ${conf.labels[n.f] || n.f}` : ""}`;
+      if (n) $(".tt-picked").textContent = `음표 ${ids.length}개 · ${conf.labels[n.t] || n.t} ${isHit(n) ? HITS[n.p] || "" : pitch(n.p)} (${clock(n.s)})${n.f ? ` · 원래 ${conf.labels[n.f] || n.f}` : ""}`;
+      const beat = ids.length && ids.every(i => isHit(D.notes[i]));  // 드럼 타격은 높이·길이·트랙을 바꾸지 않는다
+      root.querySelectorAll('.tt-pick [data-a="up"], .tt-pick [data-a="shorter"]').forEach(b => { b.parentElement.hidden = beat; });
+      $(".tt-act select").hidden = $('[data-a="move"]').hidden = beat;
       $('[data-a="back"]').hidden = !ids.some(i => D.notes[i].f);
-      $(".tt-hint").textContent = ids.length ? "" : (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
+      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
       draw();
     };
     // 편집은 PC에 맡긴다. rev가 다르면(다른 기기에서 먼저 고침) PC가 거절해 엉뚱한 음표가 바뀌지 않는다
@@ -256,24 +264,24 @@
       const name = i => (conf.titles || {})[conf.tracks[i]] || lanes[i].label;
       $(".tt-adjust b").textContent = !on.length ? "왼쪽에서 조정할 트랙을 고르세요 (여러 개 가능)" : on.length === 1 ? name(on[0]) : `${on.map(i => lanes[i].label).join(", ")} — ${on.length}개 함께`;
       root.querySelectorAll(".tt-adjust label, .tt-adjust button").forEach(e => { e.hidden = !on.length; }); $('[data-a="merge"]').hidden = on.length < 2;
-      const can = on.filter(i => lanes[i].ns.length), sel = $('[data-k="voice"]');
+      const can = on.filter(i => lanes[i].ns.length && !lanes[i].drum), sel = $('[data-k="voice"]');
       $(".tt-voice").hidden = !can.length;
       if (can.length) sel.value = can.every(i => (voices[conf.tracks[i]] || "") === (voices[conf.tracks[can[0]]] || "")) ? voices[conf.tracks[can[0]]] || "" : "";
       const made = can.filter(i => voices[conf.tracks[i]]);
       $(".tt-cover").textContent = made.length ? made.map(i => `${lanes[i].label}: 소리 나는 시간의 ${cover[i]}%에 음표가 있어요`).join(" · ") + ". 음표가 없는 시간에는 원래 소리가 나와요."
-        : on.length && !can.length ? "음표가 없는 트랙이라 악기로 바꿀 수 없어요." : "";
+        : on.length && !can.length && !on.some(i => lanes[i].drum) ? "음표가 없는 트랙이라 악기로 바꿀 수 없어요." : "";
       if (on.length) Object.keys(at).forEach(k => inputs(k).forEach(n => { if (n !== document.activeElement || n.type === "range") n.value = setting(on[0])[at[k]]; }));
     };
     [["", "원래 소리 그대로"], ...Object.entries(conf.kinds)].forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; $('[data-k="voice"]').append(o); });
     $('[data-k="voice"]').onchange = e => {
-      ids().filter(i => lanes[i].ns.length).forEach(i => { if (e.target.value) voices[conf.tracks[i]] = e.target.value; else delete voices[conf.tracks[i]]; });
+      ids().filter(i => lanes[i].ns.length && !lanes[i].drum).forEach(i => { if (e.target.value) voices[conf.tracks[i]] = e.target.value; else delete voices[conf.tracks[i]]; });
       refresh();
     };
     // 트랙 하나만 고르면 그 줄을 크게 펼쳐 건반 한 칸씩 고칠 수 있게 한다
     const unfold = () => {
       const on = ids(), one = on.length === 1 && lanes[on[0]].ns.length ? on[0] : -1;
       let same = true;
-      lanes.forEach((l, i) => { const h = i === one ? Math.max(l.low, 22 + (l.hi - l.lo + 1) * (small ? 9 : 10)) : l.low; if (h !== l.h) same = false; l.h = h; heads[i].h.style.height = h + "px"; });
+      lanes.forEach((l, i) => { const h = i === one ? Math.max(l.low, 22 + (l.hi - l.lo + 1) * (l.drum ? 14 : small ? 9 : 10)) : l.low; if (h !== l.h) same = false; l.h = h; heads[i].h.style.height = h + "px"; });
       if (same) return;
       stack(); roll.style.height = H + 16 + "px"; size();
     };
@@ -373,7 +381,7 @@
       // 마우스는 음을 바로 끌고, 손가락은 먼저 고른 음만 끈다(화면 넘기기와 섞이지 않게)
       if (h && (e.pointerType === "mouse" || picked.has(h.n.id))) {
         const p = spot(e), b = noteBox(h.l, h.n, 0);
-        grab = { ...h, edge: p[0] > b[0] + b[2] - Math.min(8, b[2] / 3), x: p[0], y: p[1], dx: 0, dy: 0, touch: e.pointerType !== "mouse" };
+        grab = { ...h, edge: !h.l.drum && p[0] > b[0] + b[2] - Math.min(8, b[2] / 3), x: p[0], y: p[1], dx: 0, dy: 0, touch: e.pointerType !== "mouse" };
         try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ }
         return;
       }
@@ -385,8 +393,8 @@
         if (!dragged && Math.hypot(p[0] - grab.x, p[1] - grab.y) < 5) return;
         if (!dragged) { dragged = true; if (!picked.has(grab.n.id)) { picked.clear(); picked.add(grab.n.id); } }
         const u = (grab.l.h - 22) / (grab.l.hi - grab.l.lo + 1);
-        grab.dx = (p[0] - grab.x) / px; grab.dy = grab.edge ? 0 : Math.round((grab.y - p[1]) / u);
-        $(".tt-picked").textContent = grab.edge ? `길이 ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초` : `${pitch(Math.min(Math.max(grab.n.p + grab.dy, 21), 108))} · ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초`;
+        grab.dx = (p[0] - grab.x) / px; grab.dy = grab.edge || grab.l.drum ? 0 : Math.round((grab.y - p[1]) / u);
+        $(".tt-picked").textContent = grab.edge ? `길이 ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초` : `${grab.l.drum ? HITS[grab.n.p] : pitch(Math.min(Math.max(grab.n.p + grab.dy, 21), 108))} · ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초`;
         $(".tt-pick").hidden = false; draw(); return;
       }
       if (!down) { if (e.pointerType === "mouse") { const h = !adding && find(e), b = h && noteBox(h.l, h.n, 0); cv.style.cursor = !h ? "" : spot(e)[0] > b[0] + b[2] - Math.min(8, b[2] / 3) ? "ew-resize" : "grab"; } return; }

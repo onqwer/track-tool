@@ -66,7 +66,7 @@ def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float 
     mid = pretty_midi.PrettyMIDI(initial_tempo=bpm or 120)
     rows = []
     for name, notes in tracks.items():
-        ins = pretty_midi.Instrument(program=0, name=name)
+        ins = pretty_midi.Instrument(program=0, name=name, is_drum=name in ("drums", "kick", "snare", "hh", "toms", "percussion"))
         for s, e, p, v in sorted(notes):
             ins.notes.append(pretty_midi.Note(int(np.clip(v * 127, 1, 127)), int(p), float(s), float(max(e, s + 0.01))))
             rows.append([name, f"{s:.3f}", f"{e:.3f}", midi_name(p), p, f"{v:.2f}"])
