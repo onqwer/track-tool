@@ -377,7 +377,7 @@
     window.ttMix = refresh;
     // 오선 악보: 펼쳤을 때만 PC에 자료를 부탁하고 staff.js가 그린다. 트랙을 고르면 그 트랙만 다시 그린다
     const sheets = {}; let page = null, paging = 0;
-    const sheet = async () => {
+    const sheet = async (again = false) => {
       const box = $(".tt-sheet"), my = ++paging, tell = s => { box.querySelector("p").textContent = s; };
       if (!box.open) { if (page) page.destroy(); page = null; return; }
       const tracks = chosen.size ? conf.tracks.filter(t => chosen.has(t)) : conf.tracks, key = JSON.stringify([conf.rev, tracks]);
@@ -389,16 +389,19 @@
         if (!mine()) return;
         const ask = document.querySelector("#tt-sheet-ask textarea, #tt-sheet-ask input"), out = document.querySelector("#tt-sheet-out textarea, #tt-sheet-out input");
         if (!ask || !out) return stop("오선 악보를 보려면 새로고침해 주세요.");
-        ask.value = JSON.stringify({ dir: conf.dir, key, tracks, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+        const n = Date.now(); ask.value = JSON.stringify({ dir: conf.dir, key, tracks, n }); ask.dispatchEvent(new Event("input", { bubbles: true }));
         for (let i = 0; i < 300 && !sheets[key]; i++) {
           await new Promise(r => setTimeout(r, 200));
           if (!mine()) return;
           let r; try { r = JSON.parse(out.value); } catch (e) { continue; }
-          if (r.dir === conf.dir && r.key === key) { if (r.error) return stop(r.error); sheets[key] = r.url; }
+          if (r.dir === conf.dir && r.key === key && r.n === n) { if (r.error) return stop(r.error); sheets[key] = r.url; }
         }
         if (!sheets[key]) return stop("오선 악보를 만들지 못했어요. 닫았다가 다시 펼쳐 주세요.");
       }
-      let model; try { model = await (await fetch(sheets[key])).json(); } catch (e) { return mine() && stop("오선 악보를 불러오지 못했어요. 다시 펼쳐 주세요."); }
+      let model; try { const got = await fetch(sheets[key]); if (!got.ok) throw 0; model = await got.json(); } catch (e) {
+        delete sheets[key];  // PC는 최근 악보만 남긴다. 지워진 것이면 한 번 다시 만든다
+        return mine() && (again ? stop("오선 악보를 불러오지 못했어요. 다시 펼쳐 주세요.") : sheet(true));
+      }
       if (!mine()) return;
       if (page) page.destroy();
       tell("음표를 박자에 맞춰 정리한 악보예요. 누르면 그 자리로 옮겨 가고, 재생하면 따라갑니다.");

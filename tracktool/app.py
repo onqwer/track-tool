@@ -469,7 +469,7 @@ def do_sheet(state, ask):
         folder, tracks = str(want["dir"]), [str(t) for t in want["tracks"]]
     except (ValueError, KeyError, TypeError):
         return ""
-    reply = {"dir": folder, "key": want.get("key")}
+    reply = {"dir": folder, "key": want.get("key"), "n": want.get("n")}
     fail = lambda m: json.dumps(reply | {"error": m}, ensure_ascii=False)  # noqa: E731
     stems = (state or {}).get("stems") or {}
     if Path((state or {}).get("dir", "")).name != folder or not set(tracks) <= set(stems):
@@ -491,7 +491,7 @@ def do_sheet(state, ask):
             for p in sheet["parts"]:
                 p["name"] = _short(p["track"], names)
             out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_suffix(".part")
+            tmp = out.with_suffix(f".{threading.get_ident()}.part")  # 두 화면이 함께 만들어도 섞이지 않게
             tmp.write_text(json.dumps(sheet, ensure_ascii=False, default=lambda x: x.item()), encoding="utf-8")
             os.replace(tmp, out)
             tidy(out.parent, r"[0-9a-f]+\.json", out, 6)
@@ -1258,7 +1258,8 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
         paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
         if len(score.get("beats") or []) > 2:
             from .notation import write_musicxml
-            sheet = neat(score) | {"notes": [n for n in neat(score)["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
+            sheet = neat(score)
+            sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
             paths.append(str(write_musicxml(sheet, out / "악보.musicxml", grid=12, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
