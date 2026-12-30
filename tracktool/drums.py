@@ -60,10 +60,12 @@ def _readable(p: Path) -> bool:
 
 def _raw(stems, track: str) -> dict[str, Path]:
     """track 안에 든 타악기들의 원자료 {이름: 경로}. 따로 둔 킥은 '드럼'에 들어 있지 않다."""
-    if track in PITCH:
-        return {track: Path(stems[track])}
+    from .score import COPY
+    name = COPY.sub("", track)  # 복제한 드럼도 같은 드럼이다
+    if name in PITCH:
+        return {name: Path(stems[track])}
     folder = Path(stems[track]).parent / "raw"
-    return {k: folder / f"{k}.flac" for k in PITCH if k not in stems and _readable(folder / f"{k}.flac")} if track == "drums" else {}
+    return {k: folder / f"{k}.flac" for k in PITCH if k not in stems and _readable(folder / f"{k}.flac")} if name == "drums" else {}
 
 
 def hits_in(stems) -> list[dict]:

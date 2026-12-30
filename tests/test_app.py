@@ -962,6 +962,148 @@ def test_session():
         assert knobs(app.do_reopen(d.name)[0]) == [0, 0, False, False] * 2, bad
 
 
+def test_tracks():
+    """트랙 다루기(7단계): 이름·색·순서·복제·지우기, 새 악기 트랙, MIDI 왕복. 모두 한 줄로 되돌린다."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    x = np.arange(SR * 6) / SR
+    tone = lambda f, a, b: np.stack([.2 * np.sin(2 * np.pi * f * x) * ((x >= a) & (x < b))] * 2).astype("f4")  # noqa: E731
+    d = app.OUTPUT_ROOT / "track_song"
+    for k, a in {"bass": tone(110, 0, 6), "guitar": tone(440, 1, 2), "drums": tone(80, 0, .2)}.items():
+        save_audio(a, SR, d / "stems" / f"{k}.wav", "float")
+    st = app.do_reopen(d.name)[0]
+    S._save({"notes": [{"t": "guitar", "s": 1.0, "e": 2.0, "p": 69, "v": .8}, {"t": "bass", "s": 0.0, "e": 5.0, "p": 45, "v": .7}, {"t": "drums", "s": 0.0, "e": .12, "p": 36, "v": .9}],
+             "maybe": [], "peaks": {}, "seconds": 6, "beats": [i * .5 for i in range(12)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    flat = lambda: [0, 0, False, False] * app.MAX_TRACKS  # noqa: E731
+    do = lambda op, *names, **v: app.do_merge(st, json.dumps({"op": op, "names": names, "dir": d.name, "rev": score_rev(d), **v}), *flat())  # noqa: E731
+    note = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
+    raw = lambda: {k: Path(p).read_bytes() for k, p in st["stems"].items()}  # noqa: E731
+    notes_of = lambda k: sorted((n["s"], n["e"], n["p"], n["v"]) for n in S.load_score(st["stems"], d)["notes"] if n["t"] == k)  # noqa: E731
+    start, order = raw(), list(st["stems"])
+
+    # 7-1 이름·색·순서는 보이는 것만 바꾼다. 다시 열어도 그대로다
+    do("rename", "guitar", value="  메인 (리프)  기타 "), do("color", "guitar", value="#123456")
+    do("down", order[0])
+    assert list(st["stems"]) == [order[1], order[0], order[2]] and raw() == start
+    again = app.do_reopen(d.name)[0]
+    assert list(again["stems"]) == list(st["stems"]) and app._names(again) == {"guitar": "메인 (리프) 기타"}
+    assert app._find(again, "메인 (리프) 기타 (guitar)") == "guitar" and app._short("guitar", app._names(again)) == "메인 (리프) 기타"
+    do("up", order[0]), do("up", order[0])  # 맨 위에서는 더 올라가지 않는다
+    assert list(st["stems"]) == order
+    for bad in (("color", "red"), ("rename", "")):
+        try:
+            do(bad[0], "bass", value=bad[1])
+            assert bad[0] == "rename"
+        except app.gr.Error:
+            assert bad[0] == "color"
+
+    # 7-4 지운 트랙은 되돌릴 수 있고, 다시 할 수도 있다. 하나는 남긴다
+    do("delete", "guitar", "drums")
+    assert list(st["stems"]) == ["bass"] and not (d / "stems" / "guitar.wav").exists() and not notes_of("guitar")
+    assert app.session.next_steps(st["stems"], d) == ("merge", "")
+    try:
+        do("delete", "bass")
+        raise AssertionError("마지막 트랙을 지움")
+    except app.gr.Error:
+        pass
+    do("undo")
+    assert raw() == start and list(st["stems"]) == order and notes_of("guitar") == [(1.0, 2.0, 69, .8)]
+    assert app.session.next_steps(st["stems"], d) == ("", "merge")
+    do("redo")
+    assert list(st["stems"]) == ["bass"]
+    do("undo")
+    assert raw() == start and list(st["stems"]) == order
+
+    # 복제: 소리·음표·볼륨이 같고 바로 뒤에 온다. 드럼 복사본도 드럼이다
+    app.session.put(d, {"drums": {"gain": -5}})
+    app.do_merge(st, json.dumps({"op": "copy", "names": ["guitar", "drums"], "dir": d.name, "rev": score_rev(d)}),
+                 *[v for k in st["stems"] for v in ((-5 if k == "drums" else 0), 0, False, False)], *[0, 0, False, False] * 13)
+    keys = list(st["stems"])
+    assert keys.index("guitar-copy1") == keys.index("guitar") + 1 and raw()["guitar-copy1"] == start["guitar"] and notes_of("guitar-copy1") == notes_of("guitar")
+    assert S.is_drum("drums-copy1") and app.session.values(d, keys)["drums-copy1"]["gain"] == -5 and app._short("guitar-copy1", app._names(st)) == "메인 (리프) 기타 복사본"
+    do("undo")
+    assert raw() == start and list(st["stems"]) == order
+
+    # 7-3 새 악기 트랙: 빈 트랙에 음을 넣으면 재생·완성본·트랙별 파일·MIDI·DAW에 들어간다
+    do("new")
+    new = list(st["stems"])[-1]
+    assert new == "part1" and app._made(st) == [new] and not load_audio(st["stems"][new])[0].any()
+    kinds = app._voices(st)
+    note("add", to=new, at=2.0, p=60, len=1.0), note("add", to=new, at=4.0, p=64, len=.5)
+    note("edit", ids=[4], later=.25, up=3, louder=-6), note("edit", ids=[4], snap=2)
+    assert [n[:3] for n in notes_of(new)] == [(2.0, 3.0, 60), (4.25, 4.75, 67)], notes_of(new)
+    assert raw() | {new: 0} == start | {new: 0}  # 다른 트랙은 그대로다
+    for bad in (dict(ids=[0], to=new), dict(ids=[3], to="bass")):  # 원래 소리와 새 악기는 서로 옮기지 않는다
+        try:
+            note("move", **bad)
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+    live = load_audio(app._sources(st)[new])[0]
+    loud = lambda y, a, b: float(np.sqrt((y[:, int(a * SR):int(b * SR)] ** 2).mean()))  # noqa: E731
+    assert loud(live, 2, 2.5) > .01 > 100 * loud(live, 0, 1.9), (kinds, loud(live, 2, 2.5), loud(live, 0, 1.9))
+    on = {k: [0, 0, False, k == new, kinds.get(k, "")] for k in st["stems"]}
+    heard = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": on, "clip": [2.0, 3.0]})))
+    y = load_audio(max((d / "stems" / "listen" / "mix").glob("*.flac"), key=lambda p: p.stat().st_mtime_ns))[0]
+    assert "url" in heard and loud(y, 0, .5) > .01
+    solo = [v for k in st["stems"] for v in (0, 0, False, k == new)] + [0, 0, False, False] * (app.MAX_TRACKS - len(st["stems"]))
+    app.do_export(st, 0, 0, 0, 0, 0, 1.0, app.LEVELS[1], "wav", None, 0, True, True, True, *solo)
+    assert loud(load_audio(d / "export" / "mix.wav")[0], 2, 2.5) > .01 and (d / "export" / f"mix_{new}.wav").is_file()
+    back = notes.read_midi(d / "export" / "음표.mid")
+    assert [t["name"] for t in back] == ["새 악기 1"] and len(back[0]["notes"]) == 2
+    with zipfile.ZipFile(d / "export" / "TrackTool.dawproject") as z:
+        root = ET.fromstring(z.read("project.xml"))
+        assert f"audio/{new}.wav" in z.namelist()
+    assert {"새 악기 1", "새 악기 1 (MIDI)"} <= {t.get("name") for t in root.iter("Track")} and len(list(root.iter("Note"))) == 2
+    assert next(t for t in root.iter("Track") if t.get("name") == "메인 (리프) 기타").get("color") == "#123456"
+    do("rename", new, value="리드"), do("copy", new)
+    assert app._names(st)["part2"] == "리드 복사본" and notes_of("part2") == notes_of(new) and app._voices(st).get("part2") == app._voices(st).get(new)
+    do("undo")
+    note("erase", ids=[4])
+    assert len(notes_of(new)) == 1
+    note("undo")
+
+    # 노트를 다시 만들어도 새 악기 트랙과 그 음표는 남는다
+    mine = notes_of(new)
+    kept, carried = S._carry(st["stems"], d)
+    assert kept == {new} and sorted((n["s"], n["e"], n["p"], n["v"]) for n in carried["notes"]) == mine
+    Path(st["stems"][new]).unlink()
+    left = {k: p for k, p in st["stems"].items() if k != new}
+    assert S.keep_made(left, d, 5) == [new] and Path(left[new]).is_file()
+    app.session.reset(d, [new])
+    assert app.session.load(d)["tracks"].keys() == {new} and app.session.values(d, [new])[new]["voice"] == kinds.get(new, "")
+
+    # 7-2 MIDI 왕복: 시작 1ms, 음높이 같음, 세기 1/127. 한글 이름·드럼·악기 번호도 지킨다
+    r = np.random.default_rng(3)
+    song = {k: sorted((float(s), float(s) + .1, int(p), int(v) / 127) for s, p, v in zip(r.uniform(0, 5.5, 60), r.permutation(60) + 30, r.integers(1, 128, 60))) for k in ("one", "two")}
+    mid = notes.write_notes(song, TMP / "round", 93.7, {"one": "멜로디"}, {"one": "gm56", "two": "kit8"})[0]
+    got = notes.read_midi(mid)
+    assert [(t["name"], t["program"], t["drums"]) for t in got] == [("멜로디", 56, False), ("two", 8, True)]
+    for t, want in zip(got, song.values()):
+        assert len(t["notes"]) == 60 and all(abs(a[0] - b[0]) < .001 and a[2] == b[2] and abs(a[3] - b[3]) < 1 / 127 for a, b in zip(sorted(t["notes"], key=lambda n: n[2]), sorted(want, key=lambda n: n[2])))
+    st = app.do_reopen(d.name)[0]
+    S._save({"notes": [], "maybe": [], "peaks": {}, "seconds": 6, "beats": [], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1, "made": []}, st["stems"], d)
+    had = list(st["stems"])
+    app.do_midi(st, str(mid), *flat())
+    a, b = [k for k in st["stems"] if k not in had]
+    assert app._names(st)[a] == "멜로디" and [n[:1] + n[2:] for n in notes_of(a)] == [(round(s, 3), p, round(v, 4)) for s, _, p, v in got[0]["notes"]]
+    if app.KINDS.get("kit8"):
+        assert (app._voices(st)[a], app._voices(st)[b]) == ("gm56", "kit8")
+        assert loud(load_audio(app._sources(st)[b])[0], 0, 5) > .003
+    do("undo")
+    assert list(st["stems"]) == had
+    (TMP / "bad.mid").write_bytes(b"nope")
+    for f in (TMP / "bad.mid", notes.write_notes({"late": [(50.0, 51.0, 60, .5)]}, TMP / "late")[0]):
+        try:
+            app.do_midi(st, str(f), *flat())
+            raise AssertionError(f)
+        except app.gr.Error:
+            pass
+    assert list(st["stems"]) == had
+
+
 def test_drum_hits():
     """드럼 다시 치기: 타점을 찾고, 옮기기·세기·지우기·넣기가 그 타격 둘레만 바꾸며, 되돌리면 비트까지 처음과 같다."""
     import pretty_midi

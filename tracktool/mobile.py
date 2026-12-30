@@ -43,6 +43,11 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-adjust b { min-width: 8em; overflow-wrap: anywhere; }
 .tt-score .tt-adjust label { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; font-size: 14px; white-space: nowrap; }
 .tt-score .tt-adjust select { flex: 1; min-width: 0; font-size: 14px; }
+.tt-score .tt-own { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 100%; }
+.tt-score .tt-adjust .tt-own label { flex: 0 1 220px; }
+.tt-score .tt-own input[type=text] { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border-color-primary); border-radius: 6px; background: var(--input-background-fill); color: var(--body-text-color); font-size: 14px; }
+.tt-score .tt-own input[type=color] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--border-color-primary); border-radius: 6px; background: none; cursor: pointer; }
+.tt-score.tt-bare [data-a=copy], .tt-score.tt-bare [data-a=drop], .tt-score.tt-bare [data-a=newtrack], .tt-score.tt-bare [data-a=midi] { display: none; }
 .tt-score .tt-cover { flex-basis: 100%; font-size: 13px; color: var(--body-text-color-subdued); }
 .tt-score .tt-cover:empty { display: none; }
 .tt-score .tt-adjust input[type=range] { flex: 1; min-width: 0; height: 32px; accent-color: #f97316; }
@@ -56,7 +61,7 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-pick .tt-edit span { color: #f9fafb; }
 .tt-score .tt-edit button { min-width: 44px; }
 .tt-score .tt-roll.tt-adding { cursor: copy; }
-.tt-score.tt-busy .tt-pick button, .tt-score.tt-busy [data-a=undo], .tt-score.tt-busy [data-a=redo], .tt-score.tt-busy [data-a=clean], .tt-score.tt-busy [data-a=merge] { opacity: .45; pointer-events: none; }
+.tt-score.tt-busy .tt-pick button, .tt-score.tt-busy [data-a=undo], .tt-score.tt-busy [data-a=redo], .tt-score.tt-busy [data-a=clean], .tt-score.tt-busy [data-a=merge], .tt-score.tt-busy .tt-own, .tt-score.tt-busy [data-a=newtrack] { opacity: .45; pointer-events: none; }
 /* 노트 보기 */
 .tt-score button, .tt-score select { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color-primary);
   background: var(--button-secondary-background-fill); color: var(--button-secondary-text-color); font-size: 13px; min-height: 40px; min-width: 40px; white-space: nowrap; }
@@ -84,7 +89,7 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 .tt-score .tt-picked { color: #f9fafb !important; font-size: 14px; }
 .tt-score .tt-pick .tt-act { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .block:has(.tt-score), .block:has(.tt-score) *:has(> .tt-score) { overflow: visible !important; }
-#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-pick-ask, #tt-save-ask, #tt-save-out { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;

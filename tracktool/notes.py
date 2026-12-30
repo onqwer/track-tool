@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -58,24 +59,56 @@ def transcribe(path: str | os.PathLike, out_dir: str | os.PathLike, name: str | 
     return {"notes": notes, "midi": mid, "csv": csv_p, "png": png, "summary": summarize(notes, name)}
 
 
-def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float | None = None) -> list[Path]:
-    """트랙별 음표 {이름: [(시작, 끝, 음, 세기)]} → [트랙이 나뉜 MIDI 파일 하나, 음표 목록 CSV]."""
+# 악기를 고르지 않은 트랙을 MIDI에 적을 때의 General MIDI 번호. 받는 쪽에서 모두 피아노로 울리지 않게 한다
+PROGRAMS = {"vocals": 53, "lead-vocal": 53, "back-vocal": 52, "bass": 33, "guitar": 25, "acoustic-guitar": 25, "electric-guitar": 27, "synth": 81,
+            "strings": 48, "bowed_strings": 48, "wind": 73, "brass": 61, "organ": 16}
+
+
+def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float | None = None, names: dict[str, str] | None = None,
+                voices: dict[str, str] | None = None) -> list[Path]:
+    """트랙별 음표 {이름: [(시작, 끝, 음, 세기)]} → [트랙이 나뉜 MIDI 파일 하나, 음표 목록 CSV]. names는 보여 줄 이름, voices는 고른 악기."""
     import pretty_midi
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    mid = pretty_midi.PrettyMIDI(initial_tempo=bpm or 120)
+    mid = pretty_midi.PrettyMIDI(initial_tempo=bpm or 120, resolution=1920)  # 한 칸이 1ms보다 훨씬 짧게
     rows = []
     for name, notes in tracks.items():
-        ins = pretty_midi.Instrument(program=0, name=name, is_drum=name in ("drums", "kick", "snare", "hh", "toms", "percussion"))
+        kind = (voices or {}).get(name, "")
+        num = int(kind[3 if kind[0] == "k" else 2:]) if re.fullmatch(r"(gm|kit)\d+", kind) else PROGRAMS.get(re.sub(r"-.*", "", name), PROGRAMS.get(name, 0))
+        label = (names or {}).get(name, name)
+        ins = pretty_midi.Instrument(program=num, name=label.encode("utf-8").decode("latin-1"),  # MIDI 라이브러리가 한글을 바로 못 쓴다
+                                     is_drum=kind.startswith("kit") or not kind and re.sub(r"-copy\d+$", "", name) in ("drums", "kick", "snare", "hh", "toms", "percussion"))
         for s, e, p, v in sorted(notes):
-            ins.notes.append(pretty_midi.Note(int(np.clip(v * 127, 1, 127)), int(p), float(s), float(max(e, s + 0.01))))
-            rows.append([name, f"{s:.3f}", f"{e:.3f}", midi_name(p), p, f"{v:.2f}"])
+            ins.notes.append(pretty_midi.Note(int(np.clip(round(v * 127), 1, 127)), int(p), float(s), float(max(e, s + 0.01))))
+            rows.append([label, f"{s:.3f}", f"{e:.3f}", midi_name(p), p, f"{v:.2f}"])
         mid.instruments.append(ins)
     a, b = out_dir / "음표.mid", out_dir / "음표.csv"
     mid.write(str(a))
     with open(b, "w", newline="", encoding="utf-8-sig") as f:
         csv.writer(f).writerows([["트랙", "시작(초)", "끝(초)", "음", "MIDI번호", "세기"], *rows])
     return [a, b]
+
+
+def read_midi(path: str | os.PathLike) -> list[dict]:
+    """MIDI 파일의 트랙들 [{"name", "program", "drums", "notes": [(시작, 끝, 음, 세기)]}]. 음이 없는 트랙은 뺀다."""
+    import pretty_midi
+    try:
+        mid = pretty_midi.PrettyMIDI(str(path))
+    except Exception as e:  # 깨진 파일마다 나는 오류가 다르다
+        raise ValueError("MIDI 파일을 읽지 못했어요. .mid 파일이 맞는지 확인해 주세요.") from e
+    out = []
+    for ins in mid.instruments:
+        name = ins.name.strip("\x00 ")
+        for code in ("utf-8", "cp949"):
+            try:
+                name = name.encode("latin-1").decode(code)
+                break
+            except UnicodeError:
+                continue
+        notes = sorted((float(n.start), float(max(n.end, n.start + 0.01)), int(n.pitch), round(n.velocity / 127, 4)) for n in ins.notes)
+        if notes:
+            out.append({"name": name, "program": int(ins.program), "drums": bool(ins.is_drum), "notes": notes})
+    return out
 
 
 def summarize(notes, name="") -> str:

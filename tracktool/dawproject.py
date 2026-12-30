@@ -59,9 +59,10 @@ def _channel(parent, ids, role, dest=None, gain_db=0.0, pan=0.0, mute=False, sol
 
 def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions | None = None,
                       bpm: float | None = None, notes: dict[str, list] | None = None,
-                      title: str = "TrackTool export") -> Path:
+                      title: str = "TrackTool export", names: dict[str, str] | None = None, colors: dict[str, str] | None = None) -> Path:
     """notes: {트랙이름: [(시작초, 끝초, MIDI번호, 세기0~1), ...]} — 음표 분석을 한 트랙만."""
     opt = opt or EditOptions()
+    label, color = lambda k: (names or {}).get(k, k), lambda k: (colors or {}).get(k) or COLORS.get(k, "#888888")  # noqa: E731
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     arrays, sr = session.load()
@@ -95,7 +96,7 @@ def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions |
         audio_files[f"audio/{name}.wav"] = wav.read_bytes()
         tid = ids()
         t = ET.SubElement(struct, "Track", {"contentType": "audio", "loaded": "true", "id": tid,
-                                            "name": name, "color": COLORS.get(name, "#888888")})
+                                            "name": label(name), "color": color(name)})
         _channel(t, ids, "regular", master_id, s.gain_db, s.pan, s.mute, s.solo)
         lanes_spec.append((tid, "audio", (f"audio/{name}.wav", a.shape[1] / sr)))
 
@@ -105,7 +106,7 @@ def export_dawproject(session: Session, out_path: str | Path, opt: EditOptions |
             continue
         tid = ids()
         t = ET.SubElement(struct, "Track", {"contentType": "notes", "loaded": "true", "id": tid,
-                                            "name": f"{name} (MIDI)", "color": COLORS.get(name, "#888888")})
+                                            "name": f"{label(name)} (MIDI)", "color": color(name)})
         _channel(t, ids, "regular", master_id)
         lanes_spec.append((tid, "notes", shifted))
 

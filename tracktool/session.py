@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -29,11 +30,14 @@ def _clean(v: dict) -> dict:
 
 def load(folder) -> dict:
     """{"tracks": {이름: 값}, "log": [설정 변경], "redo": [되돌린 설정 변경], "export": {...}}. 없거나 깨졌으면 처음 값."""
-    s = {"tracks": {}, "log": [], "redo": [], "export": {}}
+    s = {"tracks": {}, "log": [], "redo": [], "export": {}, "names": {}, "colors": {}, "order": []}
     try:
         got = json.loads((Path(folder) / FILE).read_text(encoding="utf-8"))
         s["tracks"] = {str(k): _clean(v) for k, v in got["tracks"].items()}
         s["export"] = dict(got.get("export") or {})
+        s["names"] = {str(k): str(v) for k, v in (got.get("names") or {}).items()}
+        s["colors"] = {str(k): v for k, v in (got.get("colors") or {}).items() if re.fullmatch("#[0-9a-fA-F]{6}", str(v))}
+        s["order"] = [str(k) for k in got.get("order") or []]
         for k in ("log", "redo"):
             s[k] = [{"after": int(e["after"]), "at": float(e["at"]), "set": [[str(t), str(f), a, b] for t, f, a, b in e["set"] if f in LOGGED]} for e in got.get(k) or []]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -115,7 +119,7 @@ def next_steps(stems, folder) -> tuple[str, str]:
     back = "set" if e and (not note or e["after"] >= _last(folder)) else note
     e, again = _top(s, "redo", stems), can_redo(stems, folder)
     first = min((int(d.name) for d in (Path(folder) / "redo").iterdir() if d.name.isdigit()), default=0) if again else 0
-    return back, "set" if e and (not again or e["after"] < first) else "note" if again else ""
+    return back, "set" if e and (not again or e["after"] < first) else again
 
 
 def step(stems, folder, back: bool = True) -> dict[str, dict]:
@@ -153,18 +157,57 @@ def restart_log(folder) -> None:
     _change(folder, lambda s: s.update(redo=[], log=[e | {"after": 0} for e in s["log"]]))
 
 
-def reset(folder) -> None:
-    """트랙 구성을 새로 만들었다: 트랙 값은 처음으로. 내보내기 설정은 둔다."""
-    with _lock:
-        _save(folder, load(folder) | {"tracks": {}, "log": [], "redo": []})
-
-
-def hand_over(folder, new: dict[str, str]) -> None:
-    """{새 트랙: 값을 물려줄 예전 트랙}. 나눈 조각은 나누기 전 트랙과 같은 볼륨으로 들린다."""
+def reset(folder, keep=()) -> None:
+    """트랙 구성을 새로 만들었다: keep(새 악기 트랙) 말고는 트랙 값을 처음으로. 내보내기 설정은 둔다."""
     with _lock:
         s = load(folder)
-        s["tracks"] |= {k: dict(s["tracks"].get(old, PLAIN)) for k, old in new.items()}
+        _save(folder, s | {k: {t: v for t, v in s[k].items() if t in keep} for k in ("tracks", "names", "colors")} | {"log": [], "redo": [], "order": []})
+
+
+def hand_over(folder, new: dict[str, str | dict]) -> None:
+    """{새 트랙: 값을 물려줄 예전 트랙 또는 처음 값}. 나눈 조각은 나누기 전 트랙과 같은 볼륨으로 들린다."""
+    with _lock:
+        s = load(folder)
+        for k, old in new.items():
+            s["tracks"][k] = _clean(PLAIN | old) if isinstance(old, dict) else dict(s["tracks"].get(old, PLAIN))
         _save(folder, s)
+
+
+NAME = 40  # 트랙 이름의 최대 글자 수
+
+
+def describe(folder, kind: str, new: dict[str, str]) -> None:
+    """kind: "names"(이름) 또는 "colors"(색). 빈 값이면 처음으로 돌아간다. 화면에 보이는 것만 바뀌고 파일 이름은 그대로다."""
+    with _lock:
+        s = load(folder)
+        for k, v in new.items():
+            v = " ".join(str(v or "").split())[:NAME]
+            if kind == "colors" and v and not re.fullmatch("#[0-9a-fA-F]{6}", v):
+                raise ValueError("쓸 수 없는 색이에요.")
+            if v:
+                s[kind][k] = v
+            else:
+                s[kind].pop(k, None)
+        _save(folder, s)
+
+
+def put_order(folder, names) -> None:
+    with _lock:
+        _save(folder, load(folder) | {"order": list(names)})
+
+
+def arrange(folder, stems: dict) -> None:
+    """stems를 저장해 둔 순서로 바꾼다. 순서를 정한 뒤에 생긴 트랙은 지금 바로 앞에 있는 트랙을 따라간다."""
+    order = {k: i for i, k in enumerate(load(folder)["order"])}
+    if not order:
+        return
+    at, rank = -1, {}
+    for i, k in enumerate(stems):
+        at = order.get(k, at)
+        rank[k] = (at, i if k not in order else -1)
+    left = dict(stems)
+    stems.clear()
+    stems.update({k: left[k] for k in sorted(left, key=rank.get)})
 
 
 def put_export(folder, value: dict) -> None:

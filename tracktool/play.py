@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 
-PLAY_VERSION = 1    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
+PLAY_VERSION = 2    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
 LEAD = 0.003        # 소리가 커지는 순간보다 이만큼 앞에서 자른다
 RELEASE = 0.06
 hz = lambda p: 440.0 * 2 ** ((p - 69) / 12)  # noqa: E731
@@ -242,11 +242,30 @@ def match_level(new: np.ndarray, old: np.ndarray) -> np.ndarray:
 
 
 FONT = "MuseScore_General.sf3"  # MIT, https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/ (모델 폴더에 두면 쓴다)
+# General MIDI의 악기 128개. 여덟 개씩 한 갈래: 갈래 이름, 여운(초), 악기들
+GM = [("건반", .25, "피아노,밝은 피아노,일렉 그랜드,홍키통크 피아노,일렉 피아노,FM 일렉 피아노,하프시코드,클라비넷"),
+      ("맑은 타악기", .3, "첼레스타,글로켄슈필,오르골,비브라폰,마림바,실로폰,튜블러 벨,덜시머"),
+      ("오르간", .08, "오르간,퍼커시브 오르간,록 오르간,교회 오르간,리드 오르간,아코디언,하모니카,반도네온"),
+      ("기타", .15, "나일론 기타,통기타,재즈 기타,일렉 기타,뮤트 기타,오버드라이브 기타,디스토션 기타,기타 하모닉스"),
+      ("베이스", .1, "콘트라베이스,베이스 기타,피크 베이스,프렛리스 베이스,슬랩 베이스,팝 베이스,신스 베이스,신스 베이스 2"),
+      ("현악기", .15, "바이올린,비올라,첼로,콘트라베이스 활,트레몰로 현악,피치카토,하프,팀파니"),
+      ("합주와 합창", .3, "현악 합주,느린 현악 합주,신스 현악,신스 현악 2,합창 아,합창 우,신스 보이스,오케스트라 히트"),
+      ("금관악기", .1, "트럼펫,트롬본,튜바,뮤트 트럼펫,호른,브라스 합주,신스 브라스,신스 브라스 2"),
+      ("색소폰과 목관", .1, "소프라노 색소폰,색소폰,테너 색소폰,바리톤 색소폰,오보에,잉글리시 호른,바순,클라리넷"),
+      ("피리", .12, "피콜로,플루트,리코더,팬플루트,병 불기,샤쿠하치,휘파람,오카리나"),
+      ("신스 리드", .08, "신스 스퀘어 리드,신스 리드,칼리오페 리드,치프 리드,차랑 리드,보이스 리드,5도 리드,베이스 리드"),
+      ("신스 패드", .4, "판타지아 패드,신스 패드,폴리신스 패드,스페이스 보이스,유리 패드,메탈 패드,헤일로 패드,스윕 패드"),
+      ("신스 효과", .4, "아이스 레인,사운드트랙,크리스털,앳모스피어,브라이트니스,고블린,에코 드롭,스타 테마"),
+      ("세계 악기", .2, "시타르,밴조,샤미센,고토,칼림바,백파이프,피들,셰나이"),
+      ("음 있는 타악기", .3, "팅커 벨,아고고,스틸 드럼,우드블록,타이코,멜로딕 탐,신스 드럼,거꾸로 심벌"),
+      ("효과음", .2, "기타 줄 소리,숨소리,파도,새소리,전화벨,헬리콥터,박수,총소리")]
 # 이름: (화면 이름, General MIDI 번호, 여운)
-FONTS = {"gm0": ("피아노", 0, .25), "gm4": ("일렉 피아노", 4, .25), "gm16": ("오르간", 16, .08), "gm24": ("나일론 기타", 24, .2), "gm25": ("통기타", 25, .2),
-         "gm27": ("일렉 기타", 27, .15), "gm30": ("디스토션 기타", 30, .12), "gm32": ("콘트라베이스", 32, .12), "gm33": ("베이스 기타", 33, .1),
-         "gm38": ("신스 베이스", 38, .08), "gm40": ("바이올린", 40, .15), "gm48": ("현악 합주", 48, .3), "gm56": ("트럼펫", 56, .1), "gm65": ("색소폰", 65, .1),
-         "gm73": ("플루트", 73, .12), "gm81": ("신스 리드", 81, .08), "gm89": ("신스 패드", 89, .4)}
+FONTS = {f"gm{i * 8 + j}": (n, i * 8 + j, rest) for i, (_, rest, names) in enumerate(GM) for j, n in enumerate(names.split(","))}
+KITS = {f"kit{n}": (name, n, .05) for name, n in (("드럼 키트", 0), ("룸 드럼", 8), ("파워 드럼", 16), ("일렉트로닉 드럼", 24), ("TR-808 드럼", 25),
+                                                  ("재즈 드럼", 32), ("브러시 드럼", 40), ("오케스트라 타악기", 48))}
+USUAL = ["gm0", "gm4", "gm16", "gm24", "gm25", "gm27", "gm30", "gm32", "gm33", "gm38", "gm40", "gm48", "gm56", "gm65", "gm73", "gm81", "gm89"]
+LOUDER = {0, 1, 3}  # 이 피아노들은 음색 파일에서 세기 80~109의 소리만 20dB쯤 작게 나와(실제로 잼) 그 위 세기로 친다
+QUIET = 4096        # 앞에 울리던 소리를 끈 뒤 버리는 샘플 수
 
 
 _fonts: dict = {}
@@ -258,21 +277,23 @@ class Font:
 
     def __init__(self, kind: str, sr: int):
         import tinysoundfont
-        self.label, preset, self.release = FONTS[kind]
+        self.label, self.preset, self.release = (FONTS | KITS)[kind]
+        self.kit = kind in KITS
         with _font_lock:
             if sr not in _fonts:  # 파일을 여는 데 4초쯤 걸려서 한 번만 연다
                 s = tinysoundfont.Synth(samplerate=sr)
                 _fonts[sr] = s, s.sfload(str(font_file()))
         self.synth, self.font = _fonts[sr]
-        self.preset = preset
 
     def tone(self, pitch: int, n: int) -> np.ndarray:
         with _font_lock:
-            self.synth.program_select(0, self.font, 0, self.preset)
-            self.synth.sounds_off(0)
-            self.synth.noteon(0, int(pitch), 100)
+            ch = 9 if self.kit else 0
+            self.synth.program_select(ch, self.font, 128 if self.kit else 0, self.preset, self.kit)
+            self.synth.sounds_off(ch)
+            self.synth.generate(QUIET)  # 끈 소리의 꼬리가 이 음 앞에 섞이지 않게
+            self.synth.noteon(ch, int(pitch), 120 if not self.kit and self.preset in LOUDER else 100)
             y = np.frombuffer(bytes(self.synth.generate(n)), np.float32).reshape(-1, 2).T.copy()
-            self.synth.sounds_off(0)
+            self.synth.sounds_off(ch)
         return y
 
 
@@ -288,11 +309,43 @@ def has_font() -> bool:
 
 KEEP = "sample"  # 원래 트랙에서 뽑은 소리(음표를 새로 넣을 때 쓴다)
 # 고를 수 있는 악기. 음색 파일이 있으면 녹음한 악기만 보여 준다(흉내 낸 신스는 예전에 고른 작업에서만 쓴다)
-KINDS = {k: v[0] for k, v in SYNTHS.items()} | ({k: v[0] for k, v in FONTS.items()} if has_font() else {})
+KINDS = {k: v[0] for k, v in SYNTHS.items()} | ({k: v[0] for k, v in (FONTS | KITS).items()} if has_font() else {})
 
 
-def shown(used=()) -> dict[str, str]:
-    return {k: v for k, v in KINDS.items() if (k in FONTS) == has_font() or k in used}
+def shown(used=()) -> list[tuple[str, dict[str, str]]]:
+    """고를 수 있는 악기를 갈래로 묶은 목록 [(갈래, {악기: 화면 이름})]."""
+    if not has_font():
+        return [("내장 신스", {k: v for k, v in KINDS.items() if k in SYNTHS})]
+    out = [("자주 쓰는 악기", {k: KINDS[k] for k in USUAL}), *((g, {k: KINDS[k] for k in (f"gm{i * 8 + j}" for j in range(8)) if k not in USUAL}) for i, (g, _, _) in enumerate(GM)),
+           ("드럼", {k: KINDS[k] for k in KITS})]
+    old = {k: KINDS[k] for k in used if k in SYNTHS}
+    return out + ([("내장 신스", old)] if old else [])
+
+
+def new_voice(program: int | None = None, drums: bool = False) -> str:
+    """새 악기 트랙의 처음 악기. program은 MIDI 파일에 적힌 악기 번호."""
+    if not has_font():
+        return "piano"
+    return (f"kit{program}" if f"kit{program}" in KITS else "kit0") if drums else f"gm{min(max(int(program or 0), 0), 127)}"
+
+
+def _rung(notes: list) -> list:
+    """드럼은 음 길이와 상관없이 끝까지 울린다. 열린 하이햇만 다음 하이햇이 끊는다."""
+    hats = sorted(n[0] for n in notes if n[2] in (42, 44, 46))
+    return [(s, min([s + 3.0, *(h for h in hats if h > s + 0.01)]) if p == 46 else s + 3.0, p, v) for s, _, p, v in notes]
+
+
+_level: dict = {}
+
+
+def play_new(notes: list[tuple[float, float, int, float]], seconds: float, sr: int, kind: str) -> np.ndarray:
+    """원래 소리가 없는 새 악기 트랙을 연주한다. 악기마다 다른 녹음 크기는 고르게 맞춘다(음을 고쳐도 크기가 변하지 않게 늘 같은 값)."""
+    voice = Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr)
+    kit = kind in KITS
+    if (kind, sr) not in _level:
+        y = [voice.tone(p, sr // 2) for p in ((36, 38) if kit else (48, 60, 72))]
+        _level[kind, sr] = 0.3 / max(float(np.abs(x).max()) for x in y) if any(np.abs(x).max() > 1e-4 for x in y) else 1.0
+    return perform(_rung(notes) if kit else notes, seconds, sr, voice) * np.float32(_level[kind, sr])
 
 
 def covered(notes: list[tuple[float, float, int, float]], audio: np.ndarray, sr: int) -> float:
@@ -312,7 +365,7 @@ def covered(notes: list[tuple[float, float, int, float]], audio: np.ndarray, sr:
 
 def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int, kind: str) -> np.ndarray:
     """트랙 하나를 고른 악기로 다시 연주한다. 음표가 없는 시간은 원래 소리 그대로다."""
-    voice = Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS else Synth(kind, sr)
+    voice = Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr)
     new = perform(notes, audio.shape[1] / sr, sr, voice)[:, :audio.shape[1]]
     spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기는 음표가 있는 시간끼리 견준다
     return keep_rest(match_level(new, audio - spot), audio, notes, sr)
