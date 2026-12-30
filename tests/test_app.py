@@ -24,7 +24,7 @@ from fake_model import FakeModel  # noqa: E402
 
 SR = 44100
 _separate = app.separate
-app.separate = lambda file, out, **k: _separate(file, out, **k, model=FakeModel())
+app.separate = lambda file, out, **k: _separate(file, out, **k, model=FakeModel(), careful=False)  # 듣는 횟수는 test_auto_fetch가 본다
 app.unload_model = lambda: None  # 테스트가 실제 Ollama를 건드리지 않게
 
 
