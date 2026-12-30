@@ -202,7 +202,7 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
         raise ValueError("빈 자리는 곡 전체에만 넣을 수 있어요.")
     if not whole and op in ("copy", "repeat") and (b if op == "repeat" else to) >= n:
         raise ValueError("곡이 끝난 뒤에는 붙일 수 없어요.")
-    runs = plan(op, n, a, b, to, times, whole)
+    runs = plan(op, n, a, b, to, 1 if op == "move" else times, whole)  # 옮기기는 늘 한 번이다
     size = sum(m for _, m in runs)
     if size < sr // 10:
         raise ValueError("곡 전체를 뺄 수는 없어요.")
@@ -257,6 +257,20 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
     return S._save(score, stems, folder)
 
 
+def _stretch_points(points: list, a: float, b: float, stop: float, rate: float) -> list:
+    """늘인 구간을 따라 자동화 점을 옮긴다. 구간 앞과, 덮인 뒤의 곡선은 그대로다."""
+    if not points:
+        return points
+    p = np.array(points, float)
+    at = lambda t: float(np.interp(t, p[:, 0], p[:, 1]))  # noqa: E731
+    end = min(a + (b - a) * rate, stop)
+    out = [q for q in p.tolist() if q[0] < a] + [[a, at(a)]]
+    out += [[a + (t - a) * rate, v] for t, v in p.tolist() if a < t < b and a + (t - a) * rate < end - 0.001]
+    out += [[end - 0.001, at(a + (end - 0.001 - a) / rate)]] + [[max(end, b), at(max(end, b))]] + [q for q in p.tolist() if q[0] > max(end, b)]
+    keep = [q for i, q in enumerate(out) if i in (0, len(out) - 1) or not (abs(out[i - 1][1] - q[1]) < 1e-6 and abs(out[i + 1][1] - q[1]) < 1e-6)]
+    return [[round(t, 3), round(v, 3)] for t, v in keep]
+
+
 def stretch_part(stems: dict, folder, start: float, end: float, size: float, names: list[str]) -> dict:
     """고른 트랙의 [start, end)초를 size초로 늘이거나 줄인다. 타점은 그대로 옮기고 사이만 늘인다. 늘어난 만큼 뒤를 덮고, 줄면 빈다."""
     from . import flex, score as S
@@ -281,17 +295,20 @@ def stretch_part(stems: dict, folder, start: float, end: float, size: float, nam
             y[:, a:stop] = part[:, :stop - a]
         new[k] = y
         rate = m / (b - a)
-        keep = []
-        for q in score["notes"]:
-            if q["t"] != k:
-                keep.append(q)
-            elif a / sr - EDGE <= q["s"] < b / sr - EDGE:
-                s = a / sr + (q["s"] - a / sr) * rate
-                if s < stop / sr - 0.02:
-                    keep.append({u: v for u, v in q.items() if u != "w"} | {"s": round(s, 3), "e": round(min(a / sr + (min(q["e"], b / sr) - a / sr) * rate, stop / sr), 3)})
-            elif q["s"] < a / sr or q["s"] >= stop / sr - EDGE:
-                keep.append(q | {"e": min(q["e"], round(a / sr, 3))} if q["s"] < a / sr < q["e"] else q)
-        score["notes"] = keep
+        for key in ("notes", "maybe"):
+            keep = []
+            for q in score.get(key) or []:
+                if q["t"] != k:
+                    keep.append(q)
+                elif a / sr - EDGE <= q["s"] < b / sr - EDGE:
+                    s = a / sr + (q["s"] - a / sr) * rate
+                    if s < stop / sr - 0.02:
+                        keep.append({u: v for u, v in q.items() if u != "w"} | {"s": round(s, 3), "e": round(min(a / sr + (min(q["e"], b / sr) - a / sr) * rate, stop / sr), 3)})
+                elif q["s"] < a / sr or q["s"] >= stop / sr - EDGE:
+                    keep.append(q | {"e": min(q["e"], round(a / sr, 3))} if q["s"] < a / sr < q["e"] else q)
+            score[key] = keep
+        if (score.get("auto") or {}).get(k):
+            score["auto"] = score["auto"] | {k: {w: _stretch_points(p, a / sr, b / sr, stop / sr, rate) for w, p in score["auto"][k].items()}}
         # 늘인 곳은 원자료로 되짚을 수 없다
         score["runs"] = {**(score.get("runs") or {}), k: compose(runs_of(score, k) or [(0, n)], tidy_runs([(0, a), (None, stop - a)] + (part_of([(0, n)], stop, n - stop) if stop > b else [(None, b - stop)] + part_of([(0, n)], b, n - b))))}
     S._replace(score, stems, folder, new, sr)
@@ -328,38 +345,3 @@ def set_marks(stems: dict, folder, marks: list[dict]) -> dict:
     S._swap(stems, folder, {})
     score["marks"] = [new[s] for s in sorted(new)][:200]
     return S._save(score, stems, folder)
-
-
-def find_sections(score: dict) -> list[dict]:
-    """화음 진행과 쉬는 트랙이 되풀이되는 모양으로 곡을 나눈 표시 후보. 같은 글자는 비슷한 구간이다(근사값: 여덟 마디씩 견준다)."""
-    beats, meter = score["beats"], score.get("meter") or 4
-    firsts = list(range(score["bar"] % meter, len(beats), meter))
-    if len(firsts) < 8 or not score["easy"]:
-        raise ValueError("박자나 화음을 찾지 못했거나 너무 짧은 곡이라 구간을 나눌 수 없어요.")
-    size = 8 if len(firsts) >= 24 else 4
-
-    def chord(t):
-        return next((c["n"] for c in score["easy"] if c["s"] <= t < c["e"]), "")
-    names = [chord(t + 0.05) for t in beats]
-    peaks = {k: np.array(v, float) for k, v in score["peaks"].items() if len(v) > 1}
-
-    def busy(i, j):
-        a, b = beats[i], beats[j] if j < len(beats) else score["seconds"]
-        cut = lambda v: v[int(a / score["seconds"] * len(v)):max(int(b / score["seconds"] * len(v)), 1)]  # noqa: E731
-        return np.array([float(np.mean(cut(v))) / 100 if cut(v).size else 0 for v in peaks.values()])
-    blocks, marks = [], []
-    for x in range(0, len(firsts), size):
-        i, j = firsts[x], firsts[x + size] if x + size < len(firsts) else len(beats)
-        now, loud = names[i:j], busy(i, j)
-        found = None
-        for label, seq, level in blocks:
-            m = min(len(seq), len(now))
-            if m >= 8 and np.mean([p == q for p, q in zip(seq, now)]) >= 0.7 and np.abs(level - loud).max(initial=0) < 0.15:
-                found = label
-                break
-        if found is None:
-            found = chr(65 + min(len({b[0] for b in blocks}), 25))
-        blocks.append((found, now, loud))
-        if not marks or marks[-1]["n"] != found:
-            marks.append({"s": round(beats[i] if x else 0.0, 3), "n": found})
-    return marks

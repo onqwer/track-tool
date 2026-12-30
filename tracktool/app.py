@@ -21,7 +21,7 @@ import numpy as np
 import gradio as gr  # noqa: E402
 import soundfile as sf  # noqa: E402
 
-from . import __version__, effects, session, sounds
+from . import __version__, effects, loops, sections, session, sounds
 from .analyze import analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
@@ -40,12 +40,12 @@ from .mega import ModelError, free_gpu, has_model
 from .play import PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
 from .pick import PART_KO, pick_sound
-from .arrange import again, edit_part, find_sections, set_marks, stretch_part
+from .arrange import again, edit_part, set_marks, stretch_part
 from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, is_drum, keep_made, load_score,
+from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, is_drum, keep_made, load_score,
                     load_view, make_tracks, merge_tracks, move_notes, notes_by_track, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
@@ -82,6 +82,7 @@ def job(title: str):
 
 
 MADE = re.compile(r"part(\d+)")  # 새 악기 트랙
+LOOP_MOST = 60  # 넣을 수 있는 루프의 최대 길이(초)
 
 
 def _short(name: str, names=None) -> str:
@@ -94,6 +95,8 @@ def _short(name: str, names=None) -> str:
     m = MADE.fullmatch(name)
     if m:
         return f"새 악기 {m[1]}"
+    if LOOP.fullmatch(name):
+        return f"루프 {name[4:]}"
     m = re.fullmatch(r"(.+)-(\d+)", name)
     if m and m[1] in STEM_KO:
         return f"{STEM_KO[m[1]]} {m[2]}겹"
@@ -212,11 +215,19 @@ def do_replan(state, keep):
         raise gr.Error("트랙 분리를 먼저 해 주세요.")
     if len(keep or []) > MAX_AUTO:
         raise gr.Error(f"따로 둘 트랙은 {MAX_AUTO}개까지 고를 수 있어요. 지금 {len(keep)}개예요.")
-    stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
+    aside = {k: Path(p).with_suffix(".keep") for k, p in state["stems"].items() if LOOP.fullmatch(k)}  # 트랙을 새로 만들 때 폴더가 비워진다
+    for k, p in aside.items():
+        os.replace(state["stems"][k], p)
+    try:
+        stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
+    finally:
+        for p in aside.values():
+            os.replace(p, p.with_suffix(".wav"))
     mark_kept(state["stats"], stems)
     state["stems"] = {k: str(v) for k, v in stems.items()}
     again(state["stems"], state["dir"])  # 곡 전체에 한 구간 편집은 새 트랙에도 똑같이
-    session.reset(state["dir"], keep_made(state["stems"], state["dir"], MAX_TRACKS - len(stems)))
+    state["stems"].update({k: str(p.with_suffix(".wav")) for k, p in list(aside.items())[:max(MAX_TRACKS - len(stems), 0)]})
+    session.reset(state["dir"], [*aside, *keep_made(state["stems"], state["dir"], MAX_TRACKS - len(state["stems"]))])
     return _after_load(state) + _plan_updates(state)
 
 
@@ -542,7 +553,7 @@ def do_flex(state, ids, how):
 def do_marks(state, how):
     marks = how.get("marks")
     if marks is None:
-        marks = find_sections(load_score(state["stems"], state["dir"]))
+        marks = sections.from_stems(state["stems"], load_score(state["stems"], state["dir"]))
     set_marks(state["stems"], state["dir"], marks)
     return _score_view(state)
 
@@ -691,6 +702,63 @@ def do_midi(state, file, *controls):
             gr.Warning(f"트랙은 {MAX_TRACKS}개까지라 음이 적은 {len(left)}개는 뺐어요: {', '.join(left[:8])}")
         if late:
             gr.Warning(f"곡이 끝난 뒤에 있는 음 {late}개는 뺐어요.")
+        return _tracks_changed(state)
+
+
+@job("루프 넣기")
+def do_loop(state, file, ask, *controls):
+    """루프 파일을 곡의 빠르기와 조에 맞춰 새 트랙으로 넣는다. ask: {"at": 초, "bars": 마디 수, "speed": "auto|half|double", "key": 조 맞추기}"""
+    if not file:
+        return [gr.skip()] * (4 + MAX_TRACKS * 5 + N_PLAN)
+    if not state or not state.get("stems"):
+        raise gr.Error("곡을 먼저 열어 주세요.")
+    try:
+        want = json.loads(ask or "{}")
+        at, bars, speed, tune = float(want.get("at") or 0), min(max(int(want.get("bars") or 8), 1), 400), want.get("speed"), bool(want.get("key", True))
+    except (ValueError, TypeError, AttributeError):
+        raise gr.Error("알 수 없는 명령이에요. 새로고침해 주세요.")
+    try:
+        x, rate = load_audio(file)
+    except Exception:  # noqa: BLE001 — 형식마다 나는 오류가 다르다
+        raise gr.Error("루프 파일을 읽지 못했어요. WAV·FLAC·MP3인지 확인해 주세요.")
+    x = to_stereo(x).astype(np.float32)
+    if not x.size or np.abs(x).max() < 1e-4:
+        raise gr.Error("소리가 없는 파일이에요.")
+    if not 0.3 <= x.shape[1] / rate <= LOOP_MOST:
+        raise gr.Error(f"루프는 0.3초에서 {LOOP_MOST}초 사이여야 해요. 딱 한 바퀴만 잘라 낸 파일을 넣어 주세요.")
+    with _note_lock:
+        score = load_score(state["stems"], state["dir"])
+        if not score or len(score["beats"]) < 8:
+            raise gr.Error("박자를 찾은 곡에만 루프를 넣을 수 있어요.")
+        beats, meter = score["beats"], score.get("meter") or 4
+        firsts = list(range(score["bar"] % meter, len(beats), meter))
+        bar = min(range(len(firsts)), key=lambda i: abs(beats[firsts[i]] - at))
+        info = sf.info(next(iter(state["stems"].values())))
+        try:
+            _room(state, 1)
+            if rate != info.samplerate:
+                import librosa
+                x = librosa.resample(x, orig_sr=rate, target_sr=info.samplerate)
+            got = loops.measure(x, info.samplerate, meter, Path(file).stem, song_bpm=tempo(beats))
+            if speed in ("half", "double"):
+                f = 0.5 if speed == "half" else 2
+                got |= {"bpm": got["bpm"] * f, "beats": max(int(got["beats"] * f), 1), "bars": got["bars"] * f}
+            count = min(bars * meter, len(beats) - firsts[bar])
+            shift = None if tune and not got["drum"] else 0
+            key = _song_info(state)[1] if shift is None else None
+            y = loops.place(x, info.samplerate, got, beats, firsts[bar], count, key, shift, info.frames)
+            end = min(int(loops.beat_time(beats, firsts[bar] + count) * info.samplerate), info.frames)
+            n = min(int(0.005 * info.samplerate), end)
+            y[:, end - n:end] *= np.linspace(1, 0, n, dtype=np.float32)
+            _controls_in(state, controls)
+            new = add_audio(state["stems"], state["dir"], y, info.samplerate, _taken(state))
+        except ValueError as e:
+            raise gr.Error(str(e))
+        session.hand_over(state["dir"], {new: {}})
+        session.describe(state["dir"], "names", {new: Path(file).stem[:40]})
+        moved = loops.key_shift((got["root"], got["mode"]), key) if key and got["root"] is not None else 0
+        gr.Info(f"루프를 {got['bpm']:.0f}BPM({got['bars']:g}마디{', 드럼' if got['drum'] else ''})으로 보고 {bar + 1}마디부터 {count // meter}마디에 맞췄어요."
+                + (f" 곡의 조에 맞춰 {moved:+d}반음 옮겼어요." if moved else "") + " 박이 안 맞으면 되돌리고 '빠르기'를 절반이나 두 배로 바꿔 다시 넣어 보세요.")
         return _tracks_changed(state)
 
 
@@ -1151,6 +1219,10 @@ def _preview(path):
 def _samples_table(rows):
     data = []
     for i, (s, score, why) in enumerate(rows, 1):
+        if s.audio_role and s.audio_role != s.role:
+            why += f" · 이름과 다름(음향 추정 {ROLES[s.audio_role][0]})"
+        elif s.role_by == "clap":
+            why += " · 음향 추정"
         data.append([i, s.name, ROLES.get(s.role, (s.role,))[0], s.kind, s.bpm or "-", s.key or "-",
                      f"{s.duration:.1f}s", f"{score:.2f}", why])
     choices = [(f"{i}. {s.name}", s.path) for i, (s, _, _) in enumerate(rows, 1)]
@@ -1359,7 +1431,10 @@ def do_index(folder, progress=gr.Progress()):
 
 
 def _index_or_error(folder):
-    infos, vecs = load_index(folder.strip().strip('"'), OUTPUT_ROOT)
+    try:
+        infos, vecs = load_index(folder.strip().strip('"'), OUTPUT_ROOT)
+    except SamplesUnavailable as exc:
+        raise gr.Error(str(exc)) from exc
     if not infos:
         raise gr.Error("먼저 샘플 폴더를 색인해 주세요.")
     return infos, vecs
@@ -1446,6 +1521,8 @@ def build() -> gr.Blocks:
                 save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
                 save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 midi_file = gr.File(show_label=False, file_types=[".mid", ".midi"], type="filepath", elem_id="tt-midi", container=False)
+                loop_ask = gr.Textbox("", show_label=False, elem_id="tt-loop-ask", container=False)
+                loop_file = gr.File(show_label=False, file_types=["audio"], type="filepath", elem_id="tt-loop", container=False)
                 own_file = gr.File(show_label=False, file_types=["audio"], type="filepath", elem_id="tt-own", container=False)
                 pick_ask = gr.Textbox("", show_label=False, elem_id="tt-pick-ask", container=False)
                 rows, controls = [], []
@@ -1578,6 +1655,9 @@ def build() -> gr.Blocks:
         got_midi = midi_file.upload(do_midi, [state, midi_file] + controls, plan_outputs)
         opens(got_midi)
         got_midi.then(lambda: None, None, midi_file, show_progress="hidden")  # 같은 파일을 또 고를 수 있게 비운다
+        got_loop = loop_file.upload(do_loop, [state, loop_file, loop_ask] + controls, plan_outputs)
+        opens(got_loop)
+        got_loop.then(lambda: None, None, loop_file, show_progress="hidden")
         got_own = own_file.upload(do_own, [state, own_file], score_box)
         got_own.then(lambda: None, None, own_file, show_progress="hidden")
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)

@@ -136,6 +136,17 @@ def test_own_instrument():
     assert np.array_equal(noise.tone(50, 5000), noise.tone(70, 5000))
 
 
+def test_match_tone():
+    """다른 악기로 바꿔 연주할 때 원래 트랙의 톤에 가까워진다. 소리가 없으면 그대로 둔다."""
+    t, notes = np.arange(SR * 4) / SR, [(i * 1.0, i + .9, 57, .8) for i in range(4)]
+    make = lambda fall: np.stack([sum(np.sin(2 * np.pi * 220 * k * t) / k ** fall for k in range(1, 20)) * .1] * 2).astype("f4")  # noqa: E731
+    dull, bright = make(2.0), make(.8)
+    out = P.match_tone(bright, dull, notes, sr=SR)
+    far = lambda x: float(np.abs(10 * np.log10(P._avg_spec(x, notes, SR)[20:400:20] / P._avg_spec(dull, notes, SR)[20:400:20])).mean())  # noqa: E731
+    assert out.shape == bright.shape and far(out / out.std() * dull.std()) < .5 * far(bright / bright.std() * dull.std())
+    assert np.array_equal(P.match_tone(bright, dull * 0, notes, sr=SR), bright) and np.array_equal(P.match_tone(bright, dull, [], sr=SR), bright)
+
+
 if __name__ == "__main__":
     bad = 0
     for name, f in list(globals().items()):

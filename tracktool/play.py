@@ -8,9 +8,10 @@ import threading
 
 import numpy as np
 
-PLAY_VERSION = 2    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
+PLAY_VERSION = 3    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
 LEAD = 0.003        # 소리가 커지는 순간보다 이만큼 앞에서 자른다
 RELEASE = 0.06
+TONE_OCT, TONE_DB = 0.5, 12.0  # 톤 맞춤: 고르게 펴는 너비(옥타브)와 가장 크게 올리고 내리는 양(dB)
 hz = lambda p: 440.0 * 2 ** ((p - 69) / 12)  # noqa: E731
 
 # 이름: (화면 이름, 배음 크기, 배음별 줄어드는 빠르기, 커지는 시간, 여운, 살짝 어긋난 겹 수)
@@ -232,6 +233,48 @@ def perform(notes: list[tuple[float, float, int, float]], seconds: float, sr: in
     return out
 
 
+def _avg_spec(y: np.ndarray, notes, sr: int, n: int = 4096) -> np.ndarray | None:
+    """음표가 울리는 칸만 모은 평균 파워 스펙트럼."""
+    m = y.mean(0).astype(np.float64)
+    if len(m) < n:
+        return None
+    starts = np.arange(0, len(m) - n + 1, n // 2)
+    mid = (starts + n / 2) / sr
+    on = np.zeros(len(starts), bool)
+    for s, e, _, _ in notes:
+        on |= (mid >= s) & (mid <= e + 0.05)
+    if not on.any():
+        return None
+    w = np.hanning(n)
+    return np.mean([np.abs(np.fft.rfft(m[a:a + n] * w)) ** 2 for a in starts[on]], axis=0)
+
+
+def match_tone(new: np.ndarray, old: np.ndarray, notes, ref_notes=None, sr: int = 44100) -> np.ndarray:
+    """다시 연주한 소리의 톤(주파수별 평균 크기)을 원래 트랙에 맞춘다. 맞춤 EQ(매치 EQ)와 같은 생각이다.
+    주파수마다 원래/새 소리의 평균 크기 비를 TONE_OCT 옥타브 너비로 고르게 펴고 ±TONE_DB로 묶어 위상이 바뀌지 않는 필터로 건다.
+    전체 크기는 바꾸지 않는다(match_level이 맞춘다). ref_notes는 원래 트랙의 음표(없으면 notes)."""
+    n = 4096
+    a, b = _avg_spec(new, notes, sr, n), _avg_spec(old, notes if ref_notes is None else ref_notes, sr, n)
+    if a is None or b is None or a.sum() <= 0 or b.sum() <= 0:
+        return new
+    f = np.fft.rfftfreq(n, 1 / sr)
+    lf = np.log2(np.maximum(f, 20.0))
+    ca, cb = np.cumsum(a), np.cumsum(b)
+    lo = np.searchsorted(lf, lf - TONE_OCT / 2)
+    hi = np.minimum(np.searchsorted(lf, lf + TONE_OCT / 2, "right"), len(f) - 1)
+    sa = (ca[hi] - ca[lo] + a[lo]) / (hi - lo + 1)
+    sb = (cb[hi] - cb[lo] + b[lo]) / (hi - lo + 1)
+    floor_a, floor_b = sa.max() * 1e-6, sb.max() * 1e-6
+    g = 10 * np.log10((sb + floor_b) / (sa + floor_a))
+    g = np.clip(g - np.sum(g * sa) / np.sum(sa), -TONE_DB, TONE_DB)  # 새 소리가 실제로 있는 곳 기준으로 0dB
+    g[(sa < floor_a * 10) | (sb < floor_b * 10)] = 0.0  # 한쪽에 소리가 없는 곳은 건드리지 않는다
+    h = np.roll(np.fft.irfft(10 ** (g / 20), n), n // 2) * np.hanning(n + 1)[:-1]
+    size = new.shape[1]
+    m = 1 << int(np.ceil(np.log2(size + n)))
+    out = np.fft.irfft(np.fft.rfft(new.astype(np.float64), m, axis=1) * np.fft.rfft(h, m), m, axis=1)[:, n // 2:n // 2 + size]
+    return out.astype(np.float32)
+
+
 def match_level(new: np.ndarray, old: np.ndarray) -> np.ndarray:
     """다시 연주한 소리의 크기를 원래 트랙에 맞춘다. 1을 넘으면 그만큼 줄인다."""
     a, b = float(np.sqrt(np.mean(new ** 2))), float(np.sqrt(np.mean(old ** 2)))
@@ -370,6 +413,8 @@ def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: 
     voice = voice or (Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr))
     new = perform(notes, audio.shape[1] / sr, sr, voice)[:, :audio.shape[1]]
     spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기는 음표가 있는 시간끼리 견준다
+    if isinstance(voice, (Font, Synth)):  # 다른 악기는 원래 트랙의 톤에 맞춘다. 뽑은 소리와 내 소리는 그대로 둔다
+        new = match_tone(new, audio - spot, notes, sr=sr)
     return keep_rest(match_level(new, audio - spot), audio, notes, sr)
 
 

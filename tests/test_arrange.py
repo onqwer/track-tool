@@ -215,12 +215,6 @@ def test_drums_follow():
 def test_marks():
     d, st = song("marks", 64)
     s = S.load_score(st, d)
-    for c in s["easy"][16:24]:
-        c["n"] = "Dm"
-    s["peaks"] = {k: [50] * 200 for k in st}
-    S._save(s, st, d)
-    got = A.find_sections(S.load_score(st, d))
-    assert [(m["s"], m["n"]) for m in got] == [(0, "A"), (32, "B"), (48, "A")], got
     s = A.set_marks(st, d, [{"s": 32, "n": "  후렴 "}, {"s": 0, "n": "절"}, {"s": 5, "n": ""}])
     assert s["marks"] == [{"s": 0, "n": "절"}, {"s": 32, "n": "후렴"}]
     assert S.can_undo(st, d) == "note" and S.undo(st, d)["marks"][1]["n"] == "B"

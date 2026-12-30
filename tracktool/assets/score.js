@@ -32,10 +32,11 @@
         <details class="tt-fx"><summary></summary><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
       <div class="tt-tools"><button data-a="box" aria-pressed="false">⬚ 끌어서 고르기</button><button data-a="fixed">옮긴 음표 고르기</button><button
         data-a="undo">↶ 되돌리기</button><button data-a="redo">↷ 다시 하기</button><button data-a="add" aria-pressed="false">＋ 음 넣기</button><button data-a="newtrack" title="음표를 직접 넣어 악기로 연주하는 빈 트랙">＋ 새 악기 트랙</button><span class="tt-hint"></span></div>
-      <details class="tt-more tt-parts"><summary>구간 편집 — 빼기·되풀이·복사·옮기기·늘이기·표시</summary>
+      <details class="tt-more tt-parts"><summary>구간 편집 — 빼기·되풀이·복사·옮기기·늘이기·루프·표시</summary>
         <div class="tt-bar"><b>구간</b><span class="tt-range" role="status"></span></div>
         <div class="tt-bar"><b>고칠 곳</b><select data-where aria-label="고칠 곳"><option value="all">곡 전체</option><option value="some">고른 트랙만</option></select><button data-a="pcut"></button><button data-a="prepeat">바로 뒤에 한 번 더</button><button data-a="pcopy">복사</button><button data-a="pmove">오려 두기</button><button data-a="pblank" title="이 구간 앞에 같은 길이의 빈 자리를 넣습니다">앞에 빈 자리 넣기</button><button data-a="plonger" title="고른 트랙의 이 구간을 한 박 길게. 늘어난 만큼 뒤를 덮습니다">한 박 늘이기</button><button data-a="pshorter" title="고른 트랙의 이 구간을 한 박 짧게. 줄어든 만큼 빕니다">한 박 줄이기</button></div>
         <div class="tt-bar tt-clip" hidden><b>붙이기</b><span></span><button data-a="ppaste" class="tt-go">재생 위치에 붙이기</button><button data-a="pdrop">그만두기</button></div>
+        <div class="tt-bar"><b>루프</b><button data-a="loopadd" title="딱 한 바퀴만 잘라 낸 소리 파일(60초까지)을 곡의 박자에 맞춰 새 트랙으로 넣습니다">루프 파일 넣기</button><label>빠르기 <select data-loopspeed aria-label="루프 빠르기"><option value="auto">자동</option><option value="half">절반으로 보기</option><option value="double">두 배로 보기</option></select></label><label><input type="checkbox" data-loopkey checked> 곡의 조에 맞추기</label><small>⟲ 반복을 켰으면 그 구간에, 아니면 재생 위치의 마디부터 8마디에 넣어요.</small></div>
         <div class="tt-bar"><b>표시</b><span class="tt-marks"></span><input type="text" data-mark maxlength="24" placeholder="이름 (예: 후렴)" aria-label="표시 이름"><button data-a="markadd">재생 위치에 표시</button><button data-a="markdel" hidden>이 표시 지우기</button><button data-a="markfind" title="화음과 쉬는 트랙이 되풀이되는 모양을 여덟 마디씩 견줍니다. 틀릴 수 있어요">비슷한 구간 찾기</button></div></details>
       <details class="tt-more tt-beats"><summary>박자·화음 고치기</summary>
         <div class="tt-bar"><b>빠르기</b><span class="tt-bpm"></span><button data-a="bdouble">2배로</button><button data-a="bhalf">절반으로</button><button data-a="bsteady" title="처음부터 끝까지 같은 빠르기로 만든 곡이면 박을 한 줄로 고르게 맞춥니다">고르게</button></div>
@@ -549,6 +550,12 @@
     const parts = {
       pcut() { part("cut"); }, prepeat() { part("repeat"); }, pblank() { part("blank"); }, pcopy() { hold1(false); }, pmove() { hold1(true); }, pdrop() { held = null; range(); keep(); },
       plonger() { part("stretch", { size: loop.e - loop.s + beatLen() }); }, pshorter() { part("stretch", { size: loop.e - loop.s - beatLen() }); },
+      loopadd() {
+        const box = document.querySelector("#tt-loop-ask textarea, #tt-loop-ask input"); if (!box) return;
+        const bars = loop.on ? Math.max(Math.round((loop.e - loop.s) / (beatLen() * M)), 1) : 8;
+        box.value = JSON.stringify({ at: loop.on ? loop.s : au.currentTime, bars, speed: $("[data-loopspeed]").value, key: $("[data-loopkey]").checked }); box.dispatchEvent(new Event("input", { bubbles: true }));
+        keep(); window.ttView.fresh = [...conf.tracks]; document.querySelector("#tt-loop input[type=file]")?.click();
+      },
       ppaste() { if (held) part(held.move ? "move" : "copy", { s: held.s, e: held.e, tracks: held.tracks, at: au.currentTime > D.seconds - 0.05 ? D.seconds : near(au.currentTime) }); },
       markadd() { const n = $("[data-mark]").value.trim() || "표시 " + ((D.marks || []).length + 1); act("marks", null, { marks: [...(D.marks || []), { s: near(au.currentTime), n }] }); },
       markdel() { if (mark >= 0) act("marks", null, { marks: D.marks.filter((_, i) => i !== mark) }); }, markfind() { act("marks"); },

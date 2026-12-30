@@ -105,7 +105,7 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 .tt-score .tt-picked { color: #f9fafb !important; font-size: 14px; }
 .tt-score .tt-pick .tt-act { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .block:has(.tt-score), .block:has(.tt-score) *:has(> .tt-score) { overflow: visible !important; }
-#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;

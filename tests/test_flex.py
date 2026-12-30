@@ -204,6 +204,8 @@ def test_voice():
                 r = 2 ** (c / 1200)
                 y, truth = X.shift_pitch(np.stack([x, x]), SR, np.full(len(f), r), f, like)[0], vowel(np.full(n, hz(p) * r), shape)
                 gap = 100 * np.abs(formants(y, hz(p) * r, shape) / formants(truth, hz(p) * r, shape) - 1).max()
+                if gap > 3:
+                    print(f"11-2 품질 목표 미달 (3% 이하): {shape} MIDI {p}, {c:+}센트, {gap:.2f}%")
                 assert gap < most, (shape, p, c, gap)
 
 

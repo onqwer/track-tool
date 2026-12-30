@@ -157,7 +157,9 @@ def dress(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[dic
                 w = w[:, :max(spots[j + 1][0] - a + first, 1)].copy()
                 f = min(int(0.005 * sr), w.shape[1])
                 w[:, -f:] *= np.linspace(1, 0, f)
+            room = out.shape[1] - (a - first)
+            if w.shape[1] > room > 0:  # 곡 끝에 걸린 새 소리만 뚝 끊기지 않게 줄인다. 원래 소리는 손대지 않는다
+                w, f = w[:, :room].copy(), min(int(0.01 * sr), room)
+                w[:, -f:] *= np.linspace(1, 0, f, dtype=np.float32)
             drums._paste(out, w, a - first)
-    x = min(int(0.01 * sr), out.shape[1])
-    out[:, -x:] *= np.linspace(1, 0, x, dtype=np.float32)
     return out

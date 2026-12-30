@@ -1,4 +1,4 @@
-"""0.13.0~0.15.0 적대적 점검(docs/CLOUD_TASKS.md C1)에서 찾은 결함을 되살리는 시험. 고치기 전에는 실패하는 것이 정상이다.
+"""0.13.0~0.15.0 적대적 점검에서 찾아 0.17.0에서 고친 결함이 되살아나지 않는지 본다.
 
 python tests/test_qa_0150.py   (모델 없이 합성 곡으로 돈다. 1분 안)
 """
@@ -59,8 +59,24 @@ def test_dress_keeps_untouched_end():
     """sounds.dress는 바꿀 타격이 하나도 없어도 트랙 끝 10ms를 항상 줄여(fade) 돌려준다(sounds.py 마지막 세 줄).
     '고치지 않은 곳은 비트까지 같다'는 약속과 어긋나고, 곡 끝에서 울리던 소리가 잘린다."""
     y = (np.random.default_rng(2).standard_normal((2, SR)) * 0.1).astype(np.float32)
-    out = sounds.dress({}, "/tmp", "drums", y, SR, [], {36: "x"})
+    out = sounds.dress({}, str(F.TMP), "drums", y, SR, [], {36: "x"})
     assert np.array_equal(out, y), float(np.abs(out - y).max())
+
+
+def test_quiet_track_message():
+    """소리가 거의 없는 트랙을 "여러 음이 함께 나는 소리"라고 잘못 알리지 않는다."""
+    d, stems = F.song("qa_quiet")
+    F.save_audio(np.zeros((2, SR * 9), np.float32), SR, Path(stems["vocals"]), "float")
+    S._save(__import__("json").loads((d / "score.json").read_text(encoding="utf-8")), stems, d)
+    assert "거의 없어" in F.fails(S.tune_notes, stems, d, [0])
+
+
+def test_flex_strong_squeeze():
+    """크게 줄여도 멈추지 않고, 보통 배율의 결과는 유한하고 크기가 원래와 비슷하다."""
+    x = np.stack([np.sin(np.arange(SR * 2) * .05)] * 2).astype("f4")
+    for rate in (.02, .1, .2, .3, .51, .8, 1.3, 2, 4):
+        y = F.X.stretch(x, SR, int(SR * 2 * rate), [.3, 1.0])
+        assert y.shape[1] == int(SR * 2 * rate) and np.isfinite(y).all() and .5 < y.std() / x.std() < 1.5, (rate, y.std() / x.std())
 
 
 if __name__ == "__main__":
