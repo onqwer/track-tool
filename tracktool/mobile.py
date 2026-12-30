@@ -75,7 +75,16 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-hint { font-size: 13px; color: var(--body-text-color-subdued); }
 .tt-score .tt-more summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
 .tt-score .tt-more b { font-size: 13px; min-width: 6em; }
-.tt-score .tt-more button:disabled { opacity: .45; }
+.tt-score .tt-more button:disabled, .tt-score .tt-fx button:disabled { opacity: .45; }
+.tt-score .tt-fx { flex-basis: 100%; }
+.tt-score .tt-fx summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
+.tt-score .tt-fx b { font-size: 13px; min-width: 7em; }
+.tt-score .tt-fx label { font-size: 13px; display: inline-flex; align-items: center; gap: 4px; }
+.tt-score .tt-fx input[type=range] { width: 96px; min-height: 32px; }
+.tt-score .tt-fx output { min-width: 4.2em; font-variant-numeric: tabular-nums; }
+.tt-score .tt-head1 { position: relative; }
+.tt-score .tt-top1 { position: absolute; right: 4px; top: 2px; font: 10px/1.2 sans-serif; font-variant-numeric: tabular-nums; color: #9ca3af; }
+.tt-score .tt-top1.tt-hot { color: #f87171; font-weight: 700; }
 .tt-score .tt-marks { display: flex; flex-wrap: wrap; gap: 4px; }
 .tt-score .tt-range, .tt-score .tt-clip span, .tt-score .tt-chord, .tt-score .tt-bpm { font-size: 13px; }
 .tt-score input[data-mark] { min-height: 40px; width: 11em; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-color-primary); background: var(--input-background-fill); color: var(--body-text-color); font-size: 16px; }

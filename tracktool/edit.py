@@ -1,14 +1,20 @@
 """트랙 편집과 믹스다운: 볼륨·팬·뮤트·솔로, 구간 자르기, 페이드, 피치·템포 변경, 내보내기."""
 from __future__ import annotations
 
+import json
 import os
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from . import effects
 from .audio_io import load_audio, save_audio, to_stereo
+
+SHAPED_MB = 400  # 효과를 건 소리를 기억해 두는 한도
 
 
 @dataclass
@@ -36,6 +42,8 @@ class Session:
     """분리된 트랙 묶음. stems: {이름: 파일 경로}"""
     stems: dict[str, Path]
     settings: dict[str, TrackSettings] = field(default_factory=dict)
+    fx: dict[str, dict] = field(default_factory=dict)     # 트랙마다의 효과(effects.py)
+    auto: dict[str, dict] = field(default_factory=dict)   # 볼륨·좌우 자동화
 
     def __post_init__(self):
         self.stems = {k: Path(v) for k, v in self.stems.items()}
@@ -44,16 +52,40 @@ class Session:
 
     def load(self) -> tuple[dict[str, np.ndarray], int]:
         arrays, sr = {}, None
+        with ThreadPoolExecutor(3) as ex:
+            read = dict(zip(self.stems, ex.map(load_audio, self.stems.values())))
         for name, p in self.stems.items():
-            a, s = load_audio(p, sr=sr)
+            a, s = read.pop(name)
             sr = sr or s
-            arrays[name] = to_stereo(a)
+            if s != sr:
+                a, s = load_audio(p, sr=sr)
+            arrays[name] = shaped(p, to_stereo(a), sr, self.fx.get(name), self.auto.get(name))
         # 길이 맞추기
         n = max(a.shape[1] for a in arrays.values())
         for k, a in arrays.items():
             if a.shape[1] < n:
                 arrays[k] = np.pad(a, ((0, 0), (0, n - a.shape[1])))
         return arrays, sr
+
+
+_shaped: dict = {}  # 효과를 건 소리. 볼륨만 바꿀 때 다시 계산하지 않는다
+_shaped_lock = threading.Lock()
+
+
+def shaped(path, audio: np.ndarray, sr: int, fx: dict | None, auto: dict | None) -> np.ndarray:
+    """효과 → 자동화를 건 소리. 둘 다 없으면 받은 그대로."""
+    if effects.active(effects.clean(fx)):
+        key = (str(path), os.stat(path).st_mtime_ns, sr, json.dumps(effects.clean(fx), sort_keys=True))
+        with _shaped_lock:
+            got = _shaped.pop(key, None)
+        if got is None:
+            got = effects.apply(audio, sr, fx)
+        with _shaped_lock:
+            _shaped[key] = got
+            while len(_shaped) > 1 and sum(a.nbytes for a in _shaped.values()) > SHAPED_MB * 2 ** 20:
+                _shaped.pop(next(iter(_shaped)))
+        audio = got
+    return effects.ride(audio, sr, auto)
 
 
 def active_tracks(settings: dict[str, TrackSettings]) -> list[str]:

@@ -236,6 +236,9 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
     for key in ("notes", "maybe"):
         old = score.get(key) or []
         score[key] = [x for x in old if x["t"] not in on] + move_notes([x for x in old if x["t"] in on], runs, sr, clip)
+    if score.get("auto"):
+        from .effects import move_points as move_auto
+        score["auto"] |= {k: {q: move_auto(p, runs, sr) for q, p in v.items()} for k, v in score["auto"].items() if k in on}
     was = {k: runs_of(score, k) or [(0, n)] for k in on}
     if whole:
         score["beats"], score["bar"] = move_beats(score["beats"], score["bar"], runs, sr, score.get("meter") or 4)

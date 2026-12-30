@@ -12,11 +12,13 @@ import threading
 import time
 from pathlib import Path
 
+from . import effects
+
 FILE = "session.json"
 OLD_VOICES = "voices.json"  # 0.7.2까지는 악기만 따로 저장했다
-KEYS = ("gain", "pan", "mute", "solo", "voice")
-LOGGED = ("gain", "pan", "voice")
-PLAIN = {"gain": 0.0, "pan": 0.0, "mute": False, "solo": False, "voice": ""}
+KEYS = ("gain", "pan", "mute", "solo", "voice", "fx")
+LOGGED = ("gain", "pan", "voice", "fx")
+PLAIN = {"gain": 0.0, "pan": 0.0, "mute": False, "solo": False, "voice": "", "fx": {}}
 STEPS = 100    # 기억하는 설정 변경 수
 JOIN = 1.5     # 막대를 끄는 동안처럼 이 시간(초) 안에 같은 값을 또 바꾸면 한 번으로 친다
 _lock = threading.RLock()
@@ -25,7 +27,7 @@ _lock = threading.RLock()
 def _clean(v: dict) -> dict:
     """저장 파일이나 화면에서 온 값을 쓸 수 있는 값으로."""
     num = lambda k, lo, hi: round(min(max(float(v.get(k) or 0), lo), hi), 2)  # noqa: E731
-    return {"gain": num("gain", -60, 24), "pan": num("pan", -1, 1), "mute": bool(v.get("mute")), "solo": bool(v.get("solo")), "voice": str(v.get("voice") or "")}
+    return {"gain": num("gain", -60, 24), "pan": num("pan", -1, 1), "mute": bool(v.get("mute")), "solo": bool(v.get("solo")), "voice": str(v.get("voice") or ""), "fx": effects.clean(v.get("fx"))}
 
 
 def load(folder) -> dict:

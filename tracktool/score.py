@@ -290,7 +290,7 @@ def _carry(stems, folder) -> tuple[set[str], dict]:
         made = [k for k in old.get("made", []) if k in stems]
         kept = {*made, *(k for k in stems if COPY.search(k) and sig.get(k) == os.stat(stems[k]).st_mtime_ns)}
         same = {k for k in stems if sig.get(k) == os.stat(stems[k]).st_mtime_ns}
-        return kept, {"made": made, "notes": [n for n in old["notes"] if n["t"] in kept], "time": old.get("time"), "marks": old.get("marks"),
+        return kept, {"made": made, "notes": [n for n in old["notes"] if n["t"] in kept], "time": old.get("time"), "marks": old.get("marks"), "auto": {k: v for k, v in (old.get("auto") or {}).items() if k in stems},
                       "runs": {k: v for k, v in (old.get("runs") or {}).items() if k in same}}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return set(), {"made": [], "notes": []}
@@ -654,6 +654,39 @@ def set_chord(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, st
     return _save(score, stems, folder)
 
 
+def set_auto(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, track: str, kind: str, points: list) -> dict:
+    """트랙의 볼륨("gain", dB)·좌우("pan", -1~1) 자동화 점 [[초, 값]]을 통째로 바꾼다. 원본 파일은 그대로다."""
+    from .effects import LIMITS, tidy_points
+    score = _open(stems, folder)
+    if track not in stems or kind not in LIMITS:
+        raise ValueError("자동화를 그릴 트랙을 골라 주세요.")
+    new = tidy_points(points, *LIMITS[kind], score["seconds"])
+    _swap(stems, folder, {})
+    every = score.setdefault("auto", {})
+    every[track] = {k: v for k, v in {**every.get(track, {}), kind: new}.items() if v}
+    if not every[track]:
+        del every[track]
+    return _save(score, stems, folder)
+
+
+def tops(stems, folder) -> dict[str, float]:
+    """트랙마다 가장 큰 순간(dBFS). 트랙이 바뀔 때만 다시 잰다."""
+    p, now = Path(folder) / "tops.json", sorted(_signature(stems)[1:])
+    try:
+        got = json.loads(p.read_text(encoding="utf-8"))
+        if got["sig"] == now:
+            return got["top"]
+        old = {k: got["top"][k] for k, m in got["sig"] if [k, m] in now}
+    except (OSError, ValueError, KeyError, TypeError):
+        old = {}
+    look = lambda k: round(float(20 * np.log10(np.abs(load_audio(stems[k])[0]).max(initial=0) + 1e-6)), 1)  # noqa: E731
+    new = [k for k in stems if k not in old]
+    with ThreadPoolExecutor(3) as ex:
+        old.update(zip(new, ex.map(look, new)))
+    p.write_text(json.dumps({"sig": now, "top": old}, ensure_ascii=False), encoding="utf-8")
+    return old
+
+
 def fit_chords(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int]) -> dict:
     """고른 음을 그때 울리는 화음의 가장 가까운 음으로 옮긴다. 이미 화음 안에 있는 음은 건드리지 않는다."""
     score, ups = _open(stems, folder), {}
@@ -918,6 +951,8 @@ def _settle(score, stems, folder) -> dict:
     """트랙이 늘거나 줄어든 뒤의 마무리."""
     score["tracks"] = list(stems)
     score["made"] = [k for k in score.get("made", []) if k in stems]
+    if score.get("auto"):
+        score["auto"] = {k: v for k, v in score["auto"].items() if k in stems}
     return _save(score, stems, folder)
 
 
@@ -970,6 +1005,8 @@ def copy_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
             p.unlink(missing_ok=True)
     score["notes"] += [{x: v for x, v in n.items() if x != "f"} | {"t": c} for c, k in new.items() for n in score["notes"] if n["t"] == k]
     made += [c for c, k in new.items() if k in made]
+    if score.get("auto"):
+        score["auto"].update({c: score["auto"][k] for c, k in new.items() if k in score["auto"]})
     if score.get("runs"):
         score["runs"].update({c: score["runs"][k] for c, k in new.items() if k in score["runs"]})
     left = dict(stems)

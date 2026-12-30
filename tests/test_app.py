@@ -869,7 +869,7 @@ def test_session():
              "maybe": [], "peaks": {}, "seconds": 8, "beats": [i * .5 for i in range(16)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
     knobs = lambda s: [u["value"] for i, u in enumerate(app._track_updates(s)[:len(s["stems"]) * 5]) if i % 5]  # noqa: E731
     pos = {k: i for i, k in enumerate(st["stems"])}
-    now = {k: [0, 0, False, False, ""] for k in st["stems"]}
+    now = {k: [0, 0, False, False, "", {}] for k in st["stems"]}
 
     def save(op=None, **new):
         now.update(new)
@@ -882,12 +882,12 @@ def test_session():
     first, plain = raw(), dict(now)
 
     # 6-3 볼륨 → 음표 → 볼륨을 세 번 되돌리면 처음과 같고, 다시 하기 세 번이면 끝과 같다
-    assert save(bass=[-6, 0, False, False, ""]) == ("set", "")
+    assert save(bass=[-6, 0, False, False, "", {}]) == ("set", "")
     note("edit", ids=[0], later=.25)
     assert app.session.next_steps(st["stems"], d) == ("note", "")
-    assert save(guitar=[3, .5, False, False, ""]) == ("set", "")
+    assert save(guitar=[3, .5, False, False, "", {}]) == ("set", "")
     last, end = raw(), dict(now)
-    assert save("undo") == ("note", "set") and now["guitar"] == [0, 0, False, False, ""] and raw() == last
+    assert save("undo") == ("note", "set") and now["guitar"] == [0, 0, False, False, "", {}] and raw() == last
     note("undo")
     assert app.session.next_steps(st["stems"], d) == ("set", "note") and raw() == first
     assert save("undo") == ("", "set") and now == plain and knobs(st) == [0, 0, False, False] * 2
@@ -897,14 +897,14 @@ def test_session():
     assert save("redo") == ("set", "") and now == end and raw() == last
     # 되돌린 뒤 새로 고치면 다시 할 것이 없다. 들어 보려고 누른 '이것만'은 기록하지 않는다
     save("undo")
-    assert save(bass=[-6, 0, False, True, ""]) == ("note", "set")
+    assert save(bass=[-6, 0, False, True, "", {}]) == ("note", "set")
     note("edit", ids=[1], louder=-3)
     assert app.session.next_steps(st["stems"], d) == ("note", "")
     # 막대를 끄는 동안의 여러 값은 한 번이고, 음표 편집에 실려 온 볼륨은 그 편집보다 먼저다
-    save(bass=[-7, 0, False, False, ""]), save(bass=[-8, 0, False, False, ""]), save(bass=[-9, 0, False, False, ""])
+    save(bass=[-7, 0, False, False, "", {}]), save(bass=[-8, 0, False, False, "", {}]), save(bass=[-9, 0, False, False, "", {}])
     save("undo")
     assert now["bass"][0] == -6
-    now["bass"] = [-4, 0, False, False, ""]
+    now["bass"] = [-4, 0, False, False, "", {}]
     note("edit", ids=[2], louder=-3)
     assert app.session.next_steps(st["stems"], d)[0] == "note"
     note("undo")
@@ -916,7 +916,7 @@ def test_session():
     assert (d / app.session.FILE).read_bytes() == keep
 
     # 6-1 껐다 켠 것처럼 새로 열어도 조절값·내보내기 설정·내보낸 소리가 같다
-    save(guitar=[2.5, -.35, False, False, "organ"], bass=[-6, .1, False, False, ""])
+    save(guitar=[2.5, -.35, False, False, "organ", {}], bass=[-6, .1, False, False, "", {}])
     app.do_restore_export(st)
     fields = (1, 7, .5, .5, 0, 1.0, app.LEVELS[1], "flac", 0, True, True, False)
     app.do_save_export(st, *fields)
@@ -1259,6 +1259,70 @@ def test_parts():
     assert set(st["stems"]) == {"bass", "other"} and again.shape == kept.shape and np.abs(again - kept).max() < 1e-4
     st2 = app.do_separate(song)[0]
     assert {k: Path(p).read_bytes()[100:] for k, p in st2["stems"].items()} == {k: v[100:] for k, v in start.items()}
+
+
+def test_fx():
+    """효과와 자동화(10단계): 끄면 원본 그대로, 듣는 소리 = 내보낸 소리, 저장·되돌리기, 구간 편집을 따라감, 크기 표시, 3초."""
+    import time
+    from tracktool import effects as E, score as S
+    from tracktool.player import score_rev
+    alone = os.environ.get("TT_ALONE")  # 속도 기준(10-3)은 다른 시험과 함께 돌 때 잴 수 없다: TT_ALONE=1로 이 시험만 돌린다
+    sec, d = 180 if alone else 40, app.OUTPUT_ROOT / "fx_song"
+    x, rng = np.arange(SR * sec) / SR, np.random.default_rng(0)
+    for i, k in enumerate(("bass", "guitar", "keys", "drums", "vocals", "other")):
+        a = (.1 * np.sin(2 * np.pi * 110 * (i + 1) * x) + .02 * rng.normal(size=len(x))).astype("f4")
+        save_audio(np.stack([a, a * .7]), SR, d / "stems" / f"{k}.wav", "float")
+    st = app.do_reopen(d.name)[0]
+    S._save({"notes": [{"t": "bass", "s": 0.0, "e": 2.0, "p": 45, "v": .7}], "maybe": [], "peaks": {}, "seconds": sec, "beats": [i * .5 for i in range(sec * 2)], "bar": 0, "chords": [], "easy": [],
+             "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    start = {k: Path(p).read_bytes() for k, p in st["stems"].items()}
+    raw = {k: load_audio(p)[0] for k, p in st["stems"].items()}
+    plain = {k: [0, 0, False, False, "", {}] for k in st["stems"]}
+
+    def hear(set_, **more):
+        t = time.time()
+        r = json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": set_, "quick": True, **more})))
+        assert "error" not in r, r
+        t = time.time() - t
+        import urllib.parse
+        return load_audio(urllib.parse.unquote(r["url"].split("file=")[1].split("?")[0]))[0], r["top"], t
+    y, top, _ = hear(plain)
+    assert np.abs(y - sum(raw.values())).max() < 1.1 / 32768 and abs(top["tracks"]["bass"] - 20 * np.log10(np.abs(raw["bass"]).max())) < .06
+
+    fx = {"cut": 60, "low": 3, "mid": -4, "high": 2, "thr": -30, "make": 3, "echo": .3, "verb": .3}
+    now = plain | {"guitar": [-3, 0, False, False, "", fx]}
+    E.warm()  # 앱은 켤 때 미리 불러 둔다
+    y, top, took = hear(now)
+    print(f"  {sec}초 6트랙에서 효과 넷을 켠 뒤 들을 수 있을 때까지 {took:.1f}초")
+    assert took < 3 or not alone
+    want = sum(v for k, v in raw.items() if k != "guitar") + 10 ** (-3 / 20) * E.apply(raw["guitar"], SR, fx)
+    assert np.abs(y - want).max() < 1.1 / 32768
+    assert app.session.values(d, st["stems"])["guitar"]["fx"] == E.clean(fx) and app.session.next_steps(st["stems"], d)[0] == "set"
+    # 화면의 예전 값(효과 없이 넷만)이 와도 효과는 남고, 되돌리면 꺼진다
+    app._remember(st, {k: v[:4] for k, v in now.items()})
+    assert app.session.values(d, st["stems"])["guitar"]["fx"] == E.clean(fx)
+    flat = [v for k in st["stems"] for v in now[k][:4]] + [0, 0, False, False] * (app.MAX_TRACKS - 6)
+    export = lambda: load_audio(next(f for f in app.do_export(st, 0, 0, 0, 0, 0, 1.0, app.LEVELS[1], "wav", None, 0, False, False, False, *flat)[2]["value"] if f.endswith("mix.wav")))[0]  # noqa: E731
+    assert np.abs(export() - want).max() < 2e-6      # 24비트 저장 오차 안에서 듣는 소리와 같다
+
+    do = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
+    pts = [[10, 0], [20, -20]]
+    do("auto", to="bass", kind="gain", points=pts)
+    y, _, _ = hear(plain)
+    want = sum(v for k, v in raw.items() if k != "bass") + E.ride(raw["bass"], SR, {"gain": pts})
+    assert np.abs(y - want).max() < 1.1 / 32768
+    do("part", kind="cut", s=0, e=10, tracks=None)
+    assert S.load_score(st["stems"], d)["auto"]["bass"]["gain"][0] == [0, 0] and abs(np.interp(5, *np.array(S.load_score(st["stems"], d)["auto"]["bass"]["gain"]).T) + 10) < .02
+    do("undo"), do("undo")
+    assert "bass" not in (S.load_score(st["stems"], d).get("auto") or {}) and {k: Path(p).read_bytes() for k, p in st["stems"].items()} == start
+    for bad in ({"kind": "??", "points": []}, {"kind": "gain", "points": [["x", 0]]}):
+        try:
+            do("auto", to="bass", **bad)
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+    y, _, _ = hear(plain, clip=[10, 12])
+    assert y.shape[1] == 2 * SR and np.abs(y - sum(raw.values())[:, 10 * SR:12 * SR]).max() < 1e-6
 
 
 if __name__ == "__main__":
