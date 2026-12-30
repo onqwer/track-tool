@@ -1230,6 +1230,45 @@ def test_hat_kinds():
         assert off < -10, (k, round(float(off), 1))
 
 
+def test_loop():
+    """루프 넣기(12단계 ④)를 앱에서: 곡 박에 맞고, 되돌리기, 완성본에 들어감, 트랙 구성을 바꿔도 남음, 잘못된 파일은 거절."""
+    from tracktool import score as S
+    from test_auto_fetch import make_song
+    st = app.do_separate(str(make_song(TMP / "loop_song.wav", 16.0)))[0]
+    d, n = Path(st["dir"]), load_audio(next(iter(st["stems"].values())))[0].shape[1]
+    S._save({"notes": [{"t": "bass", "s": i * .5, "e": i * .5 + .4, "p": 45, "v": .7} for i in range(30)], "maybe": [], "peaks": {}, "seconds": 16, "beats": [i * .5 for i in range(32)], "bar": 0,
+             "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    st["bpm"], st["key"] = 120.0, "C 장조"
+    m = int(60 / 110 * SR)                       # 110BPM 한 마디: 박마다 짧은 소리
+    x, click = np.zeros(m * 4, "f4"), (np.random.default_rng(0).normal(size=1500) * np.exp(-np.arange(1500) / 200) * .3).astype("f4")
+    for i in range(4):
+        x[i * m:i * m + 1500] += click * (1 if i else 1.5)
+    f = save_audio(np.stack([x, x]), SR, TMP / "드럼 루프 110bpm.wav", "float")
+    knobs = lambda: [0, 0, False, False] * len(st["stems"]) + [0, 0, False, False] * (app.MAX_TRACKS - len(st["stems"]))  # noqa: E731
+    app.do_loop(st, str(f), json.dumps({"at": 4.2, "bars": 4, "speed": "auto", "key": True}), *knobs())
+    assert "loop1" in st["stems"] and app._names(st)["loop1"] == "드럼 루프 110bpm" and S.load_score(st["stems"], d)["tracks"][-1] == "loop1"
+    y = load_audio(st["stems"]["loop1"])[0][0]
+    assert len(y) == n and not y[:int(3.98 * SR)].any() and not y[int(12.01 * SR):].any()
+    for i in range(1, 16):                       # 4초부터 박마다(0.5초) 소리가 시작한다
+        a = int((4 + i * .5) * SR)
+        c = np.correlate(y[a - 900:a + 900 + 600], click[:600], "valid")
+        assert abs(int(c.argmax()) - 900) < .005 * SR, (i, int(c.argmax()) - 900)
+    loop = Path(st["stems"]["loop1"]).read_bytes()
+    app.do_replan(st, ["bass"])
+    assert Path(st["stems"]["loop1"]).read_bytes() == loop and "bass" in st["stems"] and app._names(st)["loop1"] == "드럼 루프 110bpm"
+    S._save({"notes": [], "maybe": [], "peaks": {}, "seconds": 16, "beats": [i * .5 for i in range(32)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    app.do_loop(st, str(f), json.dumps({"at": 0, "bars": 2, "speed": "double"}), *knobs())
+    assert "loop2" in st["stems"]
+    S.undo(st["stems"], d)
+    assert "loop2" not in st["stems"] and "loop1" in st["stems"]
+    for bad, ask in ((TMP / "없음.wav", "{}"), (f, "이상함"), (save_audio(np.zeros((2, SR)), SR, TMP / "무음.wav", "float"), "{}"), (save_audio(np.ones((2, 2000)) * .1, SR, TMP / "짧음.wav", "float"), "{}")):
+        try:
+            app.do_loop(st, str(bad), ask, *knobs())
+            raise AssertionError(bad)
+        except app.gr.Error:
+            pass
+
+
 def test_parts():
     """구간 편집(8단계)을 화면 명령으로: 빼기·붙이기·표시·되돌리기, 트랙 구성을 바꿔도 이어짐, 완성본에 들어감."""
     from tracktool import score as S

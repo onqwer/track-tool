@@ -161,7 +161,7 @@ def _wsola(x: np.ndarray, a: int, b: int, size: int, sr: int) -> np.ndarray:
     base, mono = a + N + tol, y.mean(0)
     out, total = np.zeros((x.shape[0], size + 2 * N), np.float32), np.zeros(size + 2 * N, np.float32)
     want = base
-    for k in range(0, size + H, H):
+    for k in range(0, size, H):  # size 뒤에서 시작하는 조각은 결과에 닿지 않는다. 넣으면 크게 줄일 때 소리 밖을 읽는다
         at = base + int(round(k * n / size))
         if k and at != want:
             ref = mono[want:want + N]

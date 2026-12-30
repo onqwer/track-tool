@@ -31,6 +31,7 @@ UNDO, UNDO_MB = 10, 500  # 되돌릴 수 있는 횟수와 그동안 둘 예전 �
 UNDO_MOST = 1500      # 곡 전체를 고치면 한 번에 수백 MB라, 이보다 많으면 마지막 하나만 남긴다(MB)
 UNPITCHED = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "tambourine", "triangle", "timpani", "wind-chimes"}
 VOICES = {"vocals", "lead-vocal", "back-vocal"}
+LOOP = re.compile(r"loop\d+")   # 넣은 루프 트랙의 이름
 COPY = re.compile(r"-copy\d+$")  # 복제한 트랙 이름의 꼬리
 PEAKS = 20            # 1초에 그릴 파형 점 수
 SAME = 0.06           # 시작이 이 안에 있으면 같은 음(초)
@@ -288,7 +289,7 @@ def _carry(stems, folder) -> tuple[set[str], dict]:
         old = json.loads((Path(folder) / FILE).read_text(encoding="utf-8"))
         sig = dict(old["sig"][1:])
         made = [k for k in old.get("made", []) if k in stems]
-        kept = {*made, *(k for k in stems if COPY.search(k) and sig.get(k) == os.stat(stems[k]).st_mtime_ns)}
+        kept = {*made, *(k for k in stems if (COPY.search(k) or LOOP.fullmatch(k)) and sig.get(k) == os.stat(stems[k]).st_mtime_ns)}
         same = {k for k in stems if sig.get(k) == os.stat(stems[k]).st_mtime_ns}
         return kept, {"made": made, "notes": [n for n in old["notes"] if n["t"] in kept], "time": old.get("time"), "marks": old.get("marks"), "auto": {k: v for k, v in (old.get("auto") or {}).items() if k in stems},
                       "runs": {k: v for k, v in (old.get("runs") or {}).items() if k in same}}
@@ -733,7 +734,7 @@ def tune_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
     """한 번에 한 음만 나는 소리(노래·베이스·관악)의 음정을 센트 단위로 고친다. fit이면 가장 가까운 반음에 맞추고, cents를 더하고,
     flat(0~1)만큼 떨림을 줄인다. 고친 음 앞뒤 0.1초 밖은 비트까지 그대로다."""
     from . import flex as X
-    score, new, skipped = _open(stems, folder), {}, 0
+    score, new, skipped, loud = _open(stems, folder), {}, 0, 0.0
     for k, chosen in _notes_in(score, stems, ids, "드럼은 음정을 고칠 수 없어요.").items():
         a, sr = load_audio(stems[k])
         a, chosen = to_stereo(a), sorted(chosen, key=lambda i: score["notes"][i]["s"])
@@ -759,6 +760,7 @@ def tune_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
             f, like = X.pitch_curve(y.mean(0), sr, near)
             curve = X.tune_curve(f, like, spans, flat)
             skipped += sum(q["at"] is None for q in spans)
+            loud = max(loud, float(np.abs(y).max(initial=0)))
             if np.abs(curve).max() < 0.5:
                 continue
             z = X.shift_pitch(y, sr, 2 ** (curve / 1200), f, like)[:, lo - left:hi - left]
@@ -771,6 +773,8 @@ def tune_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
                     score["notes"][i]["p"] = int(np.clip(round(to), 0, 127))
         if not np.array_equal(out, a):
             new[k] = out
+    if not new and loud < 1e-3:
+        raise ValueError("고른 음의 자리에 소리가 거의 없어 고칠 수 없어요.")
     if not new:
         raise ValueError("음높이를 찾지 못했어요. 여러 음이 함께 나는 소리(화음·코러스)는 이 방법으로 고칠 수 없어요." if skipped else "이미 음정이 맞아 고칠 것이 없어요.")
     _replace(score, stems, folder, new, sr)
@@ -1150,6 +1154,15 @@ def copy_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
         stems.update({k: p, **{c: str(home / f"{c}.wav") for c, o in new.items() if o == k}})
     _settle(score, stems, folder)
     return new
+
+
+def add_audio(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, audio: np.ndarray, sr: int, taken=()) -> str:
+    """곡과 같은 길이의 소리를 새 트랙(루프)으로 맨 끝에 둔다 → 트랙 이름. 음표는 만들지 않는다."""
+    score, name = _open(stems, folder), _fresh_name("loop{}", {*stems, *taken})
+    _replace(score, stems, folder, {name: audio}, sr)
+    stems[name] = str(_home(stems) / f"{name}.wav")
+    _settle(score, stems, folder)
+    return name
 
 
 def make_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, parts: list[list[tuple]], taken=()) -> list[str]:
