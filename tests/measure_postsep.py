@@ -222,11 +222,19 @@ def write_raw(est, mix, d):
     return raw
 
 
-ALIAS = {"vocal": "vocals", "voice": "vocals", "drum": "drums", "piano": "keys", "keyboard": "keys"}
+ALIAS = {"vocal": "vocals", "voice": "vocals", "drum": "drums", "keyboard": "keys", "bowed_strings": "strings"}
+
+
+def group(name: str) -> str:
+    """잴 때 같은 악기로 묶는 이름: kick·snare·hh·toms→drums, piano→keys, bowed_strings·violin→strings 처럼."""
+    name = ALIAS.get(name.lower(), name.lower())
+    up = P.PARENT.get(name, name)
+    return "strings" if up == "bowed_strings" else up
 
 
 def song_case(folder, fake=False):
-    """정답 곡 폴더 하나: (정답 {이름: 소리}, raw 트랙 {이름: 파일}, 잴 트랙, 작업 폴더)."""
+    """정답 곡 폴더 하나 → (정답 {묶음: 소리}, raw 트랙 {이름: 파일}, 보정할 트랙, {묶음: [잴 때 더할 트랙]}, 재지 못한 정답).
+    보정은 앱처럼 따로 두기로 한 트랙 모두로 하고(apply_plan), 잴 때만 같은 악기 트랙을 더한다."""
     from tracktool.audio_io import load_audio
     folder = Path(folder)
     files = sorted((folder / "truth").glob("*.wav")) + sorted((folder / "truth").glob("*.flac"))
@@ -234,7 +242,7 @@ def song_case(folder, fake=False):
         raise SystemExit(f"{folder}\\truth 에 정답 트랙이 2개 이상 있어야 해요.")
     truth = {}
     for f in files:
-        name = ALIAS.get(f.stem.lower(), f.stem.lower())
+        name = group(f.stem)
         a = load_audio(f, sr=SR)[0]
         a = np.repeat(a, 2, 0) if a.shape[0] == 1 else a[:2]
         truth[name] = truth[name] + a if name in truth else a
@@ -250,14 +258,27 @@ def song_case(folder, fake=False):
         if fake:
             from fake_model import FakeModel
             model = FakeModel()
-        separate(mixf, sep, model=model)
+        try:
+            separate(mixf, sep, model=model)
+        finally:
+            mixf.unlink(missing_ok=True)
     raw = {f.stem: f for f in sorted(raw_dir.glob("*.flac"))}
-    stats = P.load_stats(raw)
-    keep = [s.name for s in stats if s.keep and s.name in truth]
-    missing = [k for k in truth if k not in keep]
-    if not keep:
-        raise SystemExit(f"{folder}: 따로 나온 트랙({[s.name for s in stats if s.keep]})과 정답 트랙({list(truth)}) 이름이 겹치지 않아요.")
-    return truth, raw, keep, missing
+    keep = [s.name for s in P.load_stats(raw) if s.keep]
+    groups = {}
+    for k in keep:
+        if group(k) in truth:
+            groups.setdefault(group(k), []).append(k)
+    missing = [k for k in truth if k not in groups]
+    if not groups:
+        raise SystemExit(f"{folder}: 따로 나온 트랙({keep})과 정답 트랙({list(truth)})에 같은 악기가 없어요.")
+    return truth, raw, keep, groups, missing
+
+
+def measure_song(truth, raw, keep, groups, variant):
+    """보정을 돌리고(임시 폴더는 바로 지움) 묶음마다 더해서 잰다."""
+    with tempfile.TemporaryDirectory(prefix="measure_") as work:
+        out = post(raw, keep, Path(work) / "stems", variant)
+    return {g: metrics(sum(out[m] for m in ms), truth[g]) for g, ms in groups.items()}
 
 
 def table(title, rows):
@@ -268,6 +289,42 @@ def table(title, rows):
         print(f"{k:8s}" + "".join(f"{m[c]:9.1f}" for c in cols))
 
 
+def selftest():
+    """모델이 드럼을 kick·snare·hh로 낸 가짜 분리 결과: 보정에는 네 트랙을 다 넘기고, 드럼은 셋을 더해 재야 한다."""
+    import glob
+    import os
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "measure_*")))
+    rng = np.random.default_rng(0)
+    n = 6 * SR
+    part = lambda: (rng.standard_normal((2, n)) * 0.05).astype(np.float32)  # noqa: E731
+    kick, snare, hh, vox = part(), part(), part(), part()
+    with tempfile.TemporaryDirectory() as d:
+        song = Path(d) / "p0"
+        (song / "truth").mkdir(parents=True)
+        for k, a in {"drums": kick + snare + hh, "vocals": vox}.items():
+            sf.write(str(song / "truth" / f"{k}.wav"), a.T, SR, subtype="FLOAT")
+        raw = write_raw({"kick": kick, "snare": snare, "hh": hh, "vocals": vox}, kick + snare + hh + vox, song / "stems")
+        P.save_stats([P.StemStat(k, 0.25, 1.0, -20, True, "") for k in raw], song / "stems" / "raw")
+        truth, raw, keep, groups, missing = song_case(song)
+        assert sorted(keep) == ["hh", "kick", "snare", "vocals"], keep
+        assert {g: sorted(m) for g, m in groups.items()} == {"drums": ["hh", "kick", "snare"], "vocals": ["vocals"]}, groups
+        assert not missing
+        seen, real = [], P.apply_plan
+        P.apply_plan = lambda r, k, o: (seen.append(list(k)), real(r, k, o))[1]
+        try:
+            res = {v: measure_song(truth, raw, keep, groups, v) for v in ("raw", "full")}
+        finally:
+            P.apply_plan = real
+        assert seen and sorted(seen[0]) == ["hh", "kick", "snare", "vocals"], seen  # 보정에는 모든 트랙
+        assert set(res["raw"]) == {"drums", "vocals"}
+        assert res["raw"]["drums"]["SDR"] > 60, res["raw"]["drums"]  # 셋을 더하면 정답 그대로
+        assert abs(res["raw"]["drums"]["크기dB"]) < 0.01
+    left = set(glob.glob(os.path.join(tempfile.gettempdir(), "measure_*"))) - before
+    assert not left, left  # 임시 폴더를 남기지 않음
+    print("자체 점검 통과: 보정에 kick·snare·hh·vocals를 모두 넘기고, 드럼은 셋을 더해 잼 "
+          f"(raw 드럼 SDR {res['raw']['drums']['SDR']:.0f}dB, 보정 뒤 {res['full']['drums']['SDR']:.1f}dB)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="1,2,3")
@@ -276,19 +333,21 @@ def main():
     ap.add_argument("--songs", nargs="*")
     ap.add_argument("--fake", action="store_true")
     ap.add_argument("--json")
+    ap.add_argument("--selftest", action="store_true", help="이 도구 자체 점검(드럼 세부 트랙을 합쳐 재는지)")
     a = ap.parse_args()
+    if a.selftest:
+        return selftest()
     variants = a.variants.split(",")
     result = {}
     if a.songs:
         cases = [(Path(f), *song_case(f, a.fake)) for f in a.songs]
-        for f, _, _, keep, missing in cases:
-            print(f"{f.name}: 잴 트랙 {keep}" + (f" · 따로 나오지 않아 재지 않음 {missing}" if missing else ""))
+        for f, _, _, keep, groups, missing in cases:
+            print(f"{f.name}: 보정 {keep} · 잴 묶음 " + ", ".join(f"{g}={'+'.join(ms)}" for g, ms in groups.items())
+                  + (f" · 따로 나오지 않아 재지 않음 {missing}" if missing else ""))
         for v in variants:
             per = []
-            for f, truth, raw, keep, _ in cases:
-                work = Path(tempfile.mkdtemp(prefix=f"measure_{f.name}_"))
-                out = post(raw, keep, work / "stems", v)
-                per.append({k: metrics(out[k], truth[k]) for k in keep})
+            for f, truth, raw, keep, groups, _ in cases:
+                per.append(measure_song(truth, raw, keep, groups, v))
                 result[f"{f.name}/{v}"] = per[-1]
             names = sorted({k for r in per for k in r})
             result[f"평균/{v}"] = {k: {m: float(np.nanmean([r[k][m] for r in per if k in r])) for m in next(r[k] for r in per if k in r)}
@@ -301,9 +360,9 @@ def main():
                 for seed in [int(s) for s in a.seeds.split(",")]:
                     truth, est = simulate(seed, case)
                     keep = [k for k in est if k in truth]
-                    d = Path(tempfile.mkdtemp(prefix=f"measure_{case}{seed}_"))
-                    raw = write_raw(est, sum(truth.values()), d)
-                    out = post(raw, keep, d / "stems", v)
+                    with tempfile.TemporaryDirectory(prefix=f"measure_{case}{seed}_") as d:
+                        raw = write_raw(est, sum(truth.values()), Path(d))
+                        out = post(raw, keep, Path(d) / "stems", v)
                     runs.append({k: metrics(out[k], truth[k]) for k in keep})
                 result[f"{case}/{v}"] = {k: {m: float(np.nanmean([r[k][m] for r in runs])) for m in runs[0][k]} for k in runs[0]}
                 table(f"{case} · {v} (시험 곡 {a.seeds})", result[f"{case}/{v}"])
