@@ -749,7 +749,7 @@ def test_replay():
     assert {k: Path(v).read_bytes() for k, v in st["stems"].items()} == raw
     # 모르는 악기 이름이나 망가진 저장 파일은 무시한다
     ask(bass="../x")
-    (d / app.VOICES_FILE).write_text("{", encoding="utf-8")
+    (d / app.session.FILE).write_text("{", encoding="utf-8")
     assert app._voices(st) == {} and app._sources(st) == st["stems"]
 
 
@@ -852,6 +852,114 @@ def test_note_edit():
     assert S.can_undo(st["stems"], d) == "merge"
     app.do_merge(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}), *on)
     assert raw() == first and list(st["stems"]) == order and len(S.load_score(st["stems"], d)["notes"]) == 4
+
+
+def test_session():
+    """작업 저장(6단계): 껐다 켜도 내보낸 파일이 같고, 옛 작업도 열리고, 볼륨·음표·볼륨을 한 줄로 되돌린다."""
+    from tracktool import score as S
+    from tracktool.player import score_rev
+    x = np.arange(SR * 8) / SR
+    tone = lambda f, a, b, g: np.stack([g * np.sin(2 * np.pi * f * x) * ((x >= a) & (x < b))] * 2).astype("f4")  # noqa: E731
+    d = app.OUTPUT_ROOT / "keep_song"
+    parts = {"bass": tone(110, 0, 8, .2), "guitar": tone(440, 1, 2, .2) + tone(494, 3, 3.5, .2) + tone(523, 5, 6, .2)}
+    for k, a in parts.items():
+        save_audio(a, SR, d / "stems" / f"{k}.wav", "float")
+    st = app.do_reopen(d.name)[0]
+    S._save({"notes": [{"t": "guitar", "s": s, "e": e, "p": p, "v": .8} for s, e, p in ((1.0, 2.0, 69), (3.0, 3.5, 71), (5.0, 6.0, 72))],
+             "maybe": [], "peaks": {}, "seconds": 8, "beats": [i * .5 for i in range(16)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+    knobs = lambda s: [u["value"] for i, u in enumerate(app._track_updates(s)[:len(s["stems"]) * 5]) if i % 5]  # noqa: E731
+    pos = {k: i for i, k in enumerate(st["stems"])}
+    now = {k: [0, 0, False, False, ""] for k in st["stems"]}
+
+    def save(op=None, **new):
+        now.update(new)
+        r = json.loads(app.do_save(st, json.dumps({"dir": d.name, "set": now, "op": op, "n": 1})))
+        now.update(r["set"] or {})
+        return r["undo"], r["redo"]
+    note = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), "set": now, **v}))  # noqa: E731
+    raw = lambda: {k: Path(p).read_bytes() for k, p in st["stems"].items()}  # noqa: E731
+    assert knobs(st) == [0, 0, False, False] * 2 and save() == ("", "") and not (d / app.session.FILE).exists()  # 바꾼 것이 없으면 쓰지 않는다
+    first, plain = raw(), dict(now)
+
+    # 6-3 볼륨 → 음표 → 볼륨을 세 번 되돌리면 처음과 같고, 다시 하기 세 번이면 끝과 같다
+    assert save(bass=[-6, 0, False, False, ""]) == ("set", "")
+    note("edit", ids=[0], later=.25)
+    assert app.session.next_steps(st["stems"], d) == ("note", "")
+    assert save(guitar=[3, .5, False, False, ""]) == ("set", "")
+    last, end = raw(), dict(now)
+    assert save("undo") == ("note", "set") and now["guitar"] == [0, 0, False, False, ""] and raw() == last
+    note("undo")
+    assert app.session.next_steps(st["stems"], d) == ("set", "note") and raw() == first
+    assert save("undo") == ("", "set") and now == plain and knobs(st) == [0, 0, False, False] * 2
+    assert save("redo") == ("set", "note")
+    note("redo")
+    assert app.session.next_steps(st["stems"], d) == ("note", "set")
+    assert save("redo") == ("set", "") and now == end and raw() == last
+    # 되돌린 뒤 새로 고치면 다시 할 것이 없다. 들어 보려고 누른 '이것만'은 기록하지 않는다
+    save("undo")
+    assert save(bass=[-6, 0, False, True, ""]) == ("note", "set")
+    note("edit", ids=[1], louder=-3)
+    assert app.session.next_steps(st["stems"], d) == ("note", "")
+    # 막대를 끄는 동안의 여러 값은 한 번이고, 음표 편집에 실려 온 볼륨은 그 편집보다 먼저다
+    save(bass=[-7, 0, False, False, ""]), save(bass=[-8, 0, False, False, ""]), save(bass=[-9, 0, False, False, ""])
+    save("undo")
+    assert now["bass"][0] == -6
+    now["bass"] = [-4, 0, False, False, ""]
+    note("edit", ids=[2], louder=-3)
+    assert app.session.next_steps(st["stems"], d)[0] == "note"
+    note("undo")
+    save("undo")
+    assert now["bass"][0] == -6
+    # 다른 곡이나 예전 트랙 구성에서 늦게 온 값은 버린다
+    keep = (d / app.session.FILE).read_bytes()
+    assert app.do_save(st, json.dumps({"dir": "other", "set": now})) == app.do_save(st, json.dumps({"dir": d.name, "set": {"bass": now["bass"]}})) == app.do_save(st, "{") == ""
+    assert (d / app.session.FILE).read_bytes() == keep
+
+    # 6-1 껐다 켠 것처럼 새로 열어도 조절값·내보내기 설정·내보낸 소리가 같다
+    save(guitar=[2.5, -.35, False, False, "organ"], bass=[-6, .1, False, False, ""])
+    app.do_restore_export(st)
+    fields = (1, 7, .5, .5, 0, 1.0, app.LEVELS[1], "flac", 0, True, True, False)
+    app.do_save_export(st, *fields)
+
+    def export(s, f):
+        flat = [v for k in s["stems"] for v in knobs(s)[list(s["stems"]).index(k) * 4:][:4]]
+        shutil.rmtree(d / "export", ignore_errors=True)
+        app.do_export(s, *f[:8], None, *f[8:], *flat)
+        import zipfile  # ZIP에는 저장한 시각이 들어가므로 안의 파일로 견준다
+        inside = lambda p: {i: zipfile.ZipFile(p).read(i) for i in zipfile.ZipFile(p).namelist()} if p.suffix == ".zip" else p.read_bytes()  # noqa: E731
+        return {p.name: inside(p) for p in (d / "export").iterdir() if p.is_file()}
+    want = export(st, fields)
+    fresh = app.do_reopen(d.name)[0]
+    got = [u["value"] for u in app.do_restore_export(fresh)[:-1]]
+    assert tuple(got) == fields and knobs(fresh)[pos["guitar"] * 4:][:2] == [2.5, -.35] and app._voices(fresh) == {"guitar": "organ"}
+    again = export(fresh, got)
+    assert again == want and len(want) >= 4, [k for k in want | again if want.get(k) != again.get(k)]
+    assert "__type__" in app.do_restore_export(fresh)[0]  # 이미 되살린 곡이면 건드리지 않는다
+
+    # 구간 반복용 소리: 길이가 샘플까지 맞고 전체 소리의 그 자리와 같다
+    ask = {"dir": d.name, "key": "k", "set": {k: [0, 0, False, False, ""] for k in st["stems"]}}
+    url = json.loads(app.do_mix_tracks(st, json.dumps(ask | {"clip": [1.5, 3.25]})))["url"]
+    y, sr = load_audio(next((d / "stems" / "listen" / "mix").glob("*.flac")))
+    whole = sum(load_audio(p)[0] for p in st["stems"].values())
+    assert ".flac" in url and sr == SR and y.shape[1] == round(1.75 * SR) and np.abs(y - whole[:, round(1.5 * SR):][:, :y.shape[1]]).max() < 1e-4
+    # 다음 음까지: 빈틈을 잇는다. 뒤에 음이 없으면 알려 준다
+    note("edit", ids=[0], legato=True)
+    n = S.load_score(st["stems"], d)["notes"]
+    assert abs(n[0]["e"] - n[1]["s"]) < .002
+    try:
+        note("edit", ids=[2], legato=True)
+        raise AssertionError("뒤에 음이 없는데 이음")
+    except app.gr.Error:
+        pass
+
+    # 6-2 옛 작업: session.json이 없고 악기만 저장돼 있다. 깨진 저장 파일도 열린다
+    (d / app.session.FILE).unlink()
+    (d / app.session.OLD_VOICES).write_text('{"guitar": "organ"}', encoding="utf-8")
+    old = app.do_reopen(d.name)[0]
+    assert app._voices(old) == {"guitar": "organ"} and knobs(old) == [0, 0, False, False] * 2
+    for bad in ("{", "[]", '{"tracks": {"bass": {"gain": "x"}}}', '{"tracks": {"bass": 3}}'):
+        (d / app.session.FILE).write_text(bad, encoding="utf-8")
+        assert knobs(app.do_reopen(d.name)[0]) == [0, 0, False, False] * 2, bad
 
 
 def test_drum_hits():

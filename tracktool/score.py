@@ -16,6 +16,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
 from .chords import SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
@@ -265,6 +266,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     notes = notes + hits_in(stems)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
+    session.restart_log(folder)
     return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "tracks": list(stems),
                   "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1}, stems, folder)
 
@@ -470,8 +472,9 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
 
 
 def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], up: int = 0, later: float = 0.0,
-                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0) -> dict:
+                 longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False) -> dict:
     """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤).
+    legato는 같은 트랙의 다음 음이 시작할 때까지로 길이를 맞춘다(빈틈은 잇고 겹침은 줄인다).
     원본에서 그 음의 소리만 떼어 내 바꾸고, 나머지 소리는 비트까지 그대로 둔다."""
     from .play import reshape
     score = load_score(stems, folder)
@@ -489,7 +492,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             a, sr = load_audio(stems[k])
             a = to_stereo(a)
             if k in UNPITCHED:
-                if up or longer:
+                if up or longer or legato:
                     raise ValueError("드럼 타격은 높이와 길이를 바꿀 수 없어요. 위치와 세기는 바꿀 수 있어요.")
                 from .drums import edit_hits
                 want = {}
@@ -511,6 +514,11 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                 n = score["notes"][i]
                 s = float(grid[np.abs(grid - n["s"]).argmin()]) if snap else n["s"] + later
                 size = max(n["e"] - n["s"] + longer, 0.05)
+                if legato:  # 0.05초 안에 함께 시작한 음은 같은 화음이다
+                    after = [m["s"] for m in same if m["s"] > n["s"] + 0.05]
+                    if not after or min(after) - n["s"] > 8:  # 뒤에 이을 음이 없다
+                        continue
+                    size = min(after) - n["s"]
                 s = min(max(s, 0.0), end - 0.05)
                 new = {**n, "s": round(s, 3), "e": round(min(s + size, end), 3), "p": min(max(int(n["p"] + up), 21), 108),
                        "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
@@ -532,6 +540,8 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             parts[k] = Path(str(stems[k]) + ".part")
             save_audio(out, sr, parts[k], "float")
             score["peaks"][k] = _peaks(out.mean(0), sr)
+        if not fresh:
+            raise ValueError("뒤에 이어 붙일 음이 없어요.")
         _swap(stems, folder, parts)
     finally:
         for p in parts.values():
@@ -647,6 +657,7 @@ def _swap(stems, folder, parts: dict[str, Path | None]) -> None:
         if i >= UNDO or (i >= 3 and room < 0):
             shutil.rmtree(x, ignore_errors=True)
     shutil.rmtree(folder / "redo", ignore_errors=True)  # 새로 고쳤으면 '다시 하기'할 것이 없다
+    session.drop_redo(folder)
 
 
 def _undoable(stems, d: Path) -> list[str] | None:
@@ -686,6 +697,7 @@ def undo(stems: dict[str, str | os.PathLike], folder: str | os.PathLike) -> dict
         stems.update(where)
         shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(folder / "redo", ignore_errors=True)
+        session.drop_redo(folder)
     else:
         (folder / "redo").mkdir(exist_ok=True)
         try:

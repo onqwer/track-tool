@@ -16,7 +16,7 @@
     try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; return; }
     if (!root.isConnected) return;  // 받는 사이에 또 새로 그렸다
     // 위: 듣기와 재생(넘겨도 화면에 붙어 있다) / 가운데: 악보 / 아래: 음표를 고르면 나오는 편집 줄
-    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><span class="tt-now"></span>
+    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-now"></span>
         <span class="tt-right"><button data-a="out" aria-label="축소" title="축소 (-)">−</button><button data-a="in" aria-label="확대" title="확대 (+)">+</button><button
         data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button></span></div>
       <div class="tt-mix" role="status"></div></div>
@@ -30,21 +30,37 @@
       <details class="tt-more"><summary>더보기 — 화음·놓친 음·구간·소리 예시</summary>
         <div class="tt-bar"><b>보기</b><button data-a="easy"></button><button data-a="maybe" aria-pressed="false">놓친 음 후보</button></div>
         <div class="tt-bar"><b>분리 보정</b><button data-a="clean" title="쉬는 트랙에 남은 다른 악기 소리를 제 트랙으로 옮깁니다. 모두 더한 소리는 그대로입니다">새어 든 소리 치우기</button></div>
-        <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="whole">곡 전체</button></div>
+        <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="span">반복 구간</button><button data-a="whole">곡 전체</button></div>
         <div class="tt-bar"><b>소리 뽑기 예시</b><button data-a="ex0">예시 시작</button><button data-a="want">여기까지 뽑을 소리</button><button
           data-a="other">여기까지 다른 소리</button><span class="tt-ex" role="status"></span></div></details>
-      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="same">같은 음 모두</button><button data-a="clear">선택 풀기</button>
+      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="clear">선택 풀기</button>
         <span class="tt-act"><select aria-label="옮길 트랙"></select><button data-a="move" class="tt-go">옮기기</button><button data-a="back">원래 자리로</button><button
         data-a="erase">소리 지우기</button></span>
         <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
         <span>위치 <button data-a="left" aria-label="앞으로 조금">◀</button><button data-a="right" aria-label="뒤로 조금">▶</button></span>
-        <span>길이 <button data-a="shorter" aria-label="짧게">−</button><button data-a="longer" aria-label="길게">＋</button></span>
+        <span>길이 <button data-a="shorter" aria-label="짧게">−</button><button data-a="longer" aria-label="길게">＋</button><button data-a="legato" title="다음 음이 시작할 때까지로 길이를 맞춥니다. 빈틈은 잇고 겹침은 줄여요">다음 음까지</button></span>
         <span>세기 <button data-a="softer" aria-label="작게">−</button><button data-a="louder" aria-label="크게">＋</button></span>
         <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option></select><button data-a="snap">박자 맞추기</button></span></div></div>
       <audio preload="none"></audio>`;
     const small = root.clientWidth < 600;
     let heard = new Set(conf.tracks);
-    const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $("canvas"), g = cv.getContext("2d"), au = $("audio");
+    const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $("canvas"), g = cv.getContext("2d"), el = $("audio");
+    // 구간 반복: <audio>는 되감을 때 수십 ms가 비므로, 그 구간만 받아 샘플 단위로 되풀이한다. 나머지 코드는 어느 쪽이든 au로만 다룬다
+    const loop = { on: false, s: 0, e: 0, buf: null, src: "", node: null, soon: false, t0: 0, at: 0, seq: 0 };  // soon: 막 시작하는 중
+    const ctx = () => { if (!window.ttCtx) { window.ttCtx = new (window.AudioContext || window.webkitAudioContext)(); try { navigator.audioSession.type = "playback"; } catch (_) { /* 아이폰만 있는 설정 */ } } return window.ttCtx; };
+    const au = {
+      get paused() { return loop.on ? !loop.node && !loop.soon : el.paused; },
+      get currentTime() { const n = loop.e - loop.s; return !loop.on ? el.currentTime : !loop.node ? loop.at : loop.s + Math.max(ctx().currentTime - loop.t0, 0) % n; },
+      set currentTime(t) { if (!loop.on) { el.currentTime = t; return; } const was = !this.paused; if (was) this.pause(); loop.at = t >= loop.s && t < loop.e ? t : loop.s; if (was) this.play(); },
+      async play() {
+        if (!loop.on) return el.play();
+        const my = ++loop.seq, c = ctx(); if (!loop.buf || loop.node) return;
+        loop.soon = true; await c.resume(); if (my !== loop.seq || !loop.on || !loop.buf) return;
+        const n = c.createBufferSource(); n.buffer = loop.buf; n.loop = true; n.loopStart = 0; n.loopEnd = loop.e - loop.s; n.connect(c.destination);
+        n.start(0, loop.at - loop.s); loop.t0 = c.currentTime - (loop.at - loop.s); loop.node = n; loop.soon = false; began();
+      },
+      pause() { if (!loop.on) return el.pause(); loop.seq++; loop.soon = false; if (!loop.node) return; loop.at = this.currentTime; loop.node.stop(); loop.node = null; face(); },
+    };
     const lanes = conf.tracks.map((t, i) => {
       const ns = D.notes.map((n, id) => ({ ...n, id })).filter(n => n.t === t), ps = ns.map(n => n.p), may = (D.maybe || []).filter(n => n.t === t);
       let lo = Math.min(...ps, 200) - 1, hi = Math.max(...ps, 0) + 1;
@@ -64,6 +80,7 @@
     const at = s => { const m = /^\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*$/.exec(s); return m ? (+m[1] || 0) * 60 + +m[2] : NaN; };
     const spans = k => ((field(k) || {}).value || "").split(/[,\n]/).map(p => p.split(/[-~]/).map(at)).filter(p => p.length === 2 && p[1] > p[0]);
     const fine = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0");
+    let sel = null;  // 마디 줄을 끌어 고르는 중인 반복 구간 [처음, 지금](초)
     let scrub = null;  // 재생 바를 끄는 동안의 위치(초). 놓을 때 소리를 옮긴다
     const at0 = () => scrub === null ? au.currentTime : scrub;
     let px = root.clientWidth < 600 ? 50 : 70, easy = true, follow = true, boxing = false, rect = null, busy = 0;
@@ -138,6 +155,8 @@
       [["want", "#22c55e55"], ["other", "#ef444455"]].forEach(([k, c]) => { g.fillStyle = c; spans(k).forEach(([s, e]) => g.fillRect(s * px - x0, 0, (e - s) * px, H)); });
       if (exFrom !== null) { g.fillStyle = "#22c55e"; g.fillRect(exFrom * px - x0, 0, 2, H); }
       if (rect) { g.fillStyle = "#ffffff22"; g.strokeStyle = "#ffffff"; g.lineWidth = 1; const q = [rect[0] - x0, rect[1], rect[2] - rect[0], rect[3] - rect[1]]; g.fillRect(...q); g.strokeRect(...q); }
+      const band = sel ? [Math.min(...sel), Math.max(...sel)] : loop.on ? [loop.s, loop.e] : null;
+      if (band) { const p = band[0] * px - x0, q = (band[1] - band[0]) * px; g.fillStyle = "#facc1599"; g.fillRect(p, 0, q, 13); g.fillStyle = "#facc1514"; g.fillRect(p, 13, q, H); g.fillStyle = "#facc15"; g.fillRect(p, 0, 2, H); g.fillRect(p + q - 2, 0, 2, H); }
       const x = at0() * px - x0; g.fillStyle = "#f87171"; g.fillRect(x, 0, scrub === null ? 2 : 3, H);
       g.beginPath(); g.moveTo(x - 7, 0); g.lineTo(x + 9, 0); g.lineTo(x + 1, 12); g.fill();  // 잡는 곳
       $(".tt-line").style.left = at0() * px - 11 + "px";
@@ -163,11 +182,12 @@
       const box = document.querySelector("#tt-note-ask textarea, #tt-note-ask input");
       if (!box || Date.now() - busy < 1500) return;
       busy = Date.now();
+      clearTimeout(saver); saver = 0;
       const was = !au.paused || hold; hold = false; au.pause();  // 듣는 중이었으면 반영된 뒤 이어서 재생한다
       keep(); Object.assign(window.ttView, { picked: op === "edit" ? [...picked] : [], from: conf.rev, play: was });  // 이어서 또 고칠 수 있게 고른 음을 지킨다
       root.classList.add("tt-busy");  // 끝나면 화면이 새로 그려진다. 실패하면 진행 막대가 사라질 때 푼다
       const wait = setInterval(() => { if (!root.isConnected) clearInterval(wait); else if (Date.now() - busy > 2500 && !(document.querySelector("#tt-jobs")?.textContent || "").includes("⏳")) { clearInterval(wait); root.classList.remove("tt-busy"); if (was) go(); } }, 500);
-      box.value = JSON.stringify({ ...more, op, to, ids: [...picked], rev: conf.rev, dir: conf.dir, n: busy }); box.dispatchEvent(new Event("input", { bubbles: true }));
+      box.value = JSON.stringify({ ...more, op, to, set: full() ? values() : undefined, ids: [...picked], rev: conf.rev, dir: conf.dir, n: busy }); box.dispatchEvent(new Event("input", { bubbles: true }));
     };
     // 고른 음 고치기: 한 번에 움직이는 크기는 1/4박(박자를 못 찾은 곡은 0.1초)
     const step = () => { const n = picked.size ? D.notes[[...picked][0]].s : 0, i = D.beats.findIndex(t => t > n); return i > 0 ? (D.beats[i] - D.beats[i - 1]) / 4 : 0.1; };
@@ -185,9 +205,20 @@
     let mixing = false, hold = false;  // hold: 준비되면 이어서 재생할지
     const face = () => { $('[data-a="play"]').textContent = !au.paused || hold ? "⏸ 일시정지" : "▶ 재생"; };
     const wait = () => { mixing = true; if (!au.paused) { hold = true; au.pause(); } face(); };
-    const load = url => {
+    const load = async url => {
+      if (loop.on) {
+        if (loop.src !== url || !loop.buf) {
+          const my = turn; wait(); say("반복할 구간을 받는 중…");
+          let b; try { b = await ctx().decodeAudioData(await (await fetch(url)).arrayBuffer()); } catch (e) { return my === turn && fail("구간을 불러오지 못했어요. 다시 눌러 주세요."); }
+          if (my !== turn || !loop.on || !root.isConnected) return;
+          loop.buf = b; loop.src = url; say("");
+        }
+        const was = !au.paused || hold; mixing = hold = false;
+        if (was && au.paused && root.offsetParent) go();
+        return face();
+      }
       const was = !au.paused || hold; mixing = hold = false;
-      if (au.getAttribute("src") !== url) { const t = au.currentTime; au.src = url; au.currentTime = t; }
+      if (el.getAttribute("src") !== url) { const t = el.currentTime; el.src = url; el.currentTime = t; }
       if (was && au.paused && root.offsetParent) go();
       face();
     };
@@ -204,25 +235,66 @@
       pk.forEach((v, i) => { if (v < 1) return; all++; const t = (i + 0.5) * step; if (l.ns.some(n => n.s <= t && t <= n.e)) hit++; });
       return all ? Math.round(100 * hit / all) : 0;
     });
+    // 바꾼 값은 PC에 바로 저장한다. 다시 열어도 그대로이고, 볼륨·좌우·악기는 음표 편집과 한 줄로 되돌린다
+    const full = () => conf.tracks.every((_, i) => ["gain", "pan", "mute", "solo"].every(k => knob(k, i)));
+    const values = () => Object.fromEntries(conf.tracks.map((t, i) => [t, [...setting(i), voices[t] || ""]]));
+    const buttons = () => { $('[data-a="undo"]').hidden = !conf.undo; $('[data-a="redo"]').hidden = !conf.redo; };
+    let saved = JSON.stringify(Object.fromEntries(conf.tracks.map(t => [t, conf.set[t]]))), saver = 0, queue = Promise.resolve();
+    // 한 번에 하나씩 차례로 보낸다. 되돌리기를 연달아 눌러도 앞의 답을 놓치지 않는다
+    const tellPC = op => { clearTimeout(saver); saver = 0; const r = queue.then(() => send(op)); queue = r.catch(() => {}); return r; };
+    const send = async op => {
+      const ask = document.querySelector("#tt-save-ask textarea, #tt-save-ask input"), out = document.querySelector("#tt-save-out textarea, #tt-save-out input");
+      if (!ask || !out || !full()) return null;
+      const set = values(), n = Date.now() + Math.random();
+      ask.value = JSON.stringify({ dir: conf.dir, set, op, n }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+      for (let i = 0; i < 600; i++) {  // 오래 걸리는 음표 편집이 끝나기를 기다릴 수 있다
+        await new Promise(r => setTimeout(r, 50));
+        if (!root.isConnected) return null;
+        let r; try { r = JSON.parse(out.value); } catch (e) { continue; }
+        if (r.dir === conf.dir && r.n === n) { saved = JSON.stringify(r.set || set); conf.undo = r.undo; conf.redo = r.redo; buttons(); return r; }
+      }
+      return null;
+    };
+    const save = () => { clearTimeout(saver); saver = !full() || JSON.stringify(values()) === saved ? 0 : setTimeout(() => root.isConnected && JSON.stringify(values()) !== saved ? tellPC() : saver = 0, 400); };
+    const step1 = async op => {  // 되돌리기·다시 하기: 무엇이 마지막 일이었는지는 PC가 안다
+      if (stepping || root.classList.contains("tt-busy")) return;
+      stepping = true; try { await walk(op); } finally { stepping = false; }
+    };
+    let stepping = false;
+    const walk = async op => {
+      if (saver) await tellPC(); else await queue;
+      const kind = conf[op];
+      if (kind === "merge") return join("undo");
+      if (kind === "note") return act(op);
+      if (kind !== "set") return;
+      const r = await tellPC(op); if (!r || !r.set) return;
+      conf.tracks.forEach((t, i) => {
+        const v = r.set[t], cur = setting(i);
+        if (cur[0] !== v[0]) type(knob("gain", i), String(v[0])); if (cur[1] !== v[1]) type(knob("pan", i), String(v[1]));
+        if (v[4]) voices[t] = v[4]; else delete voices[t];
+      });
+      base = null; refresh();
+    };
     const mixes = {};
     let turn = 0;
     const refresh = async () => {
       if (!root.isConnected) return;
-      const set = Object.fromEntries(conf.tracks.map((t, i) => [t, [...setting(i), voices[t] || ""]])), key = JSON.stringify(conf.tracks.map(t => set[t])), my = ++turn;
+      const clip = loop.on ? [loop.s, loop.e] : null, set = values(), key = JSON.stringify([conf.tracks.map(t => set[t]), clip]), my = ++turn;
+      save();
       const solo = conf.tracks.filter(t => set[t][3]), on = solo.length ? solo : conf.tracks.filter(t => !set[t][2]);
       heard = new Set(on);
       show(solo.length);
       draw(); say("");
       if (!on.length) { au.pause(); return fail("모든 트랙이 꺼져 있어요."); }
-      if (on.length === conf.tracks.length && on.every(t => !set[t][0] && !set[t][1] && !set[t][4]) && told === JSON.stringify(voices)) return load(conf.mix);
+      if (!clip && on.length === conf.tracks.length && on.every(t => !set[t][0] && !set[t][1] && !set[t][4]) && told === JSON.stringify(voices)) return load(conf.mix);
       if (!mixes[key]) {
         wait();
         await new Promise(r => setTimeout(r, 350));  // 막대를 끄는 동안에는 기다린다
         if (my !== turn) return;
         const ask = document.querySelector("#tt-mix-ask textarea, #tt-mix-ask input"), out = document.querySelector("#tt-mix-out textarea, #tt-mix-out input");
         if (!ask || !out) return fail("소리를 바꾸려면 새로고침해 주세요.");
-        say(on.some(t => set[t][4]) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
-        ask.value = JSON.stringify({ dir: conf.dir, set, key, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+        say(clip ? "반복할 구간을 만드는 중…" : on.some(t => set[t][4]) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
+        ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
         for (let i = 0; i < 300 && !mixes[key]; i++) {
           await new Promise(r => setTimeout(r, 200));
           if (my !== turn || !root.isConnected) return;  // 그사이 또 바꿨다
@@ -305,21 +377,30 @@
     });
     conf.to.forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = (conf.labels[k] || k) + "(으)로"; $(".tt-pick select").append(o); });
     root.classList.toggle("tt-plain", !D.notes.length);  // 음표가 없으면 음표 단추를 감춘다
-    $('[data-a="fixed"]').hidden = !fixed; $('[data-a="undo"]').hidden = !conf.undo; $('[data-a="redo"]').hidden = !conf.redo;
+    $('[data-a="fixed"]').hidden = !fixed; buttons();
     let frame = 0;
     const run = () => {
-      if (!root.isConnected) { au.pause(); return; }
+      if (!root.isConnected || loop.node && !root.offsetParent) { au.pause(); frame = 0; return; }
       const x = au.currentTime * px, w = roll.clientWidth;
       if (scrub !== null) { draw(); now(); frame = au.paused ? 0 : requestAnimationFrame(run); return; }
       const seen = x >= roll.scrollLeft && x <= roll.scrollLeft + w * 0.8;
       if (seen) follow = true; else if (follow) roll.scrollLeft = x - w * 0.2;  // 듣는 중에 다른 곳을 보러 넘기면 끌고 오지 않는다
       draw(); now(); frame = au.paused ? 0 : requestAnimationFrame(run);
     };
-    au.onplay = () => { face(); document.querySelectorAll("audio").forEach(o => o !== au && o.pause()); if (!frame) run(); };
-    au.onended = () => does.stop();
+    const began = () => { face(); document.querySelectorAll("audio").forEach(o => (o !== el || loop.on) && o.pause()); if (!frame) run(); };
+    // 구간 반복을 켜고 끄거나 구간을 바꾼다. 듣는 중이었으면 준비된 뒤 이어서 재생한다
+    const cycle = (on, s = loop.s, e = loop.e) => {
+      const t = au.currentTime, was = !au.paused || hold; au.pause();
+      Object.assign(loop, { on, s, e, buf: null, src: "", at: t >= s && t < e ? t : s }); if (on) ctx().resume(); else el.currentTime = t;
+      hold = was; $('[data-a="loop"]').setAttribute("aria-pressed", on); refresh(); draw(); now(); keep();
+    };
+    const near = t => D.beats.length > 1 ? D.beats.reduce((a, b) => Math.abs(b - t) < Math.abs(a - t) ? b : a) : t;
+    const pickSpan = (a, b) => { let s = near(Math.min(a, b)), e = near(Math.max(a, b)); if (e - s < 0.2) { s = Math.min(a, b); e = Math.max(a, b); } if (e - s >= 0.2) cycle(true, s, Math.min(e, D.seconds)); else draw(); };
+    el.onplay = began;
+    el.onended = () => does.stop();
     // 다른 탭으로 가거나 다른 곡을 열면 멈춘다(그 화면에는 멈출 단추가 없다). 폰 화면을 끈 것은 해당하지 않는다
-    au.ontimeupdate = () => { if (!root.isConnected || !root.offsetParent) au.pause(); };
-    au.onpause = face;
+    el.ontimeupdate = () => { if (!root.isConnected || !root.offsetParent) el.pause(); };
+    el.onpause = face;
     const zoom = (k, at = roll.clientWidth / 2) => {  // at: 그대로 둘 화면 위치
       const t = (roll.scrollLeft + at) / px;
       px = Math.min(Math.max(px * k, Math.min(roll.clientWidth / D.seconds, 6)), 400); size(); roll.scrollLeft = t * px - at; draw();
@@ -328,7 +409,13 @@
     const type = (n, v) => { n.value = v; n.dispatchEvent(new Event("input", { bubbles: true })); n.dispatchEvent(new Event("blur")); };
     const does = {
       play() { follow = true; if (mixing) { hold = !hold; face(); } else au.paused ? go() : au.pause(); },
-      stop() { hold = false; au.pause(); face(); seek(0); roll.scrollLeft = 0; keep(); },
+      stop() { hold = false; au.pause(); face(); seek(loop.on ? loop.s : 0); roll.scrollLeft = loop.on ? loop.s * px - 40 : 0; keep(); },
+      loop() {
+        if (loop.on) return cycle(false);
+        const t = au.currentTime, bars = D.beats.filter((_, i) => ((i - D.bar) % 4 + 4) % 4 === 0), i = Math.max(bars.findLastIndex(b => b <= t + 0.01), 0);
+        if (loop.e <= loop.s || t < loop.s || t >= loop.e) { loop.s = bars.length > 1 ? bars[i] : Math.min(t, Math.max(D.seconds - 1, 0)); loop.e = Math.min(bars.length > 1 ? bars[i + 4] || D.seconds : loop.s + 8, D.seconds); }
+        cycle(true); $(".tt-hint").textContent = "위쪽 마디 줄을 끌면 반복할 구간이 바뀌어요.";
+      },
       in() { zoom(1.6); }, out() { zoom(1 / 1.6); }, fit() { px = roll.clientWidth / D.seconds; size(); roll.scrollLeft = 0; },
       box(b) { boxing = !boxing; b.setAttribute("aria-pressed", boxing); roll.classList.toggle("tt-boxing", boxing); },
       easy(b) { easy = !easy; b.textContent = easy ? "화음: 기본" : "화음: 자세히"; draw(); now(); },
@@ -340,12 +427,15 @@
       zero() { ids().forEach(i => { ["gain", "pan"].forEach(k => knob(k, i) && type(knob(k, i), "0")); delete voices[conf.tracks[i]]; }); base = null; refresh(); },
       same() { const k = new Set([...picked].map(i => D.notes[i].t + "|" + D.notes[i].p)); D.notes.forEach((n, i) => k.has(n.t + "|" + n.p) && picked.add(i)); tell(); },
       move() { act("move", $(".tt-pick select").value); }, erase() { act("erase"); }, back() { act("back"); },
-      undo() { if (conf.undo === "merge") join("undo"); else if (conf.undo) act("undo"); }, redo() { if (conf.redo) act("redo"); }, clean() { act("clean"); },
-      merge() { join("merge", ids().map(i => conf.tracks[i])); },
+      undo() { step1("undo"); }, redo() { step1("redo"); }, clean() { act("clean"); },
+      after() { const from = {}; picked.forEach(i => { const n = D.notes[i]; from[n.t] = Math.min(from[n.t] ?? 1e9, n.s); }); D.notes.forEach((n, i) => n.s >= from[n.t] && picked.add(i)); tell(); },
+      legato() { edit({ legato: true }); },
+      async merge() { if (saver) await tellPC(); join("merge", ids().map(i => conf.tracks[i])); },
       up() { edit({ up: 1 }); }, down() { edit({ up: -1 }); }, left() { edit({ later: -step() }); }, right() { edit({ later: step() }); },
       longer() { edit({ longer: step() }); }, shorter() { edit({ longer: -step() }); }, louder() { edit({ louder: 3 }); }, softer() { edit({ louder: -3 }); },
       snap() { edit({ snap: +$("[data-snap]").value }); },
       add(b) { adding = !adding; b.setAttribute("aria-pressed", adding); roll.classList.toggle("tt-adding", adding); $(".tt-hint").textContent = adding ? "넣을 자리를 누르세요. 그 트랙에서 뽑은 소리로 넣어요." : ""; },
+      async span() { if (!loop.on) return say("먼저 ⟲ 반복을 켜고 구간을 고르세요."); await edge("#tt-start input", loop.s); await edge("#tt-end input", loop.e); },
       from() { edge("#tt-start input", au.currentTime); }, to() { edge("#tt-end input", au.currentTime); }, async whole() { await edge("#tt-start input", 0); await edge("#tt-end input", 0); },
       ex0() { exFrom = au.currentTime; $(".tt-ex").textContent = `${fine(exFrom)}부터 — 끝날 때 오른쪽 버튼을 누르세요`; draw(); },
       want() { example("want"); }, other() { example("other"); },
@@ -367,7 +457,8 @@
     root.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b && does[b.dataset.a]) does[b.dataset.a](b); });
     roll.addEventListener("keydown", e => {
       const k = e.key, cmd = e.ctrlKey || e.metaKey, z = cmd && !e.shiftKey && k.toLowerCase() === "z", y = cmd && (k.toLowerCase() === "y" || e.shiftKey && k.toLowerCase() === "z");
-      const f = z ? does.undo : y ? does.redo : e.ctrlKey || e.metaKey || e.altKey ? null : { " ": does.play, Escape: does.clear, "+": does.in, "=": does.in, "-": does.out,
+      const all = () => { const on = ids().map(i => conf.tracks[i]); D.notes.forEach((n, i) => (!on.length || on.includes(n.t)) && picked.add(i)); tell(); };
+      const f = z ? does.undo : y ? does.redo : cmd && k.toLowerCase() === "a" ? all : e.ctrlKey || e.metaKey || e.altKey ? null : { " ": does.play, c: does.loop, C: does.loop, Escape: does.clear, "+": does.in, "=": does.in, "-": does.out,
         ArrowLeft: () => seek(au.currentTime - 2), ArrowRight: () => seek(au.currentTime + 2), Home: () => seek(0),
         ArrowUp: () => picked.size && does.up(), ArrowDown: () => picked.size && does.down(), Delete: () => picked.size && does.erase() }[k];
       if (f) { e.preventDefault(); f(); }
@@ -419,10 +510,12 @@
     // 재생 바나 위쪽 마디 줄을 끌면 재생 위치가 따라온다. 끌지 않고 누르기만 하면 그 자리를 누른 것과 같다
     [$(".tt-ruler"), $(".tt-line")].forEach(b => {
       let from = null, moved = false, side = 0;
-      const place = e => { const r = roll.getBoundingClientRect(); scrub = Math.min(Math.max((e.clientX - r.left + roll.scrollLeft) / px, 0), D.seconds); draw(); now(); };
+      const when = e => Math.min(Math.max((e.clientX - roll.getBoundingClientRect().left + roll.scrollLeft) / px, 0), D.seconds);
+      const spanning = () => loop.on && b.classList.contains("tt-ruler");  // 반복 중에는 마디 줄을 끌어 구간을 고른다
+      const place = e => { if (spanning()) { sel[1] = when(e); draw(); return; } scrub = when(e); draw(); now(); };
       const slide = e => {  // 화면 끝에 대고 있으면 그쪽으로 넘긴다
         clearInterval(side); const r = roll.getBoundingClientRect(), d = e.clientX > r.right - 28 ? 1 : e.clientX < r.left + 28 ? -1 : 0;
-        if (d) side = setInterval(() => { if (scrub === null || !root.isConnected) return clearInterval(side); roll.scrollLeft += d * 10; place(e); }, 30);
+        if (d) side = setInterval(() => { if ((scrub === null && !sel) || !root.isConnected) return clearInterval(side); roll.scrollLeft += d * 10; place(e); }, 30);
       };
       b.addEventListener("pointerdown", e => {
         if (!e.isPrimary || e.button) return;
@@ -430,12 +523,14 @@
       });
       b.addEventListener("pointermove", e => {
         if (from === null || (!moved && Math.abs(e.clientX - from) < 4)) return;
+        if (!moved && spanning()) sel = [when({ clientX: from }), 0];
         moved = true; place(e); slide(e);
       });
       const end = ok => e => {
         if (from === null) return;
-        clearInterval(side); from = null; const t = scrub; scrub = null;
+        clearInterval(side); from = null; const t = scrub, q = sel; scrub = sel = null;
         if (!moved) { if (ok) hit(e); return; }
+        if (q) return ok ? pickSpan(...q) : draw();
         if (ok && t !== null) seek(t); else { draw(); now(); }
         keep();
       };
@@ -484,13 +579,15 @@
     const old = window.ttView;  // 음표를 옮겨 다시 그려도 보던 자리를 지킨다
     if (old && old.dir === conf.dir) { px = old.px; easy = old.easy; }
     $('[data-a="easy"]').textContent = easy ? "화음: 기본" : "화음: 자세히";
-    au.src = conf.mix; unfold(); size(); refresh();
+    el.src = conf.mix;
+    if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); $('[data-a="loop"]').setAttribute("aria-pressed", loop.on); }
+    unfold(); size(); refresh();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen] }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
   }
   const scan = () => document.querySelectorAll(".tt-score[data-conf]:not([data-on])").forEach(r => { r.dataset.on = 1; start(r); });

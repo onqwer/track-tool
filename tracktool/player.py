@@ -89,11 +89,12 @@ def score_rev(work_dir: str | os.PathLike) -> str:
 
 
 def score_html(view: dict, labels: dict[str, str], stems: dict[str, str | os.PathLike], work_dir: str | os.PathLike,
-               to: list[str] = (), undo: bool = False, titles: dict[str, str] | None = None,
-               voices: dict[str, str] | None = None, kinds: dict[str, str] | None = None, redo: bool = False, drums: list[str] = ()) -> str:
+               to: list[str] = (), undo: str = "", titles: dict[str, str] | None = None,
+               voices: dict[str, str] | None = None, kinds: dict[str, str] | None = None, redo: str = "", drums: list[str] = (),
+               saved: dict[str, list] | None = None) -> str:
     """악보·파형 자리. 그리고 재생하는 일은 assets/score.js가 한다."""
     from .score import FILE, ready_mix
     d = Path(work_dir)
     conf = {"data": file_url(d / view["file"]), "mix": file_url(ready_mix(stems, d)), "labels": labels, "titles": titles or labels, "voices": voices or {}, "kinds": kinds or {}, "dir": d.name, "tracks": list(stems),
-            "to": list(to), "undo": undo, "redo": redo, "drums": list(drums), "rev": score_rev(d) if view["file"] == FILE else ""}
+            "to": list(to), "undo": undo, "redo": redo, "drums": list(drums), "set": saved or {}, "rev": score_rev(d) if view["file"] == FILE else ""}
     return f'<div class="tt-score" data-conf="{html.escape(json.dumps(conf, ensure_ascii=False))}"></div>'

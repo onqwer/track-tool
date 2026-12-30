@@ -20,7 +20,7 @@ os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # 외부로 사용 �
 import numpy as np
 import gradio as gr  # noqa: E402
 
-from . import __version__
+from . import __version__, session
 from .analyze import analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
@@ -42,7 +42,7 @@ from .pick import PART_KO, pick_sound
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (UNPITCHED, add_hits, add_note, build_score, can_redo, can_undo, change_notes, clean_stems, load_score, load_view, merge_tracks,
+from .score import (UNPITCHED, add_hits, add_note, build_score, change_notes, clean_stems, load_score, load_view, merge_tracks,
                     move_notes, notes_by_track, put_back, redo, undo)
 from .separate import STEM_KO, pick_device, separate
 from .voices import ROLE_KO, split_voices
@@ -111,12 +111,12 @@ def _player_label(name: str, stems) -> str:
     return _label(name) + (f" — {'·'.join(inside)} 뺀 나머지" if inside else "")
 
 
-def _track_updates(stems: dict[str, Path]):
-    """트랙(최대 MAX_TRACKS개)의 조절값: 트랙마다 [있음, 볼륨, 팬, 뮤트, 솔로]."""
-    ups = []
+def _track_updates(state):
+    """트랙(최대 MAX_TRACKS개)의 조절값: 트랙마다 [있음, 볼륨, 팬, 뮤트, 솔로]. 저장해 둔 값으로 채운다."""
+    ups, kept = [], list(session.values(state["dir"], state["stems"]).values())
     for i in range(MAX_TRACKS):
-        if i < len(stems):
-            ups += [gr.update(visible=True), gr.update(value=0), gr.update(value=0), gr.update(value=False), gr.update(value=False)]
+        if i < len(kept):
+            ups += [gr.update(visible=True)] + [gr.update(value=kept[i][k]) for k in ("gain", "pan", "mute", "solo")]
         else:
             ups += [gr.update(visible=False)] + [gr.update()] * 4
     return ups
@@ -126,7 +126,7 @@ def _after_load(state: dict):
     choices = ["원본"] + [_label(n) for n in state["stems"]] if state.get("source") else [_label(n) for n in state["stems"]]
     msg = f"**{_job_label(Path(state['dir']).name)}** · 트랙 {len(state['stems'])}개 준비됨"
     dd = gr.update(choices=choices, value=choices[0])
-    return [state, msg, dd, dd] + _track_updates(state["stems"])
+    return [state, msg, dd, dd] + _track_updates(state)
 
 
 def _plan_updates(state, pick=None):
@@ -184,6 +184,7 @@ def do_replan(state, keep):
     stems = apply_plan(state["raw"], list(keep or []), Path(state["dir"]) / "stems")
     mark_kept(state["stats"], stems)
     state["stems"] = {k: str(v) for k, v in stems.items()}
+    session.reset(state["dir"])
     return _after_load(state) + _plan_updates(state)
 
 
@@ -194,10 +195,12 @@ def _score_view(state):
         return gr.update(value=EMPTY)
     if not all(Path(p).is_file() for p in stems.values()):  # 그사이 트랙을 다시 나눴다. 그쪽에서 새 화면을 그린다
         return gr.skip()
+    undo_kind, redo_kind = session.next_steps(stems, state["dir"])
     return gr.update(value=score_html(load_view(stems, state["dir"]), {n: _label(n).rpartition(" (")[0] for n in stems}, stems, state["dir"],
-                                      [n for n in stems if n not in UNPITCHED], can_undo(stems, state["dir"]),
+                                      [n for n in stems if n not in UNPITCHED], undo_kind,
                                       {n: _player_label(n, stems) for n in stems}, _voices(state), shown(_voices(state).values()),
-                                      can_redo(stems, state["dir"]), [n for n in stems if n in UNPITCHED]))
+                                      redo_kind, [n for n in stems if n in UNPITCHED],
+                                      {k: [v["gain"], v["pan"], v["mute"], v["solo"], v["voice"] if v["voice"] in KINDS else ""] for k, v in session.values(state["dir"], stems).items()}))
 
 
 def do_pick_track(state, name):
@@ -228,27 +231,59 @@ def _settings(names, value) -> dict[str, TrackSettings]:
                              mute=bool(value[k][2]), solo=bool(value[k][3])) for k in names}
 
 
-VOICES_FILE = "voices.json"
 _play_lock = threading.Lock()
 
 
 def _voices(state) -> dict[str, str]:
     """다시 연주할 트랙과 악기 {트랙: 악기}. 작업 폴더에 남아 다시 열어도 그대로다."""
+    return {k: v["voice"] for k, v in session.values(state["dir"], state["stems"]).items() if v["voice"] in KINDS}
+
+
+def _remember(state, value) -> None:
+    """화면이 보낸 {트랙: [볼륨, 좌우, 끄기, 이것만, 악기]}를 저장한다. 다른 곡이나 예전 트랙 구성에서 온 값은 버린다."""
+    if set(value) == set(state["stems"]):
+        session.put(state["dir"], {k: {"gain": v[0], "pan": v[1], "mute": v[2], "solo": v[3],
+                                       **({"voice": v[4] if v[4] in KINDS else ""} if len(v) > 4 else {"voice": _voices(state).get(k, "")})} for k, v in value.items()})
+
+
+def do_save(state, ask):
+    """조절값이 바뀔 때마다 저장한다. op가 undo·redo면 마지막 설정 변경을 되돌린 값을 돌려준다."""
     try:
-        v = json.loads((Path(state["dir"]) / VOICES_FILE).read_text(encoding="utf-8"))
-        return {k: x for k, x in v.items() if k in state["stems"] and x in KINDS}
-    except (OSError, ValueError, AttributeError):
-        return {}
+        want = json.loads(ask)
+        folder, value, op = str(want["dir"]), dict(want["set"]), want.get("op")
+        stems = (state or {}).get("stems") or {}
+        if Path((state or {}).get("dir", "")).name != folder or set(value) != set(stems):
+            return ""
+        with _note_lock:
+            _remember(state, value)
+            back, again = session.next_steps(stems, state["dir"])
+            now = None
+            if op and (back if op == "undo" else again) == "set":
+                now = {k: [v["gain"], v["pan"], v["mute"], v["solo"], v["voice"]] for k, v in session.step(stems, state["dir"], op == "undo").items()}
+                back, again = session.next_steps(stems, state["dir"])
+        return json.dumps({"dir": folder, "n": want.get("n"), "undo": back, "redo": again, "set": now}, ensure_ascii=False)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        traceback.print_exc()
+        return ""
 
 
-def _set_voices(state, value: dict[str, str]) -> None:
-    p = Path(state["dir"]) / VOICES_FILE
-    value = {k: v for k, v in value.items() if v in KINDS}
-    if value == _voices(state):
-        return
-    tmp = p.with_suffix(".part")
-    tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, p)
+EXPORT_KEYS = ("start", "end", "fade_in", "fade_out", "semitones", "tempo", "loud", "fmt", "clear", "stems_too", "midi", "daw")
+
+
+def do_save_export(state, *fields):
+    """내보내기 설정을 저장한다. 다른 곡을 여는 중에 온 값은 버린다."""
+    if (state or {}).get("stems") and state.get("fields_of") == state["dir"]:
+        session.put_export(state["dir"], dict(zip(EXPORT_KEYS, fields)))
+
+
+def do_restore_export(state):
+    """곡을 열면 그 곡의 내보내기 설정을 되살린다. 저장한 것이 없으면 처음 값."""
+    if not (state or {}).get("stems") or state.get("fields_of") == state["dir"]:
+        return [gr.skip()] * (len(EXPORT_KEYS) + 1)
+    plain = dict(zip(EXPORT_KEYS, (0, 0, 0, 0, 0, 1.0, LEVELS[0], "wav", 0, True, True, True)))
+    kept = session.load(state["dir"])["export"]
+    state["fields_of"] = state["dir"]
+    return [gr.update(value=kept[k] if type(kept.get(k)) in ((int, float) if type(v) in (int, float) else (type(v),)) else v) for k, v in plain.items()] + [state]
 
 
 def _sources(state, names=None) -> dict[str, str]:
@@ -291,18 +326,29 @@ def do_mix_tracks(state, ask):
         return fail("트랙이 바뀌었어요. 잠시 뒤 다시 눌러 주세요.")
     try:
         sets = _settings(stems, value)
-        _set_voices(state, {k: str(v[4]) for k, v in value.items() if len(v) > 4 and v[4]})
+        with _note_lock:
+            _remember(state, value)
         keys = active_tracks(sets)
         if not keys:
             return fail("모든 트랙이 꺼져 있어요.")
         live = _sources(state, keys)
-        sign = "|".join(f"{live[k]}:{os.stat(live[k]).st_mtime_ns}:{sets[k].gain_db}:{sets[k].pan}" for k in keys)
-        out = Path(state["dir"]) / "stems" / "listen" / "mix" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.mp3"
+        clip = [round(float(t), 4) for t in want["clip"]] if want.get("clip") else None
+        sign = "|".join([f"{live[k]}:{os.stat(live[k]).st_mtime_ns}:{sets[k].gain_db}:{sets[k].pan}" for k in keys] + ([str(clip)] if clip else []))
+        out = Path(state["dir"]) / "stems" / "listen" / "mix" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.{'flac' if clip else 'mp3'}"
         if not out.is_file():
             tracks, sr = Session(live).load()
             y = sum(apply_track(tracks[k], sets[k]) for k in keys)
-            write_mp3(y / max(1.0, float(np.abs(y).max(initial=0))), sr, out)
-            tidy(out.parent, r"\w+\.mp3", out, 30)
+            y = y / max(1.0, float(np.abs(y).max(initial=0)))
+            if clip:  # 구간 반복: 그 구간만 무손실로 준다. MP3는 앞뒤에 빈 소리가 붙어 이음매가 벌어진다
+                a = min(max(int(round(clip[0] * sr)), 0), max(y.shape[1] - 1, 0))
+                y = y[:, a:min(max(int(round(clip[1] * sr)), a + 1), y.shape[1])]
+                out.parent.mkdir(parents=True, exist_ok=True)
+                tmp = out.with_suffix(".part.flac")
+                save_audio(y, sr, tmp, "flac")
+                os.replace(tmp, out)
+            else:
+                write_mp3(y, sr, out)
+            tidy(out.parent, r"\w+\.(mp3|flac)", out, 30)
     except (OSError, ValueError, TypeError, IndexError):
         traceback.print_exc()
         return fail("섞지 못했어요. 트랙이 바뀌었으면 잠시 뒤 다시 눌러 주세요.")
@@ -368,7 +414,7 @@ def do_change_notes(state, ids, how):
     """고른 음의 높이·위치·길이·세기를 바꾼다. 그 음의 소리만 원본에서 떼어 바꾸고 나머지는 그대로 둔다."""
     num = lambda k, top: min(max(float(how.get(k) or 0), -top), top)  # noqa: E731
     change_notes(state["stems"], state["dir"], ids, up=round(num("up", 48)), later=num("later", 3600), longer=num("longer", 60),
-                 louder=num("louder", 24), snap=round(num("snap", 8)))
+                 louder=num("louder", 24), snap=round(num("snap", 8)), legato=bool(how.get("legato")))
     return _score_view(state)
 
 
@@ -401,10 +447,10 @@ def do_merge(state, ask, *controls):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
-    was = {k: controls[i * 4: i * 4 + 4] for i, k in enumerate(state["stems"])}
     with _note_lock:
         if not same or not load_score(state["stems"], state["dir"]) or want.get("rev") != score_rev(state["dir"]):
             raise gr.Error("그사이 노트가 바뀌었어요. 작업을 다시 열어 주세요.")
+        _remember(state, {k: controls[i * 4: i * 4 + 4] for i, k in enumerate(state["stems"])})
         try:
             if op == "merge":
                 _merge(state, names)
@@ -415,11 +461,7 @@ def do_merge(state, ask, *controls):
             raise gr.Error(str(e))
     if state.get("stats"):
         mark_kept(state["stats"], state["stems"])
-    head = _after_load(state)
-    for i, k in enumerate(list(state["stems"])[:MAX_TRACKS]):
-        if k in was and len(was[k]) == 4:
-            head[4 + i * 5 + 1: 4 + i * 5 + 5] = [gr.update(value=v) for v in was[k]]
-    return head + _plan_updates(state)
+    return _after_load(state) + _plan_updates(state)
 
 
 _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고치지 않게
@@ -441,6 +483,8 @@ def do_note_cmd(state, ask):
         if not same or not load_score(state["stems"], state["dir"]) or want.get("rev") != score_rev(state["dir"]):
             gr.Warning("그사이 노트가 바뀌어서 새로 보여 드려요. 음표를 다시 골라 주세요.")
             return _score_view(state)
+        if isinstance(want.get("set"), dict):  # 방금 바꾼 볼륨이 이 편집보다 먼저 한 일로 남게
+            _remember(state, want["set"])
         try:
             if op in ("undo", "redo", "clean"):
                 return {"undo": do_undo_notes, "redo": do_redo_notes, "clean": do_clean}[op](state)
@@ -506,6 +550,7 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         stems.update({k: str(v) for k, v in parts.items()} if n == name else {n: p})
     _retire([src], parts.values())
     state["stems"] = stems
+    session.hand_over(state["dir"], {k: name for k in parts})
     return _after_load(state) + _plan_updates(state, next(iter(parts)))
 
 
@@ -537,6 +582,7 @@ def do_join(state, which):
             out[n] = p
     _retire([stems[k] for k in parts], [whole])
     state["stems"] = out
+    session.hand_over(state["dir"], {base: parts[0]})
     return _after_load(state) + _plan_updates(state, base)
 
 
@@ -1117,6 +1163,8 @@ def build() -> gr.Blocks:
                 merge_ask = gr.Textbox("", show_label=False, elem_id="tt-merge-ask", container=False)
                 mix_ask = gr.Textbox("", show_label=False, elem_id="tt-mix-ask", container=False)
                 mix_out = gr.Textbox("", show_label=False, elem_id="tt-mix-out", container=False)
+                save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
+                save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 pick_ask = gr.Textbox("", show_label=False, elem_id="tt-pick-ask", container=False)
                 rows, controls = [], []
                 with gr.Column(elem_id="tt-knobs"):  # 화면에는 안 보인다. 노트 왼쪽과 조정 칸(score.js)이 이 값을 읽고 쓴다
@@ -1230,8 +1278,11 @@ def build() -> gr.Blocks:
         plan_outputs = [state, status, which, which2] + track_outputs + [plan_md, keep_box, replan_btn, preset, cut_from, no_plan, panels]
         to_edit = lambda: gr.Tabs(selected=1)  # noqa: E731
 
+        kept_fields = [start, end, fade_in, fade_out, semitones, tempo, loud, fmt, rm_clear, stems_too, midi, daw]
+
         def opens(event):  # 곡이 열리거나 트랙이 바뀐 뒤: 편집 화면으로 가서 파형을 먼저 보여 주고, 노트가 없으면 이어서 만든다
-            event.success(to_edit, None, tabs).then(do_show_score, state, score_box).then(do_auto_score, state, score_box)
+            event.success(to_edit, None, tabs).then(do_show_score, state, score_box).then(
+                do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box)
 
         # 1. 곡 열기
         url_btn.click(do_fetch, [url], [src, src_info])
@@ -1243,6 +1294,8 @@ def build() -> gr.Blocks:
         note_ask.change(do_note_cmd, [state, note_ask], score_box)
         opens(merge_ask.change(do_merge, [state, merge_ask] + controls, plan_outputs))
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)
+        save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
+        gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")
         pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
         for c in controls:  # 볼륨을 바꾸면 위 재생기가 새 소리를 받아 온다
             c.change(None, js="() => { window.ttMix && window.ttMix(); }")
@@ -1261,7 +1314,8 @@ def build() -> gr.Blocks:
             ev(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
         chat_apply.click(do_chat_apply, [chat_pending, chat, state, src],
                          [chat, chat_pending, chat_apply, chat_cancel] + controls + edit_fields + plan_outputs
-                         + [gen_audio, gen_info] + gen_fields + [tabs]).then(do_show_score, state, score_box).then(do_auto_score, state, score_box)
+                         + [gen_audio, gen_info] + gen_fields + [tabs]).then(do_show_score, state, score_box).then(
+            do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box)
         chat_cancel.click(do_chat_cancel, [chat], [chat, chat_pending, chat_apply, chat_cancel])
         demo.load(do_ai_status, None, chat_status)
         # 3. 추가 기능
