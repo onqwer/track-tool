@@ -21,7 +21,7 @@ import numpy as np
 import gradio as gr  # noqa: E402
 import soundfile as sf  # noqa: E402
 
-from . import __version__, effects, session
+from . import __version__, effects, session, sounds
 from .analyze import analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
@@ -37,7 +37,7 @@ from .jobs import finished, job as _job, status_html
 from .mobile import CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
 from .mega import ModelError, free_gpu, has_model
-from .play import KINDS, PLAY_VERSION, new_voice, play_new, remake, shown
+from .play import PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
 from .pick import PART_KO, pick_sound
 from .arrange import again, edit_part, find_sections, set_marks, stretch_part
@@ -232,9 +232,9 @@ def _score_view(state):
     more = {"made": [k for k in view.get("made", []) if k in stems], "colors": session.load(state["dir"])["colors"], "names": names, "most": MAX_TRACKS, "tops": tops(stems, state["dir"])}
     return gr.update(value=score_html(view, {n: _short(n, names) for n in stems}, stems, state["dir"],
                                       [n for n in stems if not is_drum(n)], undo_kind,
-                                      {n: _player_label(n, stems, names) for n in stems}, voices, shown(voices.values()),
+                                      {n: _player_label(n, stems, names) for n in stems}, voices, shown(voices.values(), sounds.names(state["dir"])),
                                       redo_kind, [n for n in stems if is_drum(n)],
-                                      {k: [v["gain"], v["pan"], v["mute"], v["solo"], v["voice"] if v["voice"] in KINDS else "", v["fx"]] for k, v in session.values(state["dir"], stems).items()}, more))
+                                      {k: [v["gain"], v["pan"], v["mute"], v["solo"], sounds.usable(v["voice"], state["dir"]), v["fx"]] for k, v in session.values(state["dir"], stems).items()}, more))
 
 
 def do_pick_track(state, name):
@@ -270,14 +270,14 @@ _play_lock = threading.Lock()
 
 def _voices(state) -> dict[str, str]:
     """다시 연주할 트랙과 악기 {트랙: 악기}. 작업 폴더에 남아 다시 열어도 그대로다."""
-    return {k: v["voice"] for k, v in session.values(state["dir"], state["stems"]).items() if v["voice"] in KINDS}
+    return {k: u for k, v in session.values(state["dir"], state["stems"]).items() if (u := sounds.usable(v["voice"], state["dir"]))}
 
 
 def _remember(state, value) -> None:
     """화면이 보낸 {트랙: [볼륨, 좌우, 끄기, 이것만, 악기, 효과]}를 저장한다. 뒤의 둘이 없으면 저장된 것을 둔다. 다른 곡이나 예전 트랙 구성에서 온 값은 버린다."""
     if set(value) == set(state["stems"]):
         kept = session.values(state["dir"], value)
-        session.put(state["dir"], {k: {"gain": v[0], "pan": v[1], "mute": v[2], "solo": v[3], "voice": (v[4] if v[4] in KINDS else "") if len(v) > 4 else kept[k]["voice"],
+        session.put(state["dir"], {k: {"gain": v[0], "pan": v[1], "mute": v[2], "solo": v[3], "voice": sounds.usable(str(v[4] or ""), state["dir"]) if len(v) > 4 else kept[k]["voice"],
                                        "fx": v[5] if len(v) > 5 else kept[k]["fx"]} for k, v in value.items()})
 
 
@@ -334,14 +334,18 @@ def _sources(state, names=None) -> dict[str, str]:
     folder = Path(state["dir"]) / "play"
     with _play_lock:
         for k, kind in voices.items():
-            if not notes.get(k) or is_drum(k):
+            if not notes.get(k) or is_drum(k) != kind.startswith("hits:"):
                 continue
             sign = f"{PLAY_VERSION}|{os.stat(stems[k]).st_mtime_ns}|{kind}|{notes[k]}"
             f = folder / f"{k}.{hashlib.sha1(sign.encode()).hexdigest()[:12]}.wav"
             if not f.is_file():
                 audio, sr = load_audio(stems[k])
                 tmp = f.with_suffix(".part.wav")
-                y = play_new(notes[k], audio.shape[1] / sr, sr, kind)[:, :audio.shape[1]] if k in made else remake(to_stereo(audio), notes[k], sr, kind)
+                mine = sounds.instrument(state["dir"], kind, sr) if kind.startswith("own_") else None
+                if kind.startswith("hits:"):
+                    y = sounds.dress(stems, state["dir"], k, to_stereo(audio), sr, score["notes"], sounds.hits_of(kind))
+                else:
+                    y = play_new(notes[k], audio.shape[1] / sr, sr, kind, mine)[:, :audio.shape[1]] if k in made else remake(to_stereo(audio), notes[k], sr, kind, mine)
                 save_audio(y, sr, tmp, "float")
                 os.replace(tmp, f)
                 tidy(folder, re.escape(k) + r"\.[0-9a-f]{12}\.wav", f, 1)
@@ -684,6 +688,22 @@ def do_midi(state, file, *controls):
         if late:
             gr.Warning(f"곡이 끝난 뒤에 있는 음 {late}개는 뺐어요.")
         return _tracks_changed(state)
+
+
+@job("내 소리 넣기")
+def do_own(state, file):
+    """고른 소리 파일을 이 작업에 넣는다. 트랙의 '소리' 목록과 드럼 타격 목록에 나타난다."""
+    if not file:
+        return gr.skip()
+    if not state or not state.get("stems"):
+        raise gr.Error("곡을 먼저 열어 주세요.")
+    try:
+        with _note_lock:
+            key = sounds.keep(state["dir"], file)
+    except ValueError as e:
+        raise gr.Error(str(e))
+    gr.Info(f"'{sounds.names(state['dir'])[key]}'을(를) 넣었어요. '소리' 목록 맨 위의 '내 소리'에서 고르세요.")
+    return _score_view(state)
 
 
 _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고치지 않게
@@ -1095,7 +1115,7 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
         lines.append(f"⚠️ 켜져 있는 트랙만 들어갔어요: {', '.join(_short(n, names) for n in on)}")
     remade = {k: v for k, v in _voices(state).items() if k in on and str(sess.stems[k]) != str(Path(state["stems"][k]))}
     if remade:
-        lines.append("악기로 다시 연주한 트랙: " + ", ".join(f"{_short(k, names)}({KINDS[v]})" for k, v in remade.items()))
+        lines.append("악기로 다시 연주한 트랙: " + ", ".join(f"{_short(k, names)}({sounds.label(v, state['dir'])})" for k, v in remade.items()))
     if info:
         first = Path(state["dir"]) / "export" / "listen" / "다듬기 전.wav"
         raw, sr = mixdown(sess, replace(opt, normalize=False))
@@ -1422,6 +1442,7 @@ def build() -> gr.Blocks:
                 save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
                 save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 midi_file = gr.File(show_label=False, file_types=[".mid", ".midi"], type="filepath", elem_id="tt-midi", container=False)
+                own_file = gr.File(show_label=False, file_types=["audio"], type="filepath", elem_id="tt-own", container=False)
                 pick_ask = gr.Textbox("", show_label=False, elem_id="tt-pick-ask", container=False)
                 rows, controls = [], []
                 with gr.Column(elem_id="tt-knobs"):  # 화면에는 안 보인다. 노트 왼쪽과 조정 칸(score.js)이 이 값을 읽고 쓴다
@@ -1553,6 +1574,8 @@ def build() -> gr.Blocks:
         got_midi = midi_file.upload(do_midi, [state, midi_file] + controls, plan_outputs)
         opens(got_midi)
         got_midi.then(lambda: None, None, midi_file, show_progress="hidden")  # 같은 파일을 또 고를 수 있게 비운다
+        got_own = own_file.upload(do_own, [state, own_file], score_box)
+        got_own.then(lambda: None, None, own_file, show_progress="hidden")
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)
         save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
         gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")

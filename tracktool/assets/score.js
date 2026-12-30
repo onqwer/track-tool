@@ -28,7 +28,7 @@
         <div class="tt-roll" tabindex="0" aria-label="화음과 트랙별 음표"><canvas></canvas><div class="tt-space"></div><div class="tt-ruler" title="끌어서 재생 위치 옮기기"></div><div class="tt-line" title="끌어서 재생 위치 옮기기"></div></div></div>
       <div class="tt-adjust"><b></b><label>볼륨 <input type="range" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨"><input
         type="number" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨 숫자"> dB</label><label>좌우 <input type="range" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우"><input
-        type="number" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우 숫자"></label><label class="tt-voice">소리 <select data-k="voice" aria-label="소리"></select></label><span class="tt-own"><label class="tt-name">이름 <input type="text" maxlength="40" data-name aria-label="트랙 이름"></label><input type="color" data-color aria-label="트랙 색" title="트랙 색"><button data-a="trackup" aria-label="트랙을 위로" title="트랙을 위로">▲</button><button data-a="trackdown" aria-label="트랙을 아래로" title="트랙을 아래로">▼</button><button data-a="copy">복제</button><button data-a="drop">트랙 지우기</button><button data-a="zero">처음 값으로</button><button data-a="merge" title="한 악기가 두 트랙으로 갈라졌을 때 하나로 더합니다">고른 트랙 합치기</button></span><small class="tt-cover"></small>
+        type="number" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우 숫자"></label><label class="tt-voice">소리 <select data-k="voice" aria-label="소리"></select></label><span class="tt-hits" hidden title="찾은 타격만 바뀝니다. 심벌과 못 찾은 약한 타격은 원래 소리로 남습니다">타격 소리 <label>모두 <select data-hit="all"></select></label><label>킥 <select data-hit="36"></select></label><label>스네어 <select data-hit="38"></select></label><label>하이햇 <select data-hit="42"></select></label><label>탐 <select data-hit="45"></select></label></span><button data-a="own" title="한 음이나 한 번 친 소리(20초까지)를 넣어 악기나 드럼 타격으로 씁니다">내 소리 넣기</button><span class="tt-own"><label class="tt-name">이름 <input type="text" maxlength="40" data-name aria-label="트랙 이름"></label><input type="color" data-color aria-label="트랙 색" title="트랙 색"><button data-a="trackup" aria-label="트랙을 위로" title="트랙을 위로">▲</button><button data-a="trackdown" aria-label="트랙을 아래로" title="트랙을 아래로">▼</button><button data-a="copy">복제</button><button data-a="drop">트랙 지우기</button><button data-a="zero">처음 값으로</button><button data-a="merge" title="한 악기가 두 트랙으로 갈라졌을 때 하나로 더합니다">고른 트랙 합치기</button></span><small class="tt-cover"></small>
         <details class="tt-fx"><summary></summary><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
       <div class="tt-tools"><button data-a="box" aria-pressed="false">⬚ 끌어서 고르기</button><button data-a="fixed">옮긴 음표 고르기</button><button
         data-a="undo">↶ 되돌리기</button><button data-a="redo">↷ 다시 하기</button><button data-a="add" aria-pressed="false">＋ 음 넣기</button><button data-a="newtrack" title="음표를 직접 넣어 악기로 연주하는 빈 트랙">＋ 새 악기 트랙</button><span class="tt-hint"></span></div>
@@ -341,7 +341,7 @@
         if (!ask || !out) return fail("소리를 바꾸려면 새로고침해 주세요.");
         say(clip ? "반복할 구간을 만드는 중…" : on.some(t => set[t][4]) ? "악기로 연주해서 섞는 중…" : "바뀐 볼륨으로 섞는 중…");
         ask.value = JSON.stringify({ dir: conf.dir, set, key, clip, quick: matchMedia("(pointer: fine)").matches, n: Date.now() }); ask.dispatchEvent(new Event("input", { bubbles: true }));
-        for (let i = 0; i < 300 && !mixes[key]; i++) {
+        for (let i = 0; i < 1500 && !mixes[key]; i++) {
           await new Promise(r => setTimeout(r, 200));
           if (my !== turn || !root.isConnected) return;  // 그사이 또 바꿨다
           let r; try { r = JSON.parse(out.value); } catch (e) { continue; }
@@ -420,6 +420,12 @@
       const can = on.filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum), sel = $('[data-k="voice"]');
       $(".tt-voice").hidden = !can.length;
       if (can.length) sel.value = can.every(i => (voices[conf.tracks[i]] || "") === (voices[conf.tracks[can[0]]] || "")) ? voices[conf.tracks[can[0]]] || "" : "";
+      const beat = on.filter(i => lanes[i].drum && lanes[i].ns.length), kinds = new Set(beat.flatMap(i => lanes[i].ns.map(n => String(n.p))));
+      $(".tt-hits").hidden = !beat.length; $('[data-a="own"]').hidden = !can.length && !beat.length;
+      root.querySelectorAll("[data-hit]").forEach(s => {
+        const k = s.dataset.hit, got = [...new Set(beat.flatMap(i => { const h = hitsOf(conf.tracks[i]); return (k === "all" ? [...kinds] : [k]).filter(q => lanes[i].ns.some(n => String(n.p) === q)).map(q => h[q] || ""); }))];
+        s.parentElement.hidden = k !== "all" && !kinds.has(k); s.options[1].hidden = got.length < 2; s.value = got.length > 1 ? "?" : got[0] || "";
+      });
       const born = can.length && can.every(i => lanes[i].made), made = can.filter(i => voices[conf.tracks[i]] && !lanes[i].made);
       sel.options[0].hidden = sel.options[0].disabled = born;  // 새 악기 트랙에는 돌아갈 원래 소리가 없다
       sel.querySelectorAll('option[value^="kit"]').forEach(o => { o.hidden = o.disabled = !born; });
@@ -430,6 +436,20 @@
       if (on.length) Object.keys(at).forEach(k => inputs(k).forEach(n => { if (n !== document.activeElement || n.type === "range") n.value = setting(on[0])[at[k]]; }));
     };
     const choice = (box, v, n) => { const o = document.createElement("option"); o.value = v; o.textContent = n; box.append(o); };
+    const hitsOf = t => (voices[t] || "").startsWith("hits:") ? Object.fromEntries(voices[t].slice(5).split(",").map(x => x.split("="))) : {};
+    root.querySelectorAll("[data-hit]").forEach(s => {
+      choice(s, "", "원래 소리"); choice(s, "?", "여러 가지"); s.options[1].disabled = true;
+      s.setAttribute("aria-label", s.parentElement.firstChild.textContent.trim() + " 타격 소리");
+      conf.kinds.filter(([n]) => n === "드럼" || n === "내 소리").forEach(([name, ks]) => { const b = document.createElement("optgroup"); b.label = name; Object.entries(ks).forEach(([v, n]) => choice(b, v, n)); s.append(b); });
+      s.onchange = () => {
+        ids().filter(i => lanes[i].drum && lanes[i].ns.length).forEach(i => {
+          const t = conf.tracks[i], h = hitsOf(t);
+          (s.dataset.hit === "all" ? ["36", "38", "42", "45"] : [s.dataset.hit]).forEach(k => { if (s.value) h[k] = s.value; else delete h[k]; });
+          const v = Object.keys(h).filter(k => lanes[i].ns.some(n => String(n.p) === k)).sort().map(k => `${k}=${h[k]}`).join(","); if (v) voices[t] = "hits:" + v; else delete voices[t];
+        });
+        refresh();
+      };
+    });
     choice($('[data-k="voice"]'), "", "원래 소리 그대로");
     conf.kinds.forEach(([name, ks]) => { const b = document.createElement("optgroup"); b.label = name; Object.entries(ks).forEach(([v, n]) => choice(b, v, n)); $('[data-k="voice"]').append(b); });
     $("[data-name]").onchange = e => { const t = conf.tracks[ids()[0]]; if (t && e.target.value.trim() !== (conf.names[t] || "")) join("rename", [t], { value: e.target.value }); };
@@ -589,6 +609,7 @@
       legato() { edit({ legato: true }); },
       trackup() { join("up", ids().map(i => conf.tracks[i])); }, trackdown() { join("down", ids().map(i => conf.tracks[i])); },
       copy() { join("copy", ids().map(i => conf.tracks[i])); }, drop() { join("delete", ids().map(i => conf.tracks[i])); }, newtrack() { join("new", []); },
+      own() { document.querySelector("#tt-own input[type=file]")?.click(); },
       midi() { document.querySelector("#tt-midi input[type=file]")?.click(); },
       async merge() { if (saver) await tellPC(); join("merge", ids().map(i => conf.tracks[i])); },
       up() { edit({ up: 1 }); }, down() { edit({ up: -1 }); }, left() { edit({ later: -step() }); }, right() { edit({ later: step() }); },

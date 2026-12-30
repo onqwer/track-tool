@@ -273,7 +273,7 @@ def _explain(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[
     return _shapes[key]
 
 
-def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, notes: list[dict]) -> np.ndarray:
+def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, notes: list[dict], fit: dict | None = None) -> np.ndarray:
     """audio(지금 드럼 소리)에서 타격 하나의 소리를 떼어 돌려준다. 놓인 자리는 _place(note)부터.
 
     되풀이되는 본래 소리는 파형으로 떼고, 거기서 벗어난 부분(사람이 칠 때마다 다른 소리)은 원자료의 비율로 나눈다."""
@@ -288,7 +288,7 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
     cut = lambda x: np.pad(x[:, max(a, 0):max(min(b, x.shape[1]), 0)], ((0, 0), (max(-a, 0), max(b - x.shape[1], 0))))  # noqa: E731
     parts, wave_, rest = _raw(stems, track), None, 1.0
     if own in parts:
-        fit = _explain(stems, folder, track, audio, sr, notes)
+        fit = fit or _explain(stems, folder, track, audio, sr, notes)
         y = cut(fit["left"])
         index = next(i for i, n in enumerate(notes) if n is note)
         for T, where in (v for (k, _), v in fit["kinds"].items() if k == own and index in v[1]):
@@ -318,17 +318,25 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
     return part
 
 
+def stuck(stems, folder, track: str, note: dict, sr: int) -> bool:
+    """늘이거나 줄인 구간의 타격이라 원자료로 되짚어 떼어 낼 수 없다."""
+    from .arrange import part_of
+    runs = _runs(folder, track)
+    return bool(runs) and not note.get("w") and _raw(stems, track).get(PART.get(note["p"])) != Path(stems[track]) and part_of(runs, int(note["s"] * sr), 1)[0][0] is None
+
+
 def edit_hits(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[dict], new: dict[int, dict | None]) -> np.ndarray:
     """notes(전체 음표)에서 new의 번호들을 새 자리·세기로 옮긴 소리. None이면 지운다. notes의 해당 칸도 새 값으로 바뀐다."""
     out, was = audio.copy(), list(notes)  # 처음 상태에서 한 번만 분석해 모두 뗀 다음 놓는다
-    runs = _runs(folder, track)
-    from .arrange import part_of
-    for n in (was[i] for i in new):
-        if runs and not n.get("w") and _raw(stems, track).get(PART.get(n["p"])) != Path(stems[track]) and part_of(runs, int(n["s"] * sr), 1)[0][0] is None:
-            raise ValueError("늘이거나 줄인 구간의 타격은 따로 옮길 수 없어요. 늘이기 전에 옮기거나 되돌려 주세요.")
-    for i, to in new.items():
+    if any(stuck(stems, folder, track, was[i], sr) for i in new):
+        raise ValueError("늘이거나 줄인 구간의 타격은 따로 옮길 수 없어요. 늘이기 전에 옮기거나 되돌려 주세요.")
+    from concurrent.futures import ThreadPoolExecutor
+    parts = _raw(stems, track)
+    fit = _explain(stems, folder, track, audio, sr, was) if any(not was[i].get("w") and PART.get(was[i]["p"]) in parts for i in new) else None
+    with ThreadPoolExecutor(4) as ex:
+        lifted = ex.map(lambda i: lift(stems, folder, track, audio, sr, was[i], was, fit), new)
+    for (i, to), part in zip(new.items(), lifted):
         n = was[i]
-        part = lift(stems, folder, track, audio, sr, n, was)
         _paste(out, part, _place(n, sr), -1)
         if to is None:
             continue

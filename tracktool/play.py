@@ -312,11 +312,12 @@ KEEP = "sample"  # 원래 트랙에서 뽑은 소리(음표를 새로 넣을 때
 KINDS = {k: v[0] for k, v in SYNTHS.items()} | ({k: v[0] for k, v in (FONTS | KITS).items()} if has_font() else {})
 
 
-def shown(used=()) -> list[tuple[str, dict[str, str]]]:
+def shown(used=(), own: dict[str, str] | None = None) -> list[tuple[str, dict[str, str]]]:
     """고를 수 있는 악기를 갈래로 묶은 목록 [(갈래, {악기: 화면 이름})]."""
+    mine = [("내 소리", own)] if own else []
     if not has_font():
-        return [("내장 신스", {k: v for k, v in KINDS.items() if k in SYNTHS})]
-    out = [("자주 쓰는 악기", {k: KINDS[k] for k in USUAL}), *((g, {k: KINDS[k] for k in (f"gm{i * 8 + j}" for j in range(8)) if k not in USUAL}) for i, (g, _, _) in enumerate(GM)),
+        return mine + [("내장 신스", {k: v for k, v in KINDS.items() if k in SYNTHS})]
+    out = mine + [("자주 쓰는 악기", {k: KINDS[k] for k in USUAL}), *((g, {k: KINDS[k] for k in (f"gm{i * 8 + j}" for j in range(8)) if k not in USUAL}) for i, (g, _, _) in enumerate(GM)),
            ("드럼", {k: KINDS[k] for k in KITS})]
     old = {k: KINDS[k] for k in used if k in SYNTHS}
     return out + ([("내장 신스", old)] if old else [])
@@ -338,9 +339,10 @@ def _rung(notes: list) -> list:
 _level: dict = {}
 
 
-def play_new(notes: list[tuple[float, float, int, float]], seconds: float, sr: int, kind: str) -> np.ndarray:
-    """원래 소리가 없는 새 악기 트랙을 연주한다. 악기마다 다른 녹음 크기는 고르게 맞춘다(음을 고쳐도 크기가 변하지 않게 늘 같은 값)."""
-    voice = Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr)
+def play_new(notes: list[tuple[float, float, int, float]], seconds: float, sr: int, kind: str, voice=None) -> np.ndarray:
+    """원래 소리가 없는 새 악기 트랙을 연주한다. 악기마다 다른 녹음 크기는 고르게 맞춘다(음을 고쳐도 크기가 변하지 않게 늘 같은 값).
+    voice를 주면 그 악기로(내 소리)."""
+    voice = voice or (Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr))
     kit = kind in KITS
     if (kind, sr) not in _level:
         y = [voice.tone(p, sr // 2) for p in ((36, 38) if kit else (48, 60, 72))]
@@ -363,9 +365,9 @@ def covered(notes: list[tuple[float, float, int, float]], audio: np.ndarray, sr:
     return float((on & loud).sum() / max(loud.sum(), 1))
 
 
-def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int, kind: str) -> np.ndarray:
+def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int, kind: str, voice=None) -> np.ndarray:
     """트랙 하나를 고른 악기로 다시 연주한다. 음표가 없는 시간은 원래 소리 그대로다."""
-    voice = Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr)
+    voice = voice or (Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr))
     new = perform(notes, audio.shape[1] / sr, sr, voice)[:, :audio.shape[1]]
     spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기는 음표가 있는 시간끼리 견준다
     return keep_rest(match_level(new, audio - spot), audio, notes, sr)

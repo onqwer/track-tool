@@ -742,7 +742,7 @@ def test_replay():
     app.do_note_cmd(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}))
     # 다시 열어도 남고, 원래 소리로 돌리면 처음과 같다. 원래 트랙 파일은 한 번도 바뀌지 않는다
     assert app._voices(app.do_reopen(d.name)[0]) == {"bass": "organ"}
-    both = ask(bass="pluck" if "pluck" in app.KINDS else "pad", synth="saw", drums="saw")  # 음표가 없는 드럼은 원래 소리로 둔다
+    both = ask(bass="pluck" if "pluck" in app.sounds.play.KINDS else "pad", synth="saw", drums="saw")  # 음표가 없는 드럼은 원래 소리로 둔다
     live = app._sources(st)
     assert both not in (one, plain) and live["bass"] != st["stems"]["bass"] and live["synth"] != st["stems"]["synth"] and live["drums"] == st["stems"]["drums"]
     assert ask().split("?")[0] == plain.split("?")[0] and app._sources(st) == st["stems"]
@@ -1089,7 +1089,7 @@ def test_tracks():
     app.do_midi(st, str(mid), *flat())
     a, b = [k for k in st["stems"] if k not in had]
     assert app._names(st)[a] == "멜로디" and [n[:1] + n[2:] for n in notes_of(a)] == [(round(s, 3), p, round(v, 4)) for s, _, p, v in got[0]["notes"]]
-    if app.KINDS.get("kit8"):
+    if app.sounds.play.KINDS.get("kit8"):
         assert (app._voices(st)[a], app._voices(st)[b]) == ("gm56", "kit8")
         assert loud(load_audio(app._sources(st)[b])[0], 0, 5) > .003
     do("undo")
@@ -1172,7 +1172,27 @@ def test_drum_hits():
             raise AssertionError(bad)
         except app.gr.Error:
             pass
-
+    # 소리 바꾸기(12단계): 고른 타격만 바뀌고 파일은 그대로, 되돌리거나 비우면 원래 소리 파일을 쓴다
+    kept = {k: Path(p).read_bytes() for k, p in st["stems"].items()}
+    clap = save_audio(np.stack([np.sin(np.arange(9000) * .4) * np.exp(-np.arange(9000) / 1500)] * 2).astype("f4"), SR, TMP / "내 클랩.wav", "float")
+    page = app.do_own(st, str(clap))["value"]
+    own = next(iter(app.sounds.names(d)))
+    assert "내 클랩" in page and own in page
+    mix = lambda v, b="": json.loads(app.do_mix_tracks(st, json.dumps({"dir": d.name, "key": "k", "set": {"bass": [0, 0, False, False, b, {}], "drums": [0, 0, False, False, v, {}]}})))  # noqa: E731
+    assert "error" not in mix(f"hits:38={own}") and app._voices(st) == {"drums": f"hits:38={own}"}
+    live = app._sources(st)
+    assert live["bass"] == st["stems"]["bass"] and live["drums"] != st["stems"]["drums"]
+    assert not np.array_equal(load_audio(live["drums"])[0], now())
+    assert "error" not in mix(f"hits:38={own}", own) and app._sources(st)["bass"] != st["stems"]["bass"]
+    files = app.do_export(st, 0, 0, 0, 0, 0, 1.0, app.LEVELS[1], "wav", None, 0, False, True, False, *[0, 0, False, False] * app.MAX_TRACKS)
+    assert "스네어 → 내 클랩" in str(files)
+    assert "error" not in mix("hits:38=own_000000000000") and app._voices(st) == {} and app._sources(st) == st["stems"]
+    assert {k: Path(p).read_bytes() for k, p in st["stems"].items()} == kept
+    try:
+        app.do_own(st, str(TMP / "없는 파일.wav"))
+        raise AssertionError("없는 파일")
+    except app.gr.Error:
+        pass
 
 def test_hat_kinds():
     """열린·닫힌 하이햇은 파형이 달라 따로 떼야 한다. 늘 킥·스네어와 겹쳐도 옮긴 결과가 정답과 같다. 깨진 원자료는 건너뛴다."""
