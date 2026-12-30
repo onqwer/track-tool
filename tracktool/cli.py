@@ -109,8 +109,11 @@ def main(argv=None):
         return 0
 
     if args.cmd == "mix":
+        from . import pack
         from .edit import Session, TrackSettings, EditOptions, export_all
         d = Path(args.stem_dir)
+        if (d / pack.LIST).is_file():  # 앱이 줄여 둔 작업
+            pack.wake(d.parent)
         stems = {f.stem: f for f in sorted(d.iterdir()) if f.suffix.lower() in (".wav", ".flac", ".mp3")}
         if not stems:
             print("트랙 파일이 없습니다:", d, file=sys.stderr)

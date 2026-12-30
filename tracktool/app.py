@@ -21,7 +21,7 @@ import numpy as np
 import gradio as gr  # noqa: E402
 import soundfile as sf  # noqa: E402
 
-from . import __version__, effects, loops, sections, session, sounds
+from . import __version__, effects, loops, pack, sections, session, sounds
 from .analyze import analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
@@ -54,12 +54,28 @@ MAX_TRACKS = MAX_AUTO + 1  # '나머지' 트랙까지
 OUTPUT_ROOT = Path(os.environ.get("TRACKTOOL_OUTPUT", Path.cwd() / "output"))
 
 
+def _wake(args) -> None:
+    """줄여 둔 작업(pack.py)이면 쓰기 전에 푼다."""
+    for a in args:
+        if isinstance(a, dict) and a.get("dir") and a.get("stems"):
+            pack.wake(a["dir"])
+
+
+def awake(fn):
+    @functools.wraps(fn)
+    def run(*args, **kw):
+        _wake([*args, *kw.values()])
+        return fn(*args, **kw)
+    return run
+
+
 def job(title: str):
     """작업 기록(jobs.job)에 더해, 어떤 실패든 이유를 화면에 보여 준다. 그냥 두면 Gradio는 '오류'라고만 띄운다."""
     def deco(fn):
         @functools.wraps(fn)
         def run(*args, **kw):
             try:
+                _wake([*args, *kw.values()])
                 return fn(*args, **kw)
             except gr.Error:
                 raise
@@ -248,6 +264,7 @@ def _score_view(state):
                                       {k: [v["gain"], v["pan"], v["mute"], v["solo"], sounds.usable(v["voice"], state["dir"]), v["fx"]] for k, v in session.values(state["dir"], stems).items()}, more))
 
 
+@awake
 def do_pick_track(state, name):
     """노트 왼쪽에서 고른 트랙을 '나누기'와 '곡 정보'의 대상으로도 쓴다."""
     if name not in ((state or {}).get("stems") or {}):
@@ -255,6 +272,7 @@ def do_pick_track(state, name):
     return [gr.update(value=_label(name, _names(state)))] * 3
 
 
+@awake
 def do_show_score(state):
     return _score_view(state)
 
@@ -292,6 +310,7 @@ def _remember(state, value) -> None:
                                        "fx": v[5] if len(v) > 5 else kept[k]["fx"]} for k, v in value.items()})
 
 
+@awake
 def do_save(state, ask):
     """조절값이 바뀔 때마다 저장한다. op가 undo·redo면 마지막 설정 변경을 되돌린 값을 돌려준다."""
     try:
@@ -373,6 +392,7 @@ def _shape(state) -> dict:
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
+@awake
 def do_mix_tracks(state, ask):
     """지금 볼륨·좌우·끄기·이것만 설정대로 섞은 듣기용 파일을 만들어 준다."""
     try:
@@ -434,6 +454,7 @@ def _db(a) -> float:
     return round(float(20 * np.log10(np.abs(a).max(initial=0) + 1e-6)), 1)
 
 
+@awake
 def do_auto_score(state, progress=gr.Progress()):
     """곡을 열면 이어서 노트를 만든다. 음표 기능을 설치하지 않았거나 실패하면 파형만 보여 준다."""
     if not (state or {}).get("stems"):
@@ -448,6 +469,7 @@ def do_auto_score(state, progress=gr.Progress()):
 PRESETS = ["자동 (추천)", "보컬 / 반주", "보컬 · 드럼 · 베이스 / 나머지", "드럼을 낱개로"]
 
 
+@awake
 def do_preset(state, preset):
     """프리셋에 맞게 '따로 둘 트랙' 체크를 바꾼다. 곡에 없는 악기는 빠진다."""
     if not state or not state.get("raw"):
@@ -649,6 +671,7 @@ def _tracks_changed(state):
     return _after_load(state) + _plan_updates(state)
 
 
+@awake
 def do_merge(state, ask, *controls):
     """트랙 단위 명령(TRACK_OPS). ask: {"op", "names": [트랙], "value": 이름이나 색, "dir", "rev"}"""
     if not state or not state.get("stems"):
@@ -781,6 +804,7 @@ def do_own(state, file):
 _note_lock = threading.Lock()  # 두 기기가 같은 파일을 한꺼번에 고치지 않게
 
 
+@awake
 def do_note_cmd(state, ask):
     """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
@@ -960,7 +984,7 @@ def recent_jobs(limit: int = 20) -> list[str]:
     """output 폴더에 남아 있는 분리 결과의 폴더 이름, 최신순."""
     if not OUTPUT_ROOT.is_dir():
         return []
-    dirs = [d for d in OUTPUT_ROOT.iterdir() if d.is_dir() and any((d / "stems").glob("*.wav"))]
+    dirs = [d for d in OUTPUT_ROOT.iterdir() if d.is_dir() and (pack.is_packed(d) or any((d / "stems").glob("*.wav")))]
     return [d.name for d in sorted(dirs, key=lambda d: d.stat().st_mtime, reverse=True)[:limit]]
 
 
@@ -987,6 +1011,7 @@ def do_reopen(name, src_path=None):
     if not name or name not in recent_jobs():
         raise gr.Error("다시 열 작업이 없어요. 페이지를 새로고침한 뒤 골라 주세요.")
     d = OUTPUT_ROOT / name
+    pack.wake(d)
     order = list(STEM_KO)
     base = lambda f: SPLIT_NAME.sub("", f.stem)  # noqa: E731  synth-1 → synth
     role = lambda f: next((i for i, r in enumerate(ROLE_KO) if f.stem.endswith("-" + r)), -1)  # noqa: E731
@@ -1049,6 +1074,7 @@ def do_ai_status():
     return f"🟢 로컬 AI 준비됨 ({OLLAMA_MODEL})"
 
 
+@awake
 def do_ai_apply(state, plan):
     if not plan:
         raise gr.Error("먼저 'AI로 해석'을 눌러 주세요.")
@@ -1699,5 +1725,6 @@ def build() -> gr.Blocks:
 def launch(port: int = 7860, inbrowser: bool = True):
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=effects.warm, daemon=True).start()
+    pack.keep_small(OUTPUT_ROOT)
     build().queue().launch(server_name="127.0.0.1", server_port=port, inbrowser=inbrowser,
                            allowed_paths=[str(OUTPUT_ROOT)], css=CSS, head=HEAD, favicon_path=str(ICON), pwa=True)
