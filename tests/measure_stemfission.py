@@ -1,11 +1,14 @@
 """Stem Fission 출력을 저장한다(그래픽카드용). 방법을 고르는 짝수 25곡만 다룬다.
-python run_sf.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <조각 겹침 1|2|4> <되풀이 1|3>
+python run_sf.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <조각 겹침 1|2|4> <되풀이 1|3> [v1-Large|v1-Small] [bfloat16|float16]
+RTX 20 계열은 bfloat16이 매우 느리니 float16을 쓴다(짝수 25곡 평균 차이 0.01dB 안).
 가중치 파일은 이름 끝 8자리가 SHA-256 앞자리다. 여기서 확인한다."""
 import hashlib, json, subprocess, sys, time
 from pathlib import Path
 import numpy as np, torch, imageio_ffmpeg
 src, wdir, data, out, overlap, passes = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
 sys.path.insert(0, src)
+MODEL = sys.argv[7] if len(sys.argv) > 7 else 'v1-Large'
+DTYPE = getattr(torch, sys.argv[8] if len(sys.argv) > 8 else 'bfloat16')
 import torch.nn.functional as F
 import stem_fission.separator as SP
 from stem_fission.pipeline import StemSeparator
@@ -25,7 +28,7 @@ SP.SpectralAttention.forward = fwd
 _tb = SP.TransformerBlock.forward
 SP.TransformerBlock.forward = lambda self, x, rot: torch.cat([_tb(self, z, rot) for z in x.split(64, 0)], 0)
 
-for f in wdir.glob('stem-fission-v1-Large-*.pt'):
+for f in wdir.glob(f'stem-fission-{MODEL}-*.pt'):
     h = hashlib.sha256(f.read_bytes()).hexdigest()[:8]
     assert f.stem.endswith(h), f'깨진 파일 {f}'
 
@@ -39,7 +42,7 @@ def stems(p):
     return {a: x[:, :m].copy() for a, x in g.items()}
 sdr = lambda a, b: float(10 * np.log10((a ** 2).sum() / (((a - b) ** 2).sum() + 1e-9) + 1e-9))
 
-S = StemSeparator.from_pretrained('v1-Large', quality='highest', weights_dir=str(wdir), dtype=torch.bfloat16)
+S = StemSeparator.from_pretrained(MODEL, quality='highest', weights_dir=str(wdir), dtype=DTYPE)
 S.overlap, S.passes = overlap, passes
 out.mkdir(parents=True, exist_ok=True)
 rows = []
