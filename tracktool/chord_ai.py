@@ -109,6 +109,39 @@ def tidy(rows: list) -> list[dict]:
     return [c for c in out if c["end"] > c["start"]]
 
 
+def key_name(name: str) -> str | None:
+    """모델의 조 이름 "A:minor"·"Bb:maj" → notation.parse_key가 읽는 "A minor"·"Bb major". 조 없음(N)이나 모르는 이름은 None"""
+    m = re.fullmatch(r"([A-G](?:#|b)?)(?::(.*))?", name.strip())
+    if not m:
+        return None
+    mode = (m[2] or "maj").lower()
+    if mode.startswith("min"):
+        return f"{m[1]} minor"
+    return f"{m[1]} major" if mode.startswith("maj") else None
+
+
+def keys(rows: list) -> list[dict]:
+    """모델의 조 줄 → [{s, e, n}] (이어진 같은 조는 하나로)."""
+    out: list[dict] = []
+    for s, e, name in rows:
+        n = key_name(name)
+        if n is None or e - s < 0.02:
+            continue
+        if out and s - out[-1]["e"] < 0.02 and out[-1]["n"] == n:
+            out[-1]["e"] = round(e, 3)
+        else:
+            out.append({"s": round(max(s, out[-1]["e"]) if out else s, 3), "e": round(e, 3), "n": n})
+    return [k for k in out if k["e"] > k["s"]]
+
+
+def main_key(spans: list[dict]) -> str | None:
+    """곡 전체의 조: 시간의 합이 가장 긴 조. 같으면 먼저 나온 조."""
+    total: dict[str, float] = {}
+    for k in spans:
+        total[k["n"]] = total.get(k["n"], 0.0) + k["e"] - k["s"]
+    return max(total, key=total.get) if total else None
+
+
 def resample(y: np.ndarray, sr: int) -> np.ndarray:
     """모델이 배울 때와 같은 방법으로 24kHz로 바꾼다. librosa로 바꾸면 한 곡에서 박이 97 → 83%, 화음 밑음이 98 → 94%로 떨어졌다."""
     import torch
@@ -118,14 +151,21 @@ def resample(y: np.ndarray, sr: int) -> np.ndarray:
 
 def find(y: np.ndarray, sr: int, progress: Callable[[float], None] | None = None, model=None) -> list[dict]:
     """곡(모노)의 화음 [{start, end, root, shape}]. 쓸 수 없으면 ChordsUnavailable."""
+    return hear(y, sr, progress, model)["chords"]
+
+
+def hear(y: np.ndarray, sr: int, progress: Callable[[float], None] | None = None, model=None) -> dict:
+    """곡(모노)의 {chords: [{start, end, root, shape}], keys: [{s, e, n}]}. 조는 모델이 화음과 함께 듣고 낸 것을 버리지 않고 쓴다.
+    쓸 수 없으면 ChordsUnavailable."""
     import torch
     if len(y) < sr or np.abs(y).max() < 1e-4:
-        return []
+        return {"chords": [], "keys": []}
     for device in ("auto", "cpu"):
         m = None
         try:
             m = model or load(device)
-            return tidy(listen(m, resample(y, sr), progress)["chord"])
+            got = listen(m, resample(y, sr), progress)
+            return {"chords": tidy(got["chord"]), "keys": keys(got["key"])}
         except torch.cuda.OutOfMemoryError:  # 다른 프로그램이 그래픽카드를 쓰는 중이면 느려도 CPU로 듣는다
             if device == "cpu" or model:
                 raise ChordsUnavailable("그래픽카드 메모리가 부족해 화음 모델을 쓰지 못했습니다.") from None
@@ -138,4 +178,4 @@ def find(y: np.ndarray, sr: int, progress: Callable[[float], None] | None = None
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-    return []
+    return {"chords": [], "keys": []}
