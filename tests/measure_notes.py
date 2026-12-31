@@ -7,6 +7,8 @@
   python measure_notes.py score 작업폴더                                                                    (앱의 파이썬)
   python measure_notes.py told  작업폴더 <모델 safetensors 경로> [float16|float32]  (악기 이름을 알려 주고 다시 돌림. 앱은 트랙의 악기를 아니 쓸 수 있다)
   python measure_notes.py mix   작업폴더                                          (둘을 합치는 방법들을 견줌. 고르는 값은 재는 곡을 뺀 나머지로 정한다)
+list와 voice 끝에 '확인'을 붙이면 고르는 데 쓰지 않은 다음 곡들(GuitarSet 21~40번째, BabySlakh 뒤 10곡, vocadito 뒤 20곡)로 만든다.
+확인용은 방법(RULE)을 정한 뒤 새 작업폴더에서 한 번만 쓴다.
 고르는 법: GuitarSet은 이름의 SHA-256 순서로 앞 20곡(각 처음 30초), BabySlakh는 앞 10곡에서 처음 60초에 음이 많은 악기 셋(드럼 제외).
 MuScriptor는 악기를 알려 주지 않고 돌린다. 공식 설명대로 모든 음이 똑같이 늦을 수 있어(약 25ms까지) 원래 값과, 정답을 쓰지 않고는
 알 수 없는 '늦음을 뺀 값'을 따로 적는다. 뒤의 값은 참고일 뿐이다."""
@@ -20,7 +22,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-first = lambda names, k: sorted(names, key=lambda n: hashlib.sha256(n.encode()).hexdigest())[:k]  # noqa: E731
+LATE = sys.argv[-1] == "확인"
+first = lambda names, k: sorted(names, key=lambda n: hashlib.sha256(n.encode()).hexdigest())[k * LATE:k * (1 + LATE)]  # noqa: E731
+# 고르는 곡 70개로 정한 규칙(2027-01-01). 적지 않은 악기는 '둘 이상 들음(M)'을 쓴다.
+RULE = {"Bass": "M 시작+앱 끝", "Brass": "M악기", "Strings": "M악기", "Synth Pad": "M악기"}
 
 
 def items(work: Path):
@@ -199,6 +204,9 @@ def mix(work: Path):
             # 셋 가운데 둘 이상이 들은 음: 앱이 버린 Basic Pitch 음을 MuScriptor가 함께 들었으면 살린다
             sure = [bp[i] if i is not None else None for i in pair(m, bp)]
             r[f"둘 이상 들음({tag})"] = [y for y in sure if y] + [app[i] for i, k in enumerate(pair(app, [y for y in sure if y])) if k is None]
+        rule = next((v for k, v in RULE.items() if k in x["group"]), "둘 이상 들음(M)")
+        if rule in r:
+            r["정한 규칙"] = r[rule]
         table[n] = {k: (f1(true, v)[2], f1(true, v, True)[2]) for k, v in r.items()}
     names = list(dict.fromkeys(k for t in table.values() for k in t))
     group = {x["name"]: x["group"] for x in todo}
@@ -226,7 +234,7 @@ def mix(work: Path):
     for x in todo:
         if table[x["name"]]["앱"][0] < .3 or "Strings" in x["group"] or "Pad" in x["group"]:
             bp = out[x["name"]]["Basic Pitch만"]
-            c = max(((f1([[a + t, b + t, p + k] for a, b, p in x["notes"]], bp)[0:3][2], round(float(t), 2), k) for t in np.arange(-.1, .51, .05) for k in (-24, -12, 0, 12)), key=lambda c: c[0])
+            c = max(((f1([[a + t + 1, b + t + 1, p + k] for a, b, p in x["notes"]], [[a + 1, b + 1, p] for a, b, p in bp])[2], round(float(t), 2), k) for t in np.arange(-.1, .51, .05) for k in (-24, -12, 0, 12)), key=lambda c: c[0])
             print(f"  {x['name']} {x['group']}: 지금 {100 * f1(x['notes'], bp)[2]:.0f}, 가장 높은 곳 {100 * c[0]:.0f} (시간 {c[1]:+.2f}초, 음높이 {c[2]:+d}), 정답 {len(x['notes'])}음, 찾은 것 {len(bp)}음")
 
 
@@ -272,5 +280,5 @@ def score(work: Path):
 
 if __name__ == "__main__":
     what, work, *rest = sys.argv[1:]
-    {"list": lambda: make_list(Path(work), *map(Path, rest)), "voice": lambda: add_voice(Path(work), Path(rest[0])), "app": lambda: run_app(Path(work)),
+    {"list": lambda: make_list(Path(work), *map(Path, rest[:3])), "voice": lambda: add_voice(Path(work), Path(rest[0])), "app": lambda: run_app(Path(work)),
      "mus": lambda: run_mus(Path(work), *rest), "told": lambda: run_told(Path(work), *rest), "mix": lambda: mix(Path(work)), "score": lambda: score(Path(work))}[what]()
