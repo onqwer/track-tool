@@ -7,6 +7,19 @@
 
 ---
 
+## 2027-01-01 06:50 KST — 남은 단계(16·19·20·27) 레퍼런스, 대기 PR 10개 합친 판 다시 시험
+
+- **레퍼런스**(이것으로 14~27단계 모두 한 번씩 봄): 대부분 앱 안에서 만드는 일이라 바깥 소스가 필요한 칸만 적음.
+  - F02 CLAP: 규격 MIT. F10 ARA 2: Celemony ARA SDK Apache-2.0(GPLv3에도 넣을 수 있음).
+  - F20 MIDI 2.0: Windows MIDI Services(Windows 11 25H2부터 들어 있음, SDK는 WinRT라 파이썬에서는 다리가 필요).
+  - D19 멀리 있는 사람과 녹음: SonoBus(GPLv3, Windows VST 플러그인 있음)를 F01로 걸면 됨.
+  - 자세한 표: docs/cloud/refs-stage16-19-20-27.md
+- **합친 판 시험**: main 31e4968 + #22(params 고친 판)·#27·#28·#29·#31·#32·#33·#34·#38·`cloud/q3-short-song`.
+  - 자동으로 합쳐짐: #22, #27, #28, #31. 나머지는 `THIRD_PARTY.md`와 `test.bat` 둘째 목록에서만 충돌, 양쪽을 모두 남겨 풀림.
+  - 시험 36개(test.bat 전부 + test_key·test_harmony·test_meter): 32개 통과. 실패 4개는 모두 이 환경 탓으로 전과 같음(test_pack·test_attack basic_pitch 없음, test_auto_fetch yt-dlp 없음, test_app 2개 root로 돌아서).
+  - 다 합친 test.bat 둘째 목록: `... test_qa_0221 test_pb test_tidy test_notation test_staff test_attack test_chord_ai test_parity_board test_staff_range test_recur test_prior test_measure_drums test_qa_0230`
+- **PC가 할 일**: 없음(병합은 사용자 몫).
+
 ## 2027-01-01 05:40 KST — MIDI 편집·연주자·루프(17·22·24단계) 빈 칸 레퍼런스
 
 - main 31e4968 그대로라 품질검사는 건너뜀.
