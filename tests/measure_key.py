@@ -141,7 +141,7 @@ def local_truth(song):
     return [x[0] if len(set(x)) == 1 else None for x in zip(*per)]
 
 
-def load(path, split):
+def load(path, split, need_global=True):
     cache = Path(tempfile.gettempdir()) / "tracktool_wir.jsonl"
     if not cache.exists():
         folders = sorted({os.path.dirname(f) for f in glob.glob(f"{path}/Corpus/**/analysis*.txt", recursive=True)})
@@ -161,11 +161,12 @@ def load(path, split):
         if side[work(r["id"])] != split:
             continue
         first = {(a[0][1], a[0][2]) for a in r["keys"].values()}
-        if len(first) != 1:
+        if len(first) != 1 and need_global:
             continue
+        first = first or {None}
         out.append({"id": r["id"], "notes": [{"t": "piano", "s": a * Q, "e": b * Q, "p": p, "v": .8} for a, b, p in r["notes"]],
                     "beats": list(np.arange(int(np.ceil(r["end"])) + 2) * Q), "bar": int(round(r["downbeat"])) % max(r["meter"], 1),
-                    "meter": r["meter"], "global": first.pop(), "anns": list(r["keys"].values()), "end": r["end"]})
+                    "meter": r["meter"], "chords": r.get("chords") or {}, "global": first.pop(), "anns": list(r["keys"].values()), "end": r["end"]})
     return out
 
 
