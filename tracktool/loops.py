@@ -32,6 +32,7 @@ SPAN = (0.55, 2.0)        # 늘이거나 줄일 수 있는 배율(이조 포함)
 ONGRID = 0.012            # 16분·셋잇단 칸에서 이만큼(초) 안이면 칸 위의 타점
 GAP = flex.LEAD + flex.HEAD + 0.004   # 고른 타점 사이의 가장 짧은 간격(초)
 FLATS = {"Db": 1, "Eb": 3, "Gb": 6, "Ab": 8, "Bb": 10}
+SHORT = 0.3               # 이보다 짧으면(초) 빠르기를 잴 수 없다
 DRUM_WORDS = ("drum", "beat", "perc", "kick", "snare", "hat", "break", "드럼", "비트", "타악")
 
 
@@ -170,6 +171,8 @@ def measure(x: np.ndarray, sr: int, meter: int = 4, name: str | None = None, dru
             song_bpm: float | None = None) -> dict:
     """루프 재기. x는 (채널, 샘플) 또는 (샘플,). name은 파일 이름(빠르기·드럼 낱말을 읽는다), song_bpm은 넣을 곡의 빠르기.
     반환: bpm, bars, beats(한 바퀴의 박 수), seconds, key(예 "A minor"), root, mode, drum, harmonic, scores."""
+    if np.asarray(x).shape[-1] < SHORT * sr:
+        raise ValueError(f"루프가 너무 짧아요. {SHORT}초보다 길어야 해요.")
     y = _mono(x, sr)
     bpm, bars, scores = find_tempo(y, meter, name=name, song_bpm=song_bpm)
     share = harmonic_share(y)

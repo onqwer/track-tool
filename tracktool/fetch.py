@@ -7,10 +7,13 @@
 """
 from __future__ import annotations
 
+import filecmp
 import http.client
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -77,11 +80,32 @@ def _safe(name: str) -> str:
     return name + "_" if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I) else name
 
 
+_place = threading.Lock()
+
+
+def _settle(wav: Path, out_dir: Path, title: str) -> Path:
+    """받은 파일을 out_dir에 놓는다. 제목이 같은 다른 곡이 있으면 '제목 (2)'로 둔다: 앞 곡은 열린 작업의 원본일 수 있다."""
+    with _place:
+        for i in range(1, 10000):
+            to = out_dir / f"{title}{f' ({i})' if i > 1 else ''}.wav"
+            if not to.exists():
+                return Path(shutil.move(wav, to))
+            if filecmp.cmp(wav, to, shallow=False):  # 같은 곡을 다시 받았다
+                return to
+    raise FetchError("같은 제목의 곡이 너무 많아요. output/downloads 폴더를 정리해 주세요.")
+
+
 def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None) -> tuple[Path, str]:
-    """링크의 음원을 out_dir에 WAV로 받아 (경로, 제목)을 돌려준다."""
+    """링크의 음원을 out_dir에 WAV로 받아 (경로, 제목)을 돌려준다. 이미 있는 파일은 덮지 않는다."""
     url = check_url(url)
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    home = Path(out_dir)
+    home.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="_", dir=home, ignore_cleanup_errors=True) as tmp:
+        wav, title = _download(url, Path(tmp), max_minutes, progress)
+        return _settle(wav, home, title), title
+
+
+def _download(url: str, out_dir: Path, max_minutes: float, progress) -> tuple[Path, str]:
     report = progress or (lambda f, m: None)
     path = urllib.parse.urlparse(url).path.lower()
 

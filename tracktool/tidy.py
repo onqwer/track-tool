@@ -188,7 +188,8 @@ def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength:
        "beats": 음표로 고친 박 시각, "feel": 마디마다 {"bar", "start", "grid": "16"|"3"|"swing", "swing"},
        "stats": {"moved", "left"(확신이 없어 둔 음), "joined", "trimmed", "gathered", "clash"(한 음씩 트랙에서 MINLEN 안에 붙은 두 음, 그대로 둠)}}"""
     strength = min(max(float(strength), 0.0), 1.0)
-    out = [dict(n) for n in notes]
+    out = [dict(n) for n in notes if np.isfinite([n["s"], n["e"]]).all()]  # 시각이 숫자가 아닌 음은 놓을 자리가 없다
+    beats = [b for b in beats if np.isfinite(b)]
     stats = dict(moved=0, left=0, joined=0, trimmed=0, gathered=0, clash=0)
     if strength == 0 or len(beats) < 2 or not out:
         return {"notes": out, "beats": list(beats), "feel": [], "stats": stats}
