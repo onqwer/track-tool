@@ -11,6 +11,7 @@ import numpy as np
 STEP = 0.005      # 음높이를 재는 간격(초)
 REACH = 4.5       # 음표의 높이에서 이만큼(반음) 안에서만 찾는다: 옥타브를 틀리지 않게
 VOICED = 0.6      # 한 주기 뒤의 자기와 이만큼 닮아야 음높이가 있는 소리로 본다
+HIGH = 311.0      # hybrid에서 Rubber Band로 넘기는 높은 음의 아래 끝(Hz, MIDI 63). 합성 모음 59와 67 사이에서 고른 값
 GRAIN = 50        # 조각의 속도로 바꾸는 높이의 한도(센트). 가장 가까운 반음으로 맞추는 교정은 모두 이 안이다
 UP = 4            # 원본을 이만큼 촘촘하게 늘린 뒤 그 사이는 곧은 선으로 읽는다
 EDGE = 0.012      # 고친 곳과 원본을 잇는 시간(초)
@@ -78,7 +79,21 @@ def _marks(x: np.ndarray, sr: int, f: np.ndarray, like: np.ndarray) -> tuple[np.
 
 
 def shift_pitch(x: np.ndarray, sr: int, ratio, f: np.ndarray, like: np.ndarray) -> np.ndarray:
-    """(채널, 샘플)의 높이를 ratio(STEP마다의 배율)만큼 바꾼다. 길이는 그대로. ratio가 1인 곳과 숨소리는 그대로다."""
+    """(채널, 샘플)의 높이를 ratio(STEP마다의 배율)만큼 바꾼다. 길이는 그대로. ratio가 1인 곳과 숨소리는 그대로다.
+    선택 경로(환경 변수 TRACKTOOL_PITCH, pedalboard가 있을 때만): rubberband = 늘 Rubber Band R3(음색 지킴, pb.shift_pitch).
+    hybrid = 높은 음(가운데 높이 HIGH Hz 위)을 GRAIN센트 넘게 고르게 옮길 때(떨림 펴기가 아닐 때)만 Rubber Band, 나머지는 아래 PSOLA.
+      합성 모음 견주기(tests/test_pb.py): 그 경우 배음 세기 차가 PSOLA보다 작고, 낮은 음·50센트 안·떨림 펴기는 PSOLA가 낫다."""
+    import os
+    mode = os.environ.get("TRACKTOOL_PITCH")
+    if mode in ("rubberband", "hybrid"):
+        from . import pb
+        c = 1200 * np.log2(np.maximum(np.asarray(ratio, float), 1e-3))
+        moved = c[np.abs(c) > 1]
+        voiced = np.asarray(f, float)[np.asarray(f, float) > 0]
+        high = len(voiced) and np.median(voiced) > HIGH
+        even = len(moved) and np.abs(moved).max() > GRAIN + 1 and np.ptp(moved) < 20 and high
+        if pb.available() and (mode == "rubberband" or even):
+            return pb.shift_pitch(x, sr, ratio)
     from scipy.signal import resample_poly
     mono, n = x.mean(0), x.shape[1]
     marks, ok = _marks(mono, sr, f, like)
