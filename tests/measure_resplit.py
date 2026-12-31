@@ -4,6 +4,11 @@ python measure_resplit.py other <처음 결과 폴더> <저장 폴더> <bs-rofor
 python measure_resplit.py mega  <처음 결과 폴더> <저장 폴더>   (앱이 이미 쓰는 Mega 53 모델로 다시 나눔. 앱의 파이썬으로 실행)
 python measure_resplit.py score <정답 폴더> <처음 결과 폴더> <저장 폴더>
 python measure_resplit.py two   <정답 폴더> <처음 결과 폴더> <저장 폴더 가> <저장 폴더 나>   (두 모델이 함께 옮기라고 한 것만 옮김)
+확인(방법을 정한 뒤 한 번만):
+python measure_resplit.py cut   <MUSDB18-HQ test 폴더> <정답 폴더>   (홀수 곡의 한가운데부터 20초. 23번은 다른 일에 남겨 둔 곡이라 뺀다)
+python measure_resplit.py first <stem-fission 소스> <가중치 폴더> <정답 폴더> <처음 결과 폴더> <겹침> <dtype>   (큰 모델)
+   그다음 split(v1-Small, 겹침 2), mega, two. 보는 줄은 하나뿐이다: '드럼은 가, 그 밖은 둘 다'(가=작은 모델, 나=Mega 53).
+   합격: 네 트랙을 평균한 차이의 95% 아래끝이 0보다 크고, 어느 트랙도 평균이 0.1dB 넘게 떨어지지 않는다. 결과를 보고 규칙을 바꾸지 않는다.
 처음 결과와 정답은 곡마다 d·v·b·o가 든 npz다. 짝수 25곡(고르기용)만 쓴다. 어느 방법이든 네 트랙의 합은 원곡 그대로다.
   모두 옮김  : 트랙 = 네 트랙에서 나온 그 악기 조각을 모두 더한 것
   더하기만   : 드럼·보컬·베이스 = 처음 트랙 전체 + 다른 트랙에서 나온 그 악기 조각, 나머지 = 원곡 - 셋
@@ -20,11 +25,45 @@ KEYS, SR, STEP, GATES = "dvbo", 44100, 22050, (0, -3, -6, -10, -15, -20, -30)
 PAIRS = [(s, t) for s in KEYS for t in KEYS if s != t]
 
 
+def mine(p: Path) -> bool:
+    """고르기에는 짝수 곡만 쓴다. 확인용으로 따로 만든 파일(이름이 확인_으로 시작)은 그대로 쓴다."""
+    return p.stem.startswith("확인_") or not p.stem.startswith("train") and int(p.stem.split("_")[-1]) % 2 == 0
+
+
+def cut(data, out):
+    import soundfile as sf
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for i, d in enumerate(sorted(p for p in Path(data).iterdir() if p.is_dir())):
+        if i % 2 == 0 or i == 23:
+            continue
+        n = sf.info(d / "drums.wav").frames
+        at = min(n // 2, max(n - 20 * SR, 0))
+        T = {k: sf.read(d / f"{f}.wav", start=at, frames=20 * SR, dtype="float32", always_2d=True)[0].T
+             for k, f in (("d", "drums"), ("v", "vocals"), ("b", "bass"), ("o", "other"))}
+        np.savez(Path(out) / f"확인_{i:02d}.npz", mix=sum(T.values()), **T)
+        print(i, d.name, round(at / SR, 1), "초부터", flush=True)
+
+
 def sdr(a, b):
     return float(10 * np.log10((a ** 2).sum() / (((a - b) ** 2).sum() + 1e-9) + 1e-9))
 
 
-def split(src, wdir, first, out, model, overlap, dtype):
+def large(src, wdir, true_dir, out, overlap, dtype):
+    S, torch = load_model(src, wdir, "v1-Large", overlap, dtype)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for p in sorted(Path(true_dir).glob("*.npz")):
+        to, t = Path(out) / p.name, time.time()
+        if not mine(p) or to.exists():
+            continue
+        x = np.load(p)["mix"].astype(np.float32)
+        n, e = x.shape[1], 5 * SR
+        y = S.separate(torch.from_numpy(np.concatenate([x[:, :e][:, ::-1], x, x[:, -e:][:, ::-1]], 1).copy()), SR)
+        y = {k[0]: v.numpy()[:, e:e + n] for k, v in y.items()}
+        np.savez(to, d=y["d"], v=y["v"], b=y["b"], o=x - y["d"] - y["v"] - y["b"])
+        print(p.stem, round(time.time() - t, 1), "초", flush=True)
+
+
+def load_model(src, wdir, model, overlap, dtype):
     sys.path.insert(0, src)
     import stem_fission.separator as SP
     import torch
@@ -49,16 +88,21 @@ def split(src, wdir, first, out, model, overlap, dtype):
     S.overlap = int(overlap)
     if model == "v1-Small":
         S.passes = 1
+    return S, torch
+
+
+def split(src, wdir, first, out, model, overlap, dtype):
+    S, torch = load_model(src, wdir, model, overlap, dtype)
     Path(out).mkdir(parents=True, exist_ok=True)
     for p in sorted(Path(first).glob("*.npz")):
-        i, to = p.stem.split("_")[-1], Path(out) / p.name
-        if p.stem.startswith("train") or int(i) % 2 or to.exists():
+        to = Path(out) / p.name
+        if not mine(p) or to.exists():
             continue
         one, got, t = np.load(p), {}, time.time()
         for s in KEYS:
             x = one[s].astype(np.float32)
             n = x.shape[1]
-            e = SR // 2 if S.overlap == 1 else n  # 겹치지 않을 때는 8초 한 조각에 맞춘다
+            e = SR // 2 if S.overlap == 1 else min(n, 8 * SR)  # 겹치지 않을 때는 8초 한 조각에 맞춘다
             y = S.separate(torch.from_numpy(np.concatenate([x[:, :e][:, ::-1], x, x[:, -e:][:, ::-1]], 1).copy()), SR)
             y = {k[0]: v.numpy()[:, e:e + n] for k, v in y.items()}
             y["o"] = x - y["d"] - y["v"] - y["b"]
@@ -73,7 +117,7 @@ def other(first, out, *model):
     Path(out).mkdir(parents=True, exist_ok=True)
     for p in sorted(Path(first).glob("*.npz")):
         to, t, got = Path(out) / p.name, time.time(), {}
-        if p.stem.startswith("train") or int(p.stem.split("_")[-1]) % 2 or to.exists():
+        if not mine(p) or to.exists():
             continue
         one = np.load(p)
         for s in KEYS:
@@ -95,7 +139,7 @@ def mega(first, out):
     Path(out).mkdir(parents=True, exist_ok=True)
     for p in sorted(Path(first).glob("*.npz")):
         to, t, got = Path(out) / p.name, time.time(), {}
-        if p.stem.startswith("train") or int(p.stem.split("_")[-1]) % 2 or to.exists():
+        if not mine(p) or to.exists():
             continue
         one = np.load(p)
         for s in KEYS:
@@ -232,9 +276,13 @@ def two(true_dir, first, one_dir, two_dir):
         d = x - base
         lo, hi = np.percentile(d[pick].mean(1), [2.5, 97.5], axis=0)
         print(f"{m:18s}", x.mean(0).round(2), "  ".join(f"{d[:, j].mean():+.2f}[{lo[j]:+.2f}~{hi[j]:+.2f}] {(d[:, j] < -.1).sum()}곡 {d[:, j].min():+.1f}" for j in range(4)))
+    for m in methods[1:]:
+        d = np.array([np.mean(rows[n, m]) - np.mean(rows[n, "처음"]) for n in kept])
+        lo, hi = np.percentile(d[pick].mean(1), [2.5, 97.5])
+        print(f"네 트랙 평균의 차이 {m:18s} {d.mean():+.2f} [95% {lo:+.2f} ~ {hi:+.2f}] 나빠진 곡 {(d < -.1).sum()}")
     for n in kept:
         print(n, *[f"{m} {np.round(rows[n, m], 1)}" for m in methods if m != "둘의 평균"])
 
 
 if __name__ == "__main__":
-    {"split": split, "other": other, "mega": mega, "two": two, "score": score}[sys.argv[1]](*sys.argv[2:])
+    {"cut": cut, "first": large, "split": split, "other": other, "mega": mega, "two": two, "score": score}[sys.argv[1]](*sys.argv[2:])
