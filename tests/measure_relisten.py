@@ -1,5 +1,5 @@
 """Stem Fission 큰 모델로 다시 듣기를 잰다(그래픽카드용, 짝수 25곡만). measure_stemfission.py의 결과에서 시작한다.
-python measure_relisten.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <겹침 1|2|4> <처음 결과 폴더> <방법 more|clean>
+python measure_relisten.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <겹침 1|2|4> <처음 결과 폴더> <방법 more|clean> [bfloat16|float16]
 more : 되풀이를 3번에서 6번으로 늘린다.
 clean: 이미 찾은 다른 트랙을 원곡에서 빼고 다시 듣는다. 드럼과 베이스는 보컬을 뺀 소리에서, 보컬은 드럼과 베이스를 뺀 소리에서.
        CUT만큼만 뺀다(앱의 다시 듣기와 같은 0.8. 여기서 고르지 않은 값이다)."""
@@ -41,8 +41,9 @@ def stems(p):
     return {a: x[:, :m].copy() for a, x in g.items()}
 sdr = lambda a, b: float(10 * np.log10((a ** 2).sum() / (((a - b) ** 2).sum() + 1e-9) + 1e-9))
 
+DTYPE = getattr(torch, sys.argv[8] if len(sys.argv) > 8 else 'bfloat16')
 CUT = 0.8
-S = StemSeparator.from_pretrained('v1-Large', quality='highest', weights_dir=str(wdir), dtype=torch.bfloat16)
+S = StemSeparator.from_pretrained('v1-Large', quality='highest', weights_dir=str(wdir), dtype=DTYPE)
 S.overlap, S.residual = overlap, None
 S.passes = 6 if how == 'more' else 3
 seps, NAME = dict(S.separators), {'v': 'vocals', 'd': 'drums', 'b': 'bass'}
