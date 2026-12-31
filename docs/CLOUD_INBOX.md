@@ -7,6 +7,18 @@
 
 ---
 
+## 2027-01-01 01:30 KST — main 27d94c2(계획서 13~28단계) 점검, 새 기능 레퍼런스
+
+- CLOUD_TASKS.md에 N1 다음 일감이 없어 PR 없이 점검·조사했다. PR #38(N1)은 열려 있고 충돌 없음.
+- **점검**: features.csv 387줄·9칸·번호 겹침 없음, 단계별 기능 수가 계획서 표와 같음, 계획서가 부르는 번호가 모두 있음, test_parity_board 통과. **어긋남 1건**: 계획서 "없음 290"인데 csv는 없음 289 + 막힘 1(M13).
+- **새 기능 레퍼런스**(csv에 이미 있는 이름은 뺌):
+  - J15 음높이 곡선: RMVPE(깨끗한 보컬 RPA 97.3%, 0dB 잡음에서 93.6%). 10센트 기준은 따로 재야 함.
+  - J15 페달: Kong 외(켬·끔 F1 0.937), 반 페달은 Pedal depth 2025(4단계 F1 0.686, 합성 자료).
+  - J16 악기: 섞인 소리 분류는 악기 하나하나 F1 0.45라 99%와 멀다. 나눈 트랙 하나에 악기 하나라는 조건을 쓰는 csv의 방법이 맞다.
+  - H33 견주기: Sync Toolbox(MIT, pip)로 시각을 맞춘 뒤 음·타이밍·곡선을 따로 재기.
+- 자세한 표와 출처: docs/cloud/refs-plan13-28.md
+- **PC가 할 일**: 없음(계획서 숫자 하나만 확인).
+
 ## 2027-01-01 00:45 KST — N1 드럼 타점 채점 도구: PR #38
 
 - **PR #38** (`cloud/n1-drum-score`): `tests/measure_drums.py`, `tests/test_measure_drums.py`, test.bat에 test_measure_drums. `drums.py`는 고치지 않음.
