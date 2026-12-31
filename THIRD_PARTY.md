@@ -26,6 +26,8 @@ SOFTWARE.
 # 따로 받아 쓰는 것 (이 저장소에는 들어 있지 않음)
 
 - MuseScore_General.sf3 (S. Christian Collins 외, MIT) — https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/
+- SheetSage2 (m-a-p, CC BY-NC 4.0, 비상업용, 0.23GB) — https://huggingface.co/m-a-p/SheetSage2 와 그 바탕 모델 MERT-v2-FullSong (m-a-p, CC BY-NC 4.0, 2.53GB) — https://huggingface.co/m-a-p/MERT-v2-FullSong . 화음 찾기(`tracktool/chord_ai.py`). 처음 쓸 때 모델과 그 코드를 `models/sheetsage2`에 받는다
+- torchaudio (BSD-2-Clause) — https://github.com/pytorch/audio
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind
 
 # 배우는 데 쓴 자료 (소리는 이 저장소에 들어 있지 않음)

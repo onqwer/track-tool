@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+os.environ["TRACKTOOL_BASIC_CHORDS"] = "1"  # 화음 모델은 test_chord_ai가 본다
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tracktool import pack, score as Z  # noqa: E402
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
