@@ -30,6 +30,7 @@ from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
 from .ai_chat import describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
 from .ai_edit import OLLAMA_MODEL, AIUnavailable, _match_track, ollama_status, unload_model
 from .dawproject import export_dawproject, fit_notes
+from .fission import has_weights
 from .fetch import NOTICE, FetchError, fetch
 from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE, GenUnavailable, generate as gen_song
 from .generate import health as gen_health
@@ -49,7 +50,7 @@ from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
 from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
                     load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
-from .separate import STEM_KO, pick_device, separate
+from .separate import INSIDE, STEM_KO, kind, pick_device, reseparate, separate
 from .voices import ROLE_KO, split_voices
 
 MAX_TRACKS = MAX_AUTO + 1  # '나머지' 트랙까지
@@ -171,6 +172,10 @@ def _short(name: str, names=None) -> str:
         return f"새 악기 {m[1]}"
     if LOOP.fullmatch(name):
         return f"루프 {name[4:]}"
+    m = CUT_TAIL.search(name)
+    if m and re.search(INSIDE, name):  # other-ai-piano → 나머지 속 피아노
+        head, t = _short(name[:m.start()], names), m[1]
+        return f"{head} 속 {STEM_KO[t[3:]]}" if t[3:] in STEM_KO else f"{head} {PART_KO.get(t.removeprefix('ai-')) or ROLE_KO.get(t) or t + '겹'}"
     m = re.fullmatch(r"(.+)-(\d+)", name)
     if m and m[1] in STEM_KO:
         return f"{STEM_KO[m[1]]} {m[2]}겹"
@@ -260,7 +265,7 @@ def do_fetch(url, progress=gr.Progress()):
     return str(wav), r.to_markdown()
 
 
-WAYS = ["꼼꼼히 (추천)", "빠르게"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다(separate.py)
+WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다. 최고 품질: fission.py
 
 
 @job("트랙 분리")
@@ -275,7 +280,7 @@ def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
         gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 output 폴더의 오래된 작업을 정리해 주세요.")
     out = _new_dir(Path(file).stem)
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None,
+        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None, best=way == WAYS[2],
                                      progress=lambda f, m: progress(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))
@@ -1022,12 +1027,14 @@ def _file(state, name) -> str:
     return _sources(state, [name])[name] if name in _made(state) else state["stems"][name]
 
 
-CUT_WAYS = ["비슷한 소리끼리", "음 높낮이·길이로 (저음·멜로디·분산화음·화음)", "예시를 들려주고 그 소리만 뽑기"]
+CUT_WAYS = ["비슷한 소리끼리", "음 높낮이·길이로 (저음·멜로디·분산화음·화음)", "예시를 들려주고 그 소리만 뽑기", "AI로 다시 분리하기 (안에 든 악기 찾기)"]
 CUT_HELP = {
     CUT_WAYS[0]: "좌우 위치·음색·연주 모양이 비슷한 소리끼리 묶어요. 신디 여러 개가 한 트랙에 뭉쳐 있을 때 써 보세요.",
     CUT_WAYS[1]: "음표를 읽어 저음·멜로디·분산화음·화음으로 나눠요. 악기를 가려내는 것이 아니라서 신디 하나가 여러 조각이 될 수 있어요.",
     CUT_WAYS[2]: "위에서 그 트랙만 켜고 들으면서, 뽑을 소리가 **혼자** 나오는 3~10초를 찾으세요. 악보 아래 **더보기**의 "
                  "'예시 시작' → '여기까지 뽑을 소리'를 누르면 아래 칸이 채워져요.",
+    CUT_WAYS[3]: "고른 트랙만 분리 모델이 다시 듣고, 안에 섞여 있는 다른 악기를 찾아 따로 둬요. 그래픽카드로 4분 곡에 2~3분쯤 걸려요. "
+                 "곡에 따라 나아지기도 나빠지기도 하니 들어 보고, 별로면 '나뉜 조각 합치기'로 되돌리세요.",
 }
 
 
@@ -1046,7 +1053,7 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         raise gr.Error("나눌 트랙을 골라 주세요.")
     if name in _made(state):
         raise gr.Error("새 악기 트랙은 음표로 연주하는 트랙이라 나눌 소리가 없어요.")
-    pieces = {CUT_WAYS[0]: int(count), CUT_WAYS[1]: len(ROLE_KO)}.get(way, 2)
+    pieces = {CUT_WAYS[0]: int(count), CUT_WAYS[1]: len(ROLE_KO), CUT_WAYS[3]: 2}.get(way, 2)
     if len(state["stems"]) - 1 + pieces > MAX_TRACKS:
         raise gr.Error(f"트랙은 모두 {MAX_TRACKS}개까지예요. 겹 수를 줄이거나 조각을 먼저 합쳐 주세요.")
     dev = pick_device("auto")
@@ -1057,6 +1064,13 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
     if way == CUT_WAYS[1]:
         bpm, _ = _song_info(state)
         parts = split_voices(src, out, 60 / bpm if bpm else 0.5, dev, say)
+    elif way == CUT_WAYS[3]:
+        try:
+            parts = reseparate(src, out, MAX_TRACKS - len(state["stems"]) + 1, "auto", say)
+        except ModelError as e:
+            raise gr.Error(str(e))
+        finally:
+            free_gpu()
     elif way == CUT_WAYS[2]:
         parts = pick_sound(src, out, want, others, dev, say)
     else:
@@ -1070,13 +1084,14 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
     return _after_load(state) + _plan_updates(state, next(iter(parts)))
 
 
-CUT_TAIL = re.compile(r"-(\d+|pick|rest|" + "|".join(map(re.escape, ROLE_KO)) + r")$")
+CUT = r"-(\d+|pick|rest|" + "|".join(map(re.escape, ROLE_KO)) + "|" + INSIDE[1:] + ")"   # 나눈 조각 이름의 꼬리
+CUT_TAIL = re.compile(CUT + "$")
 
 
 def _pieces(name: str, stems) -> tuple[str, list[str]]:
     """그 조각이 나오기 전의 트랙 이름과, 거기서 나온 모든 조각(더 잘게 나눈 것도)."""
     base = CUT_TAIL.sub("", name)
-    tail = re.compile(re.escape(base) + r"(-(\d+|pick|rest|" + "|".join(map(re.escape, ROLE_KO)) + r"))+")
+    tail = re.compile(re.escape(base) + "(" + CUT + ")+")
     return base, [n for n in stems if tail.fullmatch(n)] if base != name else []
 
 
@@ -1649,7 +1664,7 @@ def do_recommend(state, folder):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     infos, vecs = _index_or_error(folder)
     bpm, key = _song_info(state)
-    present = {STEM_ROLE[n] for n in state["stems"] if n in STEM_ROLE}
+    present = {STEM_ROLE[k] for k in map(kind, state["stems"]) if k in STEM_ROLE}
     try:
         recs = recommend(bpm, key, present, infos, vecs, song_clip=state.get("source"))
     except SamplesUnavailable as e:
@@ -1691,8 +1706,11 @@ def build() -> gr.Blocks:
                         sep_btn = gr.Button("트랙으로 나누기", variant="primary")
                         gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드(RTX 2070 SUPER)로 3분 41초 곡에 "
                                     "꼼꼼히는 9분 22초, 빠르게는 2분 27초가 걸렸어요. "
-                                    "그래픽카드가 없으면 늘 빠르게 나누고, 곡 길이의 몇 배가 걸려요."
-                                    + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**"), elem_classes="tt-small")
+                                    "**최고 품질**은 새 분리 모델로 보컬·드럼·베이스를 훨씬 깨끗하게 찾지만 곡 길이의 9배쯤(4분 15초 곡에 39분) 걸리고, "
+                                    "정답 있는 6곡으로 재 보니 보컬은 모두 나아졌지만 2곡은 베이스 같은 다른 트랙이 오히려 나빠졌어요. "
+                                    "그래픽카드가 없으면 최고 품질은 고를 수 없고 늘 빠르게 나누며, 곡 길이의 몇 배가 걸려요."
+                                    + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**")
+                                    + ("" if has_weights() else " 최고 품질을 처음 고르면 모델 4.1GB를 더 받습니다."), elem_classes="tt-small")
                         with gr.Accordion("고급", open=False):
                             device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
                                                  value="auto", label="연산 장치")
@@ -1732,17 +1750,17 @@ def build() -> gr.Blocks:
                 with gr.Column(visible=False) as panels, gr.Tabs():
                     with gr.Tab("나누기", render_children=True):
                         gr.Markdown("### 어떤 악기를 따로 둘까요?")
-                        no_plan = gr.Markdown("이 작업에는 원곡 분석 자료가 없어서 악기 구성을 바꿀 수 없어요. 아래 '한 트랙 더 나누기'는 됩니다.", visible=False)
+                        no_plan = gr.Markdown("이 작업에는 원곡 분석 자료가 없어서 악기 구성을 바꿀 수 없어요. 아래 '고른 트랙만 다시 분리하기'는 됩니다.", visible=False)
                         preset = gr.Radio(PRESETS, label="빠른 선택", visible=False)
                         keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 소리는 '나머지'에 들어감)", visible=False)
                         replan_btn = gr.Button("이 구성으로 다시 만들기 (볼륨·음표 편집은 처음으로)", visible=False)
                         with gr.Accordion("왜 이렇게 나눴나요?", open=False):
                             plan_md = gr.Markdown()
-                        gr.Markdown("### 한 트랙 더 나누기 (시험 기능)")
+                        gr.Markdown("### 고른 트랙만 다시 분리하기·더 나누기 (시험 기능)")
                         cut_from = gr.Dropdown([], label="나눌 트랙")
-                        cut_way = gr.Radio(CUT_WAYS, value=CUT_WAYS[0], label="나누는 방법")
-                        cut_help = gr.Markdown(CUT_HELP[CUT_WAYS[0]])
-                        cut_n = gr.Slider(2, MAX_LAYERS, value=3, step=1, label="몇 겹으로")
+                        cut_way = gr.Radio([CUT_WAYS[3], *CUT_WAYS[:3]], value=CUT_WAYS[3], label="나누는 방법")
+                        cut_help = gr.Markdown(CUT_HELP[CUT_WAYS[3]])
+                        cut_n = gr.Slider(2, MAX_LAYERS, value=3, step=1, label="몇 겹으로", visible=False)
                         with gr.Row(elem_classes="tt-stack", visible=False) as cut_ex:
                             ex_want = gr.Textbox("", label="뽑을 소리 예시 (예: 0:05-0:12)", elem_id="tt-ex-want")
                             ex_other = gr.Textbox("", label="다른 소리 예시 (없어도 됨)", elem_id="tt-ex-other")
