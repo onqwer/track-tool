@@ -75,6 +75,7 @@ def _sum(path) -> str:
 
 
 _looked: dict[tuple, bool] = {}  # 고친 시각이 달라 내용까지 견줘 본 파일. 같은 파일을 거듭 읽지 않게
+_looking = threading.Lock()  # _looked를 고칠 때
 
 
 def _same(score: dict, track: str, path) -> bool:
@@ -89,22 +90,29 @@ def _same(score: dict, track: str, path) -> bool:
     if at <= 0:  # 트랙을 원자료에서 다시 만들었다(forget)
         return False
     key = (str(path), now.st_size, now.st_mtime_ns, at)
-    if key not in _looked:
-        same = (score.get("sums") or {}).get(track) == _sum(path)
-        if not same and len(peaks := (score.get("peaks") or {}).get(track) or []) > 1:
-            a, sr = load_audio(path)
-            mine = _peaks(a.mean(0), sr)
-            same = len(mine) == len(peaks) and max(abs(x - y) for x, y in zip(mine, peaks)) <= 1
-        while len(_looked) > 2000:
+    if (got := _looked.get(key)) is not None:
+        return got
+    same = (score.get("sums") or {}).get(track) == _sum(path)
+    if not same and len(peaks := (score.get("peaks") or {}).get(track) or []) > 1:
+        a, sr = load_audio(path)
+        mine = _peaks(a.mean(0), sr)
+        same = len(mine) == len(peaks) and max(abs(x - y) for x, y in zip(mine, peaks)) <= 1
+    _remember(key, same)
+    if same:
+        try:
+            os.utime(path, ns=(now.st_atime_ns, at))
+            _remember(key[:2] + (os.stat(path).st_mtime_ns, at), True)  # 시각을 성기게 적는 디스크에서는 꼭 같아지지 않는다
+        except OSError:  # 듣는 중이거나 읽기 전용이면 다음에
+            pass
+    return same  # 기억에서 다시 읽지 않는다: 그사이 다른 스레드가 지웠을 수 있다
+
+
+def _remember(key: tuple, same: bool) -> None:
+    """_looked에 넣는다. _fits가 스레드 넷으로 함께 부르므로, 2,000개를 넘을 때 오래된 것을 지우는 일과 넣는 일을 한 번에 하나씩."""
+    with _looking:
+        while len(_looked) >= 2000:
             _looked.pop(next(iter(_looked)))
         _looked[key] = same
-        if same:
-            try:
-                os.utime(path, ns=(now.st_atime_ns, at))
-                _looked[key[:2] + (os.stat(path).st_mtime_ns, at)] = True  # 시각을 성기게 적는 디스크에서는 꼭 같아지지 않는다
-            except OSError:  # 듣는 중이거나 읽기 전용이면 다음에
-                pass
-    return _looked[key]
 
 
 def _fits(score: dict, stems) -> bool:
