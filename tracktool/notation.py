@@ -191,6 +191,40 @@ def pick_grid(pos) -> int:
     return 12 if triplet.mean() > 0.05 and np.minimum(e4, e3).mean() < 0.03 else 4
 
 
+def _on(x, n) -> bool:
+    return abs(x * n - round(x * n)) < 1e-3
+
+
+def beat_grids(pos) -> dict:
+    """박마다 몇 칸으로 나눌지: {박 번호: 3 또는 4}. 없는 박은 4.
+    pos: [(자리(박 번호, 소수), 확정 여부)]. 확정된 자리(tidy가 준 q)는 그 자리가 셋잇단(1/3)인지 16분(1/4)인지가 표가 되고,
+    확정되지 않은 자리는 셋잇단 자리에 또렷이 가까울 때만(pick_grid와 같은 기준) 표가 된다. 셋잇단 표가 있는 박만 3,
+    16분 표도 함께 있으면 둘 다(12: 셋잇단 자리와 16분 자리)."""
+    votes = {}
+    for x, sure in pos:
+        k = int(np.floor(x + 1 / 24))
+        if sure:
+            t3, t4 = _on(x, 3) and not _on(x, 4), _on(x, 4) and not _on(x, 3)
+        else:
+            e4 = abs(x * 4 - round(x * 4)) / 4
+            e3 = abs(x * 3 - round(x * 3)) / 3
+            t3, t4 = e4 > 0.04 and e3 < 0.02, e3 > 0.04 and e4 < 0.02
+        if t3 or t4:
+            v = votes.setdefault(k, [0, 0])
+            v[0 if t3 else 1] += 2 if sure else 1
+    return {k: (12 if b else 3) for k, (a, b) in votes.items() if a}
+
+
+def _snap(x, grids, rest=4):
+    """자리 x(박 번호) → 그 박의 격자에서 가장 가까운 칸(박 번호). 12는 셋잇단과 16분 자리를 함께 쓰는 박(1/12 칸은 아님).
+    표가 없는 박은 rest."""
+    k = int(np.floor(x + 1 / 24))
+    g = grids.get(k, rest)
+    if g == 12:
+        return min((k + round((x - k) * n) / n for n in (3, 4)), key=lambda y: abs(y - x))
+    return k + round((x - k) * g) / g
+
+
 def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, grid: int | str = "auto",
           title: str = "Track Tool") -> dict:
     """음표 → 악보 자료. 길이·자리는 모두 DIV(4분음표=24) 칸, 첫 마디 첫 박이 0."""
@@ -202,13 +236,40 @@ def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, gri
             order.append(n["t"])
     s_pos = _beat_pos([n["s"] for n in notes], beats) if notes else np.zeros(0)
     e_pos = _beat_pos([n["e"] for n in notes], beats) if notes else np.zeros(0)
-    g = pick_grid(s_pos) if grid == "auto" else int(grid)
-    unit = DIV // g
-    low = min(0.0, float(s_pos.min()) if len(s_pos) else 0.0)
+    # tidy가 박 자리에 놓은 음(q: 정리한 박 기준의 박 번호, ql: 길이)은 그 자리를 그대로 쓴다
+    low = min(0.0, float(s_pos.min()) if len(s_pos) else 0.0)  # 첫 마디는 소리 시각으로 정한다(지금까지와 같게)
+    rest = 12 if grid == "auto" and pick_grid(s_pos) == 12 else 4  # 곡 전체에 셋잇단이 또렷하면 표 없는 박도 둘 다 쓴다
+    sure = np.array([isinstance(n.get("q"), (int, float)) for n in notes], bool)
+    sure_end = np.array([sure[i] and isinstance(n.get("ql"), (int, float)) for i, n in enumerate(notes)], bool)
+    for i, n in enumerate(notes):
+        if sure[i]:
+            s_pos[i] = float(n["q"])
+            if sure_end[i]:
+                e_pos[i] = float(n["q"]) + float(n["ql"])
+    low = min(low, float(s_pos.min()) if len(s_pos) else 0.0)
     origin = bar - meter * int(np.ceil((bar - low) / meter - 1e-9))  # 첫 음보다 앞에 오는 마디 첫 박
-    start = (np.round((s_pos - origin) * g) * unit).astype(int)
-    end = (np.round((e_pos - origin) * g) * unit).astype(int)
-    end = np.maximum(end, start + unit)
+    if grid == "auto":
+        # 박마다(트랙마다) 격자를 고른다: 16분 곡 사이의 셋잇단 박도 셋잇단으로 남는다
+        g = rest
+        start, end = np.zeros(len(notes), int), np.zeros(len(notes), int)
+        for t in order:
+            idx = [i for i, n in enumerate(notes) if n["t"] == t]
+            grids = beat_grids([(s_pos[i], sure[i]) for i in idx] + [(e_pos[i], True) for i in idx if sure_end[i]])
+            if grids:
+                g = 12
+            for i in idx:
+                a = _snap(s_pos[i], grids, rest)
+                b = _snap(e_pos[i], grids, rest)
+                if b <= a:  # 가장 짧아도 그 박의 한 칸
+                    b = a + 1 / min(grids.get(int(np.floor(a + 1 / 24)), rest), 4)
+                start[i], end[i] = round((a - origin) * DIV), round((b - origin) * DIV)
+        unit = DIV // 4 if g == 4 else 4
+    else:
+        g = int(grid)
+        unit = DIV // g
+        start = (np.round((s_pos - origin) * g) * unit).astype(int)
+        end = (np.round((e_pos - origin) * g) * unit).astype(int)
+        end = np.maximum(end, start + unit)
     bpm = 60.0 / float(np.median(np.diff(beats))) if len(beats) > 1 else 120.0
     pitched = [(n["p"], end[i] - start[i]) for i, n in enumerate(notes) if kind_of(n["t"]) != "drums"]
     k = parse_key(key) or estimate_key(pitched)
