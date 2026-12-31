@@ -27,6 +27,7 @@ SOFTWARE.
 
 - MuseScore_General.sf3 (S. Christian Collins 외, MIT) — https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind
+- Pedalboard (Spotify, GPLv3, 고를 때만) — https://github.com/spotify/pedalboard — `tracktool/pb.py`의 VST3 악기 연주. VST3 악기는 사용자가 따로 받는다
 
 # 배우는 데 쓴 자료 (소리는 이 저장소에 들어 있지 않음)
 

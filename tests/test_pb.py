@@ -1,11 +1,12 @@
-"""Pedalboard 선택 경로(tracktool/pb.py, 클라우드 G2) 시험. python tests/test_pb.py   (pedalboard가 없으면 건너뜀)
+"""Pedalboard VST3 악기 연주(tracktool/pb.py, 클라우드 G2와 docs/CLOUD_PR22.md 판정) 시험. python tests/test_pb.py  (10초 안)
 
-1) VST3 악기 연주: 음표 → MIDI 메시지 순서·세기, 플러그인 부르는 모양, 길이 맞춤, 없는 파일의 안내. 진짜 VST3는 이 시험에 없다
-   (플러그인 파일을 저장소에 넣지 않는다). 진짜 악기로 듣는 것은 PC에서: TRACKTOOL_VST=플러그인.vst3 python tests/test_pb.py
-2) Rubber Band R3 음정: 길이 그대로, 1배인 곳은 그대로, 바꾼 높이가 맞는지, 11-2(목소리 음색)를 지금 방법(PSOLA)과 견주기.
-   11-2 견주기는 합성 모음이라 근거가 아니라 참고다."""
+가짜 악기(tests/fake_vst.py)로 본다: MIDI 메시지 순서·세기, 길이 맞춤, 윈도우 묶음 폴더 경로, 다른 스레드에서 처음 부르기,
+앞 연주의 설정이 남지 않는지, 악기가 죽거나 멈출 때. 진짜 악기는 PC에서:
+TRACKTOOL_VST=플러그인.vst3 python tests/test_pb.py  (잰 값은 tests/measure_vst.py)"""
 import os
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tracktool import pb  # noqa: E402
+import fake_vst  # noqa: E402
 
 SR = 44100
 
@@ -66,91 +68,98 @@ def test_render_fake():
 
 def test_real_vst():
     path = os.environ.get("TRACKTOOL_VST")
-    if not path:
+    if not path or not pb.available():
         print("건너뜀 test_real_vst: TRACKTOOL_VST에 VST3 악기 경로를 주면 진짜로 연주해 본다")
         return
     y = pb.render_vst([(0.0, 0.5, 60, .8), (0.5, 1.0, 64, .8), (1.0, 2.0, 67, .8)], 2.5, SR, path)
+    pb.close()
     from tracktool.audio_io import save_audio
     save_audio(y, SR, Path(os.environ.get("TEMP", "/tmp")) / "tracktool_vst.wav")
     assert np.abs(y).max() > 1e-3, "소리가 나지 않음"
     print(f"통과 test_real_vst: 최고 {np.abs(y).max():.2f}, tracktool_vst.wav에 저장")
 
 
-def test_shift_rules():
-    import test_flex as T
-    x = np.stack([T.vowel(np.full(SR, T.hz(57)))] * 2).astype(np.float32)
-    steps = int(1 / pb.STEP) + 1
-    same = pb.shift_pitch(x, SR, np.ones(steps))
-    assert np.array_equal(same, x), "1배면 그대로"
-    r = np.ones(steps)
-    r[60:140] = 2 ** (50 / 1200)  # 0.3~0.7초만 50센트 위로
-    y = pb.shift_pitch(x, SR, r)
-    assert y.shape == x.shape and np.array_equal(y[:, :int(.25 * SR)], x[:, :int(.25 * SR)]) and np.array_equal(y[:, int(.75 * SR):], x[:, int(.75 * SR):])
-    from tracktool import flex as X
-    f, _ = X.pitch_curve(y[0], SR, lambda _: 57)
-    mid = f[int(.4 / pb.STEP):int(.6 / pb.STEP)]
-    c = 1200 * np.log2(np.median(mid[mid > 0]) / T.hz(57))
-    assert abs(c - 50) < 5, c
-    print(f"통과 test_shift_rules: 길이 그대로, 바꾼 구간 밖은 그대로, 가운데 높이 {c:+.1f}센트(목표 +50)")
+def _bundle(root, name="Surge XT"):
+    inner = Path(root) / f"{name}.vst3" / "Contents" / "x86_64-win"
+    inner.mkdir(parents=True)
+    (inner / f"{name}.vst3").write_bytes(b"")
+    return Path(root) / f"{name}.vst3", inner / f"{name}.vst3"
 
 
-def test_hybrid_choice():
-    """TRACKTOOL_PITCH=hybrid: 높은 음을 100센트 옮기면 Rubber Band, 낮은 음이나 50센트 안이나 떨림 펴기는 PSOLA."""
-    import test_flex as T
-    from tracktool import flex as X
-    old = os.environ.get("TRACKTOOL_PITCH")
+def test_resolve():
+    with tempfile.TemporaryDirectory() as d:
+        bundle, inner = _bundle(d)
+        assert pb.resolve(bundle) == inner, "윈도우 묶음 폴더는 안의 파일로"
+        mac = Path(d) / "Mac.vst3" / "Contents" / "MacOS"
+        mac.mkdir(parents=True)
+        assert pb.resolve(mac.parents[1]) == mac.parents[1], "맥 묶음 폴더는 그대로"
+        assert pb.resolve(inner) == inner, "파일은 그대로"
+        try:
+            pb.resolve(Path(d) / "없음.vst3")
+            raise AssertionError("없는 경로인데 지나감")
+        except ValueError as e:
+            assert "찾지 못했어요" in str(e)
+    print("통과 test_resolve: 윈도우 묶음 폴더 → Contents/x86_64-win/*.vst3")
+
+
+def test_thread_and_params():
+    """다른 스레드에서 처음 불러도 된다(따로 띄운 프로세스의 주 스레드). 앞 연주의 gain이 다음 연주에 남지 않는다."""
     try:
-        for p, c, wave, want in ((69, 100, False, "rb"), (52, 100, False, "psola"), (69, 30, False, "psola"), (69, 100, True, "psola")):
-            x = np.stack([T.vowel(np.full(SR // 2, T.hz(p)))] * 2)
-            f, like = X.pitch_curve(x[0], SR, lambda _: p)  # noqa: B023
-            r = 2 ** ((c + (40 * np.sin(np.arange(len(f)) / 8) if wave else 0)) / 1200) * np.ones(len(f))
-            os.environ.pop("TRACKTOOL_PITCH", None)
-            ps = X.shift_pitch(x, SR, r, f, like)
-            os.environ["TRACKTOOL_PITCH"] = "hybrid"
-            hy = X.shift_pitch(x, SR, r, f, like)
-            got = "psola" if np.array_equal(hy, ps) else "rb" if np.allclose(hy, pb.shift_pitch(x, SR, r), atol=1e-6) else "?"
-            assert got == want, (p, c, wave, got)
+        threading_fail = []
+        t = threading.Thread(target=lambda: threading_fail.append(_try(lambda: fake_vst.load("x"))))
+        t.start()
+        t.join()
+        assert threading_fail == ["main thread"], "가짜 악기도 다른 스레드에서 부르면 실패해야 시험이 뜻이 있다"
+        with tempfile.TemporaryDirectory() as d:
+            bundle, _ = _bundle(d)
+            got = {}
+
+            def work():
+                notes = [(0.1, 0.5, 69, 1.0)]
+                got["a"] = pb.render_vst(notes, 1.0, SR, bundle, params={"gain": 0.25}, loader="fake_vst:load")
+                got["b"] = pb.render_vst(notes, 1.0, SR, bundle, loader="fake_vst:load")
+            t = threading.Thread(target=work)
+            t.start()
+            t.join(60)
+            a, b = np.abs(got["a"]).max(), np.abs(got["b"]).max()
+            assert got["a"].shape == (2, SR) and abs(a - 0.25) < 0.02 and abs(b - 1.0) < 0.02, (a, b)
     finally:
-        os.environ.pop("TRACKTOOL_PITCH", None)
-        if old is not None:
-            os.environ["TRACKTOOL_PITCH"] = old
-    print("통과 test_hybrid_choice: 높은 음·큰 이동만 Rubber Band")
+        pb.close()
+    print(f"통과 test_thread_and_params: 다른 스레드에서 연주, gain 0.25 → 다음 연주는 처음 값 1.0 ({a:.2f}, {b:.2f})")
 
 
-def test_voice_vs_psola():
-    """11-2 견주기: 정답 모음(같은 입 모양, 새 높이)과 배음 세기가 몇 dB 다른가. 높은 음과 큰 이동에서 Rubber Band가 나은지."""
-    import test_flex as T
-    from tracktool import flex as X
+def _try(f):
+    try:
+        f()
+        return "ok"
+    except RuntimeError as e:
+        return "main thread" if "main thread" in str(e) else str(e)
 
-    def levels(y, f0):
-        y = y[8000:36000]
-        k = np.arange(1, int(4000 / f0) + 1)
-        S = np.abs(np.fft.rfft(y * np.blackman(len(y)), 4 * len(y)))
-        L = 20 * np.log10([S[int(q) - 16:int(q) + 18].max() + 1e-9 for q in k * f0 * 4 * len(y) / SR])
-        return L - L.max()
-    got = {"psola": {}, "rb": {}}
-    for shape in ((700, 1220, 2600), (450, 800, 2830), (300, 2300, 3000)):
-        for p in (45, 59, 67, 72):
-            x = T.vowel(np.full(SR, T.hz(p)), shape)
-            f, like = X.pitch_curve(x, SR, lambda _: p)  # noqa: B023
-            for c in (35, -50, 100, -100, 300, -300):
-                r = 2 ** (c / 1200)
-                truth = levels(T.vowel(np.full(SR, T.hz(p) * r), shape), T.hz(p) * r)
-                ratio = np.full(len(f), r)
-                for k, y in (("psola", X.shift_pitch(np.stack([x, x]), SR, ratio, f, like)[0]), ("rb", pb.shift_pitch(np.stack([x, x]), SR, ratio)[0])):
-                    got[k].setdefault((p >= 67, abs(c) >= 100), []).append(float(np.mean(np.abs(levels(y, T.hz(p) * r) - truth))))
-    for k, d in got.items():
-        print(f"  {k:5s} " + "  ".join(f"{'높은 음' if hi else '낮은 음'}·{'100센트+' if big else '50센트 안'} 가운데 {np.median(v):.1f}dB 최대 {np.max(v):.1f}"
-                                       for (hi, big), v in sorted(d.items())))
-    hi = lambda k: np.median(got[k][(True, True)] + got[k][(True, False)])  # noqa: E731
-    assert hi("rb") < hi("psola"), (hi("rb"), hi("psola"))
-    print(f"통과 test_voice_vs_psola: 높은 음(MIDI 67·72)에서 배음 세기 차 가운데 Rubber Band {hi('rb'):.1f}dB < PSOLA {hi('psola'):.1f}dB (합성, 참고)")
+
+def test_crash_and_wait():
+    """악기가 죽거나 답하지 않으면 안내 글로 실패하고, 앱 쪽은 살아서 다음 연주를 한다."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            crash, _ = _bundle(d, "crash")
+            slow, _ = _bundle(d, "slow")
+            good, _ = _bundle(d, "good")
+            notes = [(0.1, 0.5, 69, 1.0)]
+            for path, wait, word in ((crash, None, "멈췄어요"), (slow, 2.0, "답하지 않아")):
+                t0 = time.time()
+                try:
+                    pb.render_vst(notes, 1.0, SR, path, loader="fake_vst:load", wait=wait)
+                    raise AssertionError("실패해야 하는데 지나감")
+                except ValueError as e:
+                    assert word in str(e), e
+                assert time.time() - t0 < 20
+            y = pb.render_vst(notes, 1.0, SR, good, loader="fake_vst:load")
+            assert np.abs(y).max() > 0.9
+    finally:
+        pb.close()
+    print("통과 test_crash_and_wait: 죽은 악기·답 없는 악기는 안내 글, 다음 연주는 새 프로세스에서")
 
 
 if __name__ == "__main__":
-    if not pb.available():
-        print("건너뜀: pedalboard가 없어요 (pip install pedalboard)")
-        sys.exit(0)
     t, bad = time.time(), 0
     for name, fn in [(k, v) for k, v in list(globals().items()) if k.startswith("test_")]:
         try:
