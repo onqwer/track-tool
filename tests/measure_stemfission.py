@@ -1,5 +1,6 @@
-"""Stem Fission 출력을 저장한다(그래픽카드용). 방법을 고르는 짝수 25곡만 다룬다.
-python run_sf.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <조각 겹침 1|2|4> <되풀이 1|3> [v1-Large|v1-Small] [bfloat16|float16]
+"""Stem Fission 출력을 저장한다(그래픽카드용). 기본은 방법을 고르는 짝수 25곡.
+python run_sf.py <stem-fission 소스> <가중치 폴더> <musdb7 test 폴더> <저장 폴더> <조각 겹침 1|2|4> <되풀이 1|3> [v1-Large|v1-Small] [bfloat16|float16] [짝|홀]
+홀은 확인용이다. 방법을 다 정한 뒤 한 번만 쓴다.
 RTX 20 계열은 bfloat16이 매우 느리니 float16을 쓴다(짝수 25곡 평균 차이 0.01dB 안).
 가중치 파일은 이름 끝 8자리가 SHA-256 앞자리다. 여기서 확인한다."""
 import hashlib, json, subprocess, sys, time
@@ -8,6 +9,7 @@ import numpy as np, torch, imageio_ffmpeg
 src, wdir, data, out, overlap, passes = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
 sys.path.insert(0, src)
 MODEL = sys.argv[7] if len(sys.argv) > 7 else 'v1-Large'
+ODD = len(sys.argv) > 9 and sys.argv[9] == '홀'
 DTYPE = getattr(torch, sys.argv[8] if len(sys.argv) > 8 else 'bfloat16')
 import torch.nn.functional as F
 import stem_fission.separator as SP
@@ -47,7 +49,7 @@ S.overlap, S.passes = overlap, passes
 out.mkdir(parents=True, exist_ok=True)
 rows = []
 for i, f in enumerate(sorted(data.glob('*.mp4'))):
-    if i % 2:  # 홀수 곡은 확인용이라 열지 않는다
+    if (i % 2 == 1) != ODD:
         continue
     p = out / f'{i:02d}.npz'
     T = stems(f); mix = sum(T.values()); n = mix.shape[1]
