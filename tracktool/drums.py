@@ -67,24 +67,54 @@ def _raw(stems, track: str) -> dict[str, Path]:
     name = COPY.sub("", track)  # 복제한 드럼도 같은 드럼이다
     if kind(name) in PITCH:
         return {kind(name): Path(stems[track])}
-    folder = Path(stems[track]).parent / "raw"
-    return {k: folder / f"{k}.flac" for k in PITCH if k not in stems and _readable(folder / f"{k}.flac")} if name == "drums" else {}
+    if name != "drums":
+        return {}
+    from .separate import HITS_DIR
+    folder, out = Path(stems[track]).parent / "raw", {}
+    for k in PITCH:
+        if k in stems:
+            continue
+        for p in (folder / f"{k}.flac", folder / HITS_DIR / f"{k}.flac"):  # 고르는 목록에 없던 것은 hits에 있다(separate)
+            if _readable(p):
+                out[k] = p
+                break
+    return out
+
+
+def _heard(x: np.ndarray, whole: np.ndarray, sr: int) -> bool:
+    """x가 whole(드럼 트랙) 안에서 정말 들리는 소리인지: 0.1초 구간 가운데 whole보다 20dB 이내로 크고 -50dBFS를 넘는 곳이
+    곡의 5% 이상(plan.choose_stems가 트랙을 따로 둘 때와 같은 기준). 다른 소리만 새어 든 원자료에서 타점을 지어내지 않게 한다."""
+    from .plan import FRAME_SEC, MIN_ACTIVE
+    f = max(1, int(sr * FRAME_SEC))
+    k = min(len(x), len(whole)) // f
+    if not k:
+        return False
+    rms = lambda y: np.sqrt((y[:k * f].reshape(k, f).astype(np.float64) ** 2).mean(1))  # noqa: E731
+    a, b = rms(x), rms(whole)
+    return float(((a > b * 0.1) & (a > 10 ** (-50 / 20))).mean()) >= MIN_ACTIVE
 
 
 def hits_in(stems, score: dict | None = None) -> list[dict]:
     """모든 드럼 트랙의 타점을 음표 자료로. score에 구간 편집이 있으면 원자료도 같은 자리로 옮겨 본다."""
     from .arrange import render, runs_of
+    from .separate import HITS_DIR
     notes = []
     for track in stems:
         parts = _raw(stems, track)
         if not parts:
             continue
-        x = {}
+        x, whole = {}, None
         for k, p in parts.items():
             a, sr = sf.read(str(p), dtype="float32", always_2d=True)
             x[k] = a.mean(1)
             if (runs := runs_of(score or {}, track)) and p.suffix == ".flac":
                 x[k] = render(x[k][None], runs, sr)[0]
+            if p.parent.name == HITS_DIR:  # 고르는 목록에서 빠진 원자료는 드럼 트랙 안에서 정말 들릴 때만 쓴다
+                if whole is None:
+                    w, wsr = sf.read(str(stems[track]), dtype="float32", always_2d=True)
+                    whole = w.mean(1) if wsr == sr else np.zeros(0, np.float32)
+                if not _heard(x[k] / RAW_GAIN, whole, sr):
+                    del x[k]
         for k, hits in find_hits(x, sr).items():
             for i, (s, v) in enumerate(hits):
                 e = min(s + 0.12, hits[i + 1][0]) if i + 1 < len(hits) else s + 0.12
