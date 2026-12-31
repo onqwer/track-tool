@@ -248,12 +248,73 @@ def test_tools(xml):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def mixed_song(seed, frac):
+    """16분 곡에 셋잇단 박을 frac만큼 섞은 합성 곡(M6). 베이스·건반, 박 흔들림, 시작·끝 ±8ms."""
+    rng = np.random.default_rng(seed)
+    bpm = rng.uniform(90, 130)
+    n = 4 * 24 + 1
+    d = 60 / bpm * (1 + 0.02 * np.sin(np.arange(n) / 7) + rng.normal(0, 0.004, n))
+    beats = np.concatenate([[0.5], 0.5 + np.cumsum(d[:-1])])
+    sec = lambda b: float(N._seconds([b], beats)[0])  # noqa: E731
+    notes = []
+    trip = rng.random(n - 1) < frac
+    for k in range(n - 1):
+        for t, pp in (("bass", (36, 48)), ("piano", (60, 76))):
+            slots = [0, 1 / 3, 2 / 3] if trip[k] else [0, .25, .5, .75]
+            chosen = [x for x in slots if x == 0 or rng.random() < .6]
+            for j, x in enumerate(chosen):
+                nxt = chosen[j + 1] if j + 1 < len(chosen) else 1.0
+                notes.append({"t": t, "s": sec(k + x) + rng.normal(0, .008), "e": sec(k + nxt) - .02 + rng.normal(0, .008),
+                              "p": int(rng.integers(*pp)), "v": .8})
+    return notes, beats.tolist()
+
+
+def test_tidy_triplets():
+    print("tidy가 셋잇단·16분에 놓은 음이 악보에 남음(M6)")
+    from tracktool import tidy as T
+    for frac in (0, .05, .15, .30):
+        kept = {"3": [0, 0], "4": [0, 0]}
+        bad = 0
+        for seed in range(10):
+            notes, beats = mixed_song(seed, frac)
+            got = T.tidy_notes(notes, beats, 0, 4)["notes"]
+            model = N.build(got, beats, 0, 4, ["bass", "piano"])
+            have = {(p["track"], n["p"], n["start"]) for p in model["parts"] for n in p["notes"]}
+            for n in got:
+                q = n.get("q")
+                if q is None:
+                    continue
+                k = "3" if N._on(q, 3) and not N._on(q, 4) else "4" if N._on(q, 4) and not N._on(q, 3) else None
+                if k:
+                    kept[k][1] += 1
+                    kept[k][0] += (n["t"], n["p"], int(round((q - model["origin"]) * N.DIV))) in have
+            if seed < 3:
+                xml, back, want = roundtrip(model)
+                bad += (N.check(xml) != []) + (back != want)
+            if frac == 0:
+                ok(model["grid"] == 4, f"16분만 있는 곡 {seed}: 16분 격자") if seed < 2 else None
+        for k, name in (("3", "셋잇단"), ("4", "16분")):
+            a, b = kept[k]
+            if b:
+                ok(a >= 0.99 * b, f"셋잇단 박 {frac:.0%}: {name} 자리 {a}/{b}")
+        ok(bad == 0, f"셋잇단 박 {frac:.0%}: 형식 통과·다시 읽기 같음")
+    # 셋잇단과 16분이 한 박에 함께 있으면 둘 다 남는다
+    beats = list(np.arange(9) * 0.5)
+    q = [{"t": "piano", "s": 0, "e": 0, "p": 60, "q": 1 + x, "ql": 0.25} for x in (0, 1 / 3, 0.5, 0.75)]
+    for n in q:
+        n["s"], n["e"] = float(N._seconds([n["q"]], beats)[0]), float(N._seconds([n["q"] + n["ql"]], beats)[0])
+    m = N.build(q, beats, 0, 4)
+    starts = sorted(n["start"] for n in m["parts"][0]["notes"])
+    ok(starts == [24, 32, 36, 42], f"한 박의 셋잇단·16분 자리 그대로 {starts}")
+
+
 if __name__ == "__main__":
     t0 = time.time()
     x = test_main()
     test_measures(x)
     test_broken()
     test_triplets_and_keys()
+    test_tidy_triplets()
     test_edges()
     big = test_big()
     test_tools(big)
