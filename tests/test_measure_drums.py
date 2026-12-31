@@ -136,6 +136,54 @@ def test_folders():
         assert set(M.truth_files(d / "ann")) == {"A", "B"} and all(p.parent.name == "subclass" for p in M.truth_files(d / "ann").values())
 
 
+def test_hits_folder():
+    """--hits: 소리 대신 곡마다 타점 글자 파일(run_adtof.py가 내는 꼴). 심벌도 낸 것을 그대로 센다."""
+    import run_adtof as R
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        (d / "ann" / "subclass").mkdir(parents=True)
+        for song in ("A", "B"):
+            (d / "ann" / "subclass" / f"{song}_subclass.txt").write_text("0.0\tKD\n0.5\tCHH\n1.0\tCRC\n1.5\tRDB\n", encoding="utf-8")
+        (d / "hits").mkdir()
+        n = R.write_hits(d / "hits" / "A.txt", {"KD": [0.01], "HH": [0.53], "CY": [1.0, 1.51, 3.0], "SD": [], "TT": []})
+        assert n == 5 and (d / "hits" / "A.txt").read_text(encoding="utf-8").splitlines()[0] == "0.010\tKD"
+        res = M.measure(d / "hits", d / "ann", hits=True)
+        assert res["songs"] == 1 and res["skipped"] == 1
+        s = M.summary(res["counts"])
+        assert s[0.05]["cymbal"]["hit"] == 2 and s[0.05]["cymbal"]["extra"] == 1 and s[0.05]["cymbal"]["ref"] == 2
+        assert s[0.02]["hh"]["hit"] == 0 and s[0.05]["all"]["hit"] == 4
+        assert "앱이 찾지 않음" not in M.report(res, hits=True)
+        table = R.side_by_side(res, res)
+        assert "| 심벌 | 80.0% |" in table and table.count("\n") == 1 + len(M.GROUPS) + 1
+
+
+def test_adtof_inputs():
+    """run_adtof의 곡 찾기: 완성곡 파일(_MIX 떼기), 앱 폴더의 drums(+raw/), 더할 트랙 여러 개."""
+    import run_adtof as R
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        z = np.zeros(441, np.float32)
+        (d / "mix").mkdir()
+        sf.write(d / "mix" / "MusicDelta_Rock_MIX.wav", z, 44100)
+        (d / "mix" / "notes.txt").write_text("x", encoding="utf-8")
+        assert {k: [p.name for p in v] for k, v in R.find_inputs(d / "mix", "mix", ["drums"]).items()} == {"MusicDelta_Rock": ["MusicDelta_Rock_MIX.wav"]}
+        (d / "app" / "S1" / "raw").mkdir(parents=True)
+        (d / "app" / "S2").mkdir(parents=True)
+        (d / "app" / "S3").mkdir(parents=True)
+        sf.write(d / "app" / "S1" / "raw" / "drums.flac", z, 44100)
+        sf.write(d / "app" / "S1" / "kick.wav", z, 44100)
+        sf.write(d / "app" / "S2" / "drums.wav", z, 44100)
+        got = R.find_inputs(d / "app", "drums", ["drums"])
+        assert sorted(got) == ["S1", "S2"] and got["S1"][0].parent.name == "raw"
+        got = R.find_inputs(d / "app", "drums", ["drums", "kick", "snare"])
+        assert [p.name for p in got["S1"]] == ["drums.flac", "kick.wav"] and len(got["S2"]) == 1
+        one = np.full(441, 0.25, np.float32)
+        sf.write(d / "app" / "S1" / "kick.wav", one, 44100)
+        sf.write(d / "app" / "S1" / "raw" / "drums.flac", one, 44100)
+        x, sr = sf.read(str(R.mono(got["S1"], d)), dtype="float32")
+        assert sr == 44100 and abs(float(x.mean()) - 0.5) < 1e-3
+
+
 if __name__ == "__main__":
     bad = 0
     for name, fn in list(globals().items()):
