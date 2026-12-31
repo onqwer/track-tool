@@ -1,11 +1,14 @@
-"""0.22.0 적대적 전수 점검에서 찾은 결함을 되살리는 시험. 고치기 전에는 실패하는 것이 정상이다. 앱 코드는 바꾸지 않는다.
+"""0.22.0 적대적 전수 점검에서 찾은 결함을 되살리는 시험과, 고친 뒤 지켜야 할 것(0.22.1). 0.22.0에서는 실패한다.
 
 python tests/test_qa_0220.py   (모델 없이 합성 곡으로 돈다. 30초 안)
 """
 import errno
+import json
 import os
 import shutil
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -113,6 +116,237 @@ def test_rename_with_control_char_keeps_daw_valid():
     session.describe(d, "names", {"guitar": "기타\x01솔로"})
     out = D.export_dawproject(Session(stems), d / "x.dawproject", names=session.load(d)["names"])
     assert D.check_dawproject(out) == []
+
+
+def _old_style(d, stems):
+    """0.22.0까지의 노트처럼 지문 없이, 파형은 실제 소리에서 잰 값으로."""
+    from tracktool.audio_io import load_audio
+    for f in [d / S.FILE, *(x / S.FILE for x in S._undo_dirs(d))]:
+        s = json.loads(f.read_text(encoding="utf-8"))
+        s.pop("sums", None)
+        for k, p in stems.items():
+            old = next((q for x in S._undo_dirs(d) if f.parent == x for i, n in enumerate(json.loads((x / "tracks.json").read_text(encoding="utf-8"))) if n == k and (q := x / f"{i}.wav").is_file()), p)
+            y, sr = load_audio(old)
+            s["peaks"][k] = S._peaks(y.mean(0), sr)
+        f.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+
+
+def _age(folder, by=86400):
+    """폴더 안 모든 소리의 시각을 저마다 다르게 바꾼다."""
+    for i, p in enumerate(sorted([*folder.rglob("*.wav"), *folder.rglob("*.now")])):
+        t = time.time_ns() - (by + i * 7) * 10 ** 9
+        os.utime(p, ns=(t, t))
+
+
+def test_old_job_opens_and_undoes_after_move():
+    """지문이 없는 예전 작업도 옮긴 뒤 노트가 열리고, 되돌리기·다시 하기가 비트까지 맞는다."""
+    d, stems = F.song("qa22_old")
+    first = F.raw(stems)
+    S.change_notes(stems, d, _ids(stems, d, "guitar")[:2], up=2)
+    after = F.raw(stems)
+    _old_style(d, stems)
+    assert S.load_score(stems, d) and S.can_undo(stems, d), "옮기지 않은 예전 작업"
+    new, moved = _moved(d, "qa22_old_copy", keep_time=True)
+    _age(new)
+    assert S.load_score(moved, new) and S.can_undo(moved, new) == "note"
+    S.undo(moved, new)
+    assert F.raw(moved) == first and S.can_redo(moved, new)
+    _age(new)
+    S.redo(moved, new)
+    assert F.raw(moved) == after and S.load_score(moved, new)
+
+
+def test_changed_sound_is_not_taken_for_the_same():
+    """시각과 함께 소리도 바뀐 트랙은 예전 노트로 열지 않는다(지문이 있든 없든). 길이가 같고 가운데만 조금 달라도 가려낸다."""
+    from tracktool.audio_io import load_audio, save_audio
+    for old in (False, True):
+        d, stems = F.song(f"qa22_changed{old}")
+        if old:
+            _old_style(d, stems)
+        y, sr = load_audio(stems["guitar"])
+        a, b = (0, y.shape[1]) if old else (4 * sr, 4 * sr + 50)
+        y[:, a:b] = y[:, a:b][:, ::-1] + (0 if old else 1e-3)
+        save_audio(y, sr, stems["guitar"], "float")
+        assert S.load_score(stems, d) is None, old
+
+
+def test_packed_then_moved():
+    """줄였다 푼 작업은 소리 끝자리가 달라 지문이 어긋난다. 그래도 옮긴 뒤 열린다."""
+    from tracktool import pack
+    d, stems = F.song("qa22_pack")
+    S.change_notes(stems, d, _ids(stems, d, "guitar")[:2], up=2)
+    s = S.load_score(stems, d)
+    from tracktool.audio_io import load_audio
+    for k, p in stems.items():
+        y, sr = load_audio(p)
+        s["peaks"][k] = S._peaks(y.mean(0), sr)
+    S._save(s, stems, d)
+    small, pack.SMALL = pack.SMALL, 1000
+    try:
+        assert pack.pack(d, idle=0) > 0
+        pack.wake(d)
+    finally:
+        pack.SMALL = small
+    _age(d / "stems")
+    assert S.load_score(stems, d) is not None
+
+
+def test_edit_fails_whole():
+    """음표 편집·트랙 지우기·더하기·복제·구간 편집 어디서든 노트를 쓰거나 놓다가 실패하면 소리·노트·트랙 목록·되돌리기가 모두 그대로다."""
+    d, stems = F.song("qa22_whole")
+    S.change_notes(stems, d, _ids(stems, d, "guitar")[:1], up=1)
+    was = (F.raw(stems), dict(stems), (d / S.FILE).read_bytes(), sorted(p.name for p in (d / "stems").iterdir()), [x.name for x in S._undo_dirs(d)])
+    ids = _ids(stems, d, "guitar")
+    acts = {"높이": lambda: S.change_notes(stems, d, ids[:2], up=2), "지우기": lambda: S.move_notes(stems, d, ids[:1], None), "트랙 지우기": lambda: S.drop_tracks(stems, d, ["drums"]),
+            "복제": lambda: S.copy_tracks(stems, d, ["guitar"]), "새 트랙": lambda: S.make_tracks(stems, d, [[(0, 1, 60, .8)]]), "구간": lambda: A.edit_part(stems, d, "cut", 1, 3),
+            "표시": lambda: A.set_marks(stems, d, [{"s": 1, "n": "후렴"}])}
+    fsync, move = os.fsync, os.replace
+
+    def full(*a):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def held(a, b):
+        if Path(b).name == S.FILE and Path(b).parent == d and Path(a).suffix == ".part":
+            raise OSError(errno.EIO, "held")
+        return move(a, b)
+    for way in ("fsync", "replace"):
+        for name, act in acts.items():
+            setattr(os, way, full if way == "fsync" else held)
+            try:
+                act()
+                raise AssertionError(f"실패해야 함: {name}")
+            except OSError:
+                pass
+            finally:
+                os.fsync, os.replace = fsync, move
+            now = (F.raw(stems), dict(stems), (d / S.FILE).read_bytes(), sorted(p.name for p in (d / "stems").iterdir()), [x.name for x in S._undo_dirs(d)])
+            assert now == was, (way, name)
+            assert S.can_undo(stems, d) == "note" and not (d / "score.part").exists()
+    for name, act in acts.items():
+        act()
+        assert S.load_score(stems, d), name
+
+
+def test_dropped_track_can_come_back():
+    """지운 트랙의 소리는 되돌리기 자료에만 있다. 그 뒤의 편집이 크기·횟수 한도를 넘겨도 되살릴 수 있다."""
+    d, stems = F.song("qa22_drop")
+    first = F.raw(stems)
+    was, S.UNDO_MB, S.UNDO_MOST = (S.UNDO_MB, S.UNDO_MOST), 1, 2
+    free, S.UNDO_FREE = S.UNDO_FREE, 0
+    try:
+        S.drop_tracks(stems, d, ["drums"])
+        for i in range(12):
+            S.change_notes(stems, d, _ids(stems, d, "guitar")[:1], up=1 if i % 2 else -1)
+        while S.can_undo(stems, d):
+            S.undo(stems, d)
+    finally:
+        (S.UNDO_MB, S.UNDO_MOST), S.UNDO_FREE = was, free
+    assert F.raw(stems) == first
+
+
+def test_replan_forgets_notes():
+    """원자료에서 다시 만든 트랙은 소리가 같아도 새로 찾게 한다. 예전 음표 편집과 어긋난다."""
+    d, stems = F.song("qa22_forget")
+    S.forget(d, ["guitar"])
+    assert S.load_score(stems, d) is None
+    assert "voice" not in S._carry(stems, d)[1]
+
+
+def test_settings_do_not_wait_for_long_work():
+    """노트를 만드는 몇 분 동안 볼륨 저장은 기다리지 않고, 음표 편집은 기다린다. 다른 곡은 서로 기다리지 않는다."""
+    a, b, got = {"dir": "a"}, {"dir": "b"}, []
+
+    def go(name, how, state):
+        with how(state):
+            got.append(name)
+    with app._note_lock(a), app._note_lock.long(a):
+        ts = [threading.Thread(target=go, args=x) for x in (("볼륨", app._note_lock.quick, a), ("편집", app._note_lock, a), ("다른 곡", app._note_lock, b))]
+        [t.start() for t in ts]
+        time.sleep(0.5)
+        assert sorted(got) == ["다른 곡", "볼륨"], got
+    [t.join(5) for t in ts]
+    assert "편집" in got and not app._note_lock.locked()
+
+
+def test_stale_screen_is_told():
+    """다른 화면에서 트랙을 나눠 파일이 없어졌으면 나누기·합치기가 까닭을 알려 준다."""
+    d, stems = F.song("qa22_stale")
+    state = {"dir": str(d), "stems": dict(stems)}
+    which = app._label("guitar", app._names(state))
+    S.drop_tracks(stems, d, ["guitar"])
+    for call in (lambda: app.do_cut(state, which, app.CUT_WAYS[1]), lambda: app.do_score(state)):
+        try:
+            call()
+            raise AssertionError("알려야 함")
+        except app.gr.Error as e:
+            assert "다시 열어" in e.message, e.message
+
+
+def test_bad_note_commands():
+    """모양이 틀린 편집 명령은 아무것도 바꾸지 않고 '알 수 없는 편집 명령'이라고 알려 준다."""
+    d, stems = F.song("qa22_ask")
+    state = {"dir": str(d), "stems": dict(stems)}
+    nan, inf = float("nan"), float("inf")
+    bad = [{"op": "part"}, {"op": "part", "kind": "cut"}, {"op": "part", "kind": "cut", "s": 1, "e": nan}, {"op": "part", "kind": "stretch", "s": 1, "e": 2}, {"op": "part", "kind": "cut", "s": "x", "e": 2},
+           {"op": "part", "kind": "cut", "s": 1, "e": 2, "tracks": 3}, {"op": "beats"}, {"op": "beats", "how": "shift", "value": nan}, {"op": "beats", "how": "shift", "value": []}, {"op": "chord"},
+           {"op": "chord", "s": 0, "e": 1}, {"op": "chord", "s": None, "e": 1, "name": "C"}, {"op": "auto", "to": "guitar"}, {"op": "auto", "to": "guitar", "kind": "gain"},
+           {"op": "auto", "to": "guitar", "kind": "gain", "points": [1]}, {"op": "auto", "to": "guitar", "kind": "gain", "points": 5}, {"op": "marks", "marks": [{}]}, {"op": "marks", "marks": [{"s": 1}]},
+           {"op": "marks", "marks": [3]}, {"op": "marks", "marks": 3}, {"op": "add", "to": "guitar"}, {"op": "add", "to": "guitar", "at": 1, "p": inf, "len": 1}, {"op": "edit", "up": {}}, {"op": "edit", "up": inf},
+           {"op": "edit", "later": nan}, {"op": "tune", "cents": "a"}, {"op": "flex", "later": [1]}, {"op": "flex", "snap": inf}, {"op": "edit", "ids": [inf]}, {"op": "edit", "ids": 3}, {"op": "edit", "set": {"guitar": [1]}},
+           {"op": "edit", "set": {"guitar": 1}}, {"op": "없음"}, {"op": ["part"]}, {}]
+    was = (F.raw(stems), (d / S.FILE).read_bytes())
+    for q in bad:
+        try:
+            app.do_note_cmd(state, json.dumps({"ids": [0], "dir": d.name, "rev": app.score_rev(d)} | q))
+            raise AssertionError(f"막아야 함: {q}")
+        except app.gr.Error as e:
+            assert "알 수 없는 편집 명령" in e.message, (q, e.message)
+    for q in ("null", "[]", "3", "{"):
+        try:
+            app.do_note_cmd(state, q)
+            raise AssertionError(q)
+        except app.gr.Error as e:
+            assert "알 수 없는 편집 명령" in e.message
+    assert was == (F.raw(stems), (d / S.FILE).read_bytes())
+    app.do_note_cmd(state, json.dumps({"op": "edit", "ids": _ids(stems, d, "guitar")[:1], "dir": d.name, "rev": app.score_rev(d), "up": 1, "later": None}))  # 바른 명령은 그대로 된다
+    assert was[0] != F.raw(stems)
+
+
+def test_not_a_number_and_short_loop():
+    import numpy as np
+    from tracktool import loops
+    from tracktool.tidy import tidy_notes
+    n = {"t": "bass", "p": 40, "v": .8}
+    out = tidy_notes([{**n, "s": 1.02, "e": 1.4}, {**n, "s": float("nan"), "e": 2.0}, {**n, "s": 3.0, "e": float("inf")}], [i * .5 for i in range(12)] + [float("nan")])["notes"]
+    assert len(out) == 1 and abs(out[0]["s"] - 1) < .02
+    try:
+        loops.measure(np.ones((2, 100), "f4"), 44100)
+        raise AssertionError("너무 짧음")
+    except ValueError as e:
+        assert "짧아요" in str(e)
+
+
+def test_same_title_download_keeps_first():
+    """제목이 같은 다른 곡을 받아도 먼저 받은 파일은 그대로다. 같은 곡을 다시 받으면 그 파일을 쓴다."""
+    import numpy as np
+    from tracktool import fetch as G
+    from tracktool.audio_io import save_audio
+    home, tone, real = Path(os.environ["TRACKTOOL_OUTPUT"]) / "downloads", [220], G._download
+
+    def fake(url, out, most, progress):
+        t = np.arange(44100) / 44100
+        return save_audio(np.stack([np.sin(2 * np.pi * tone[0] * t)] * 2).astype("f4") * .3, 44100, out / "x.wav", "wav"), "노래"
+    G._download = fake
+    try:
+        a, title = G.fetch("https://example.com/1", home)
+        was = a.read_bytes()
+        again = G.fetch("https://example.com/1", home)[0]
+        tone[0] = 330
+        b = G.fetch("https://example.com/2", home)[0]
+    finally:
+        G._download = real
+    assert (a.name, title, again, b.name) == ("노래.wav", "노래", a, "노래 (2).wav")
+    assert a.read_bytes() == was != b.read_bytes() and sorted(p.name for p in home.iterdir()) == ["노래 (2).wav", "노래.wav"]
 
 
 if __name__ == "__main__":
