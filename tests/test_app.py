@@ -59,8 +59,9 @@ def test_new_upload():
     """A곡을 분리한 뒤 B곡을 올리면 AI 대화는 B곡을 다뤄야 한다."""
     a, b = clicks(TMP / "a.wav", 100), clicks(TMP / "b.wav", 140)
     state = app.do_separate(a)[0]
+    app.do_separate(b, way=app.WAYS[2])
     app.do_separate(b, way=app.WAYS[1])
-    assert ways[-2:] == [(None, False), (False, False)], ways
+    assert ways[-3:] == [(None, False), (None, True), (False, False)], ways
     app._song_info(state)
     bpm_a = state["bpm"]
     fake_ai(ANALYZE)

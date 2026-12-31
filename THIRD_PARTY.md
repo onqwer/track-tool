@@ -26,6 +26,7 @@ SOFTWARE.
 `tracktool/fission.py`의 모델 구조는 아래 프로젝트의 코드를 옮긴 것이며 MIT License입니다. 허락 문구는 위와 같습니다.
 
 - Stem Fission — Copyright (c) Meta Platforms, Inc. and affiliates — https://github.com/facebookresearch/stem-fission
+- PupuM2D(소리를 듣는 앞부분의 바탕) — Copyright (c) 2026 PupuM2D contributors — https://github.com/sizigi/PupuM2D
 
 # 따로 받아 쓰는 것 (이 저장소에는 들어 있지 않음)
 
