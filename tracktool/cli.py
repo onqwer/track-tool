@@ -34,7 +34,9 @@ def main(argv=None):
     s.add_argument("input")
     s.add_argument("-o", "--out", default="output")
     s.add_argument("--device", default="auto")
-    s.add_argument("--fast", action="store_true", help="빠르게 나누기(한두 번만 듣는다)")
+    how = s.add_mutually_exclusive_group()
+    how.add_argument("--fast", action="store_true", help="빠르게 나누기(한두 번만 듣는다)")
+    how.add_argument("--best", action="store_true", help="최고 품질로 나누기(아주 오래 걸리고 NVIDIA 그래픽카드가 있어야 한다)")
     s.add_argument("--keep", nargs="*", help="따로 둘 트랙 이름(예: vocals drums kick). 안 쓰면 자동")
     s.add_argument("--model-dir", default=None)
 
@@ -84,7 +86,7 @@ def main(argv=None):
         out = Path(args.out) / Path(args.input).stem
         prog = lambda f, msg: print(f"\r[{f * 100:5.1f}%] {msg}", end="", flush=True)  # noqa: E731
         try:
-            res, raw, stats = separate(args.input, out, device=args.device, careful=False if args.fast else None, model_dir=args.model_dir, progress=prog)
+            res, raw, stats = separate(args.input, out, device=args.device, careful=False if args.fast else None, best=args.best, model_dir=args.model_dir, progress=prog)
         except ModelError as e:
             print("\n" + str(e), file=sys.stderr)
             return 1
