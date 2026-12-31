@@ -2,6 +2,7 @@
 python measure_resplit.py split <stem-fission 소스> <가중치 폴더> <처음 결과 폴더> <저장 폴더> <v1-Small|v1-Large> <겹침 1|2|4> <float16|bfloat16|float32>
 python measure_resplit.py other <처음 결과 폴더> <저장 폴더> <bs-roformer-infer 폴더> <ckpt> <yaml>   (처음과 다른 모델로 다시 나눔: measure_sw.py의 여섯 악기 모델)
 python measure_resplit.py score <정답 폴더> <처음 결과 폴더> <저장 폴더>
+python measure_resplit.py two   <정답 폴더> <처음 결과 폴더> <저장 폴더 가> <저장 폴더 나>   (두 모델이 함께 옮기라고 한 것만 옮김)
 처음 결과와 정답은 곡마다 d·v·b·o가 든 npz다. 짝수 25곡(고르기용)만 쓴다. 어느 방법이든 네 트랙의 합은 원곡 그대로다.
   모두 옮김  : 트랙 = 네 트랙에서 나온 그 악기 조각을 모두 더한 것
   더하기만   : 드럼·보컬·베이스 = 처음 트랙 전체 + 다른 트랙에서 나온 그 악기 조각, 나머지 = 원곡 - 셋
@@ -162,5 +163,47 @@ def score(true_dir, first, out):
         print(n, *[f"{m} {np.round(rows[n, m], 1)}" for m in ("처음", "모두 옮김", "짝마다 비율")])
 
 
+def common(a, b):
+    """두 조각에 다 들어 있는 만큼만: 시간과 높이의 칸마다 작은 쪽 크기를 쓰고, 두 모델의 위상이 어긋난 만큼 줄인다."""
+    from scipy.signal import istft, stft
+    n = a.shape[1]
+    A, B = (stft(x, SR, nperseg=2048, noverlap=1536)[2] for x in (a, b))
+    size = np.minimum(np.abs(A), np.abs(B)) * np.clip(np.cos(np.angle(A) - np.angle(B)), 0, 1)
+    y = istft(A / (np.abs(A) + 1e-12) * size, SR, nperseg=2048, noverlap=1536)[1][:, :n].astype(np.float32)
+    return np.pad(y, ((0, 0), (0, n - y.shape[1])))
+
+
+def two(true_dir, first, one_dir, two_dir):
+    names = sorted({p.name for p in Path(one_dir).glob("*.npz")} & {p.name for p in Path(two_dir).glob("*.npz")})
+    rows, kept = {}, []
+    every = dict.fromkeys(PAIRS, 1)
+    into = {(s, t): float(t != "o") for s, t in PAIRS}  # 드럼·보컬·베이스로 들어오는 것만. '나머지'로 버리는 것은 하지 않는다
+    for f in names:
+        T, one, A, B = (np.load(Path(d) / f) for d in (true_dir, first, one_dir, two_dir))
+        T, one = {k: T[k] for k in KEYS}, {k: one[k] for k in KEYS}
+        if min(np.sqrt((T[k] ** 2).mean()) for k in "db") <= 3e-3:
+            continue
+        n = Path(f).stem
+        kept.append(n)
+        a, b = ({q: X["".join(q)] for q in PAIRS} for X in (A, B))
+        both = {q: common(a[q], b[q]) for q in PAIRS}
+        mean = {q: (a[q] + b[q]) / 2 for q in PAIRS}
+        for name, P, w in (("처음", a, dict.fromkeys(PAIRS, 0)), ("가", a, every), ("나", b, every), ("가, 들어오는 것만", a, into), ("나, 들어오는 것만", b, into),
+                           ("둘의 평균", mean, every), ("둘 다 들은 만큼", both, every), ("둘 다 들은 만큼, 들어오는 것만", both, into)):
+            y = move(one, P, w)
+            rows[n, name] = [sdr(T[k], y[k]) for k in KEYS]
+    base = np.array([rows[n, "처음"] for n in kept])
+    pick = np.random.default_rng(0).integers(0, len(kept), (4000, len(kept)))
+    print(len(kept), "곡. 드럼 / 보컬 / 베이스 / 나머지 평균 SDR, 처음과의 차이 [95%], 0.1dB 넘게 나빠진 곡, 가장 나쁜 곡")
+    methods = list(dict.fromkeys(m for _, m in rows))
+    for m in methods:
+        x = np.array([rows[n, m] for n in kept])
+        d = x - base
+        lo, hi = np.percentile(d[pick].mean(1), [2.5, 97.5], axis=0)
+        print(f"{m:18s}", x.mean(0).round(2), "  ".join(f"{d[:, j].mean():+.2f}[{lo[j]:+.2f}~{hi[j]:+.2f}] {(d[:, j] < -.1).sum()}곡 {d[:, j].min():+.1f}" for j in range(4)))
+    for n in kept:
+        print(n, *[f"{m} {np.round(rows[n, m], 1)}" for m in methods if m != "둘의 평균"])
+
+
 if __name__ == "__main__":
-    {"split": split, "other": other, "score": score}[sys.argv[1]](*sys.argv[2:])
+    {"split": split, "other": other, "two": two, "score": score}[sys.argv[1]](*sys.argv[2:])
