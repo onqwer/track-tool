@@ -1,0 +1,146 @@
+"""나눈 트랙을 같은 모델로 다시 나누고, 나온 조각을 악기끼리 합치면 나아지는지 잰다(사용자의 방법).
+python measure_resplit.py split <stem-fission 소스> <가중치 폴더> <처음 결과 폴더> <저장 폴더> <v1-Small|v1-Large> <겹침 1|2|4> <float16|bfloat16|float32>
+python measure_resplit.py score <정답 폴더> <처음 결과 폴더> <저장 폴더>
+처음 결과와 정답은 곡마다 d·v·b·o가 든 npz다. 짝수 25곡(고르기용)만 쓴다. 어느 방법이든 네 트랙의 합은 원곡 그대로다.
+  모두 옮김  : 트랙 = 네 트랙에서 나온 그 악기 조각을 모두 더한 것
+  더하기만   : 드럼·보컬·베이스 = 처음 트랙 전체 + 다른 트랙에서 나온 그 악기 조각, 나머지 = 원곡 - 셋
+  또렷한 것만: 0.5초마다 조각이 그 트랙보다 GATE dB 넘게 작으면 옮기지 않는다
+  짝마다 비율: '어디서 어디로'마다 옮길 비율(0~1)을 최소제곱으로 정한다
+GATE와 비율은 재는 곡을 뺀 나머지 곡으로만 고른다. '정답을 보고'는 그 곡의 정답으로 비율을 정한 값이라 쓸 수 없고, 이 방법의 천장을 보려고 적는다."""
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+KEYS, SR, STEP, GATES = "dvbo", 44100, 22050, (0, -3, -6, -10, -15, -20, -30)
+PAIRS = [(s, t) for s in KEYS for t in KEYS if s != t]
+
+
+def sdr(a, b):
+    return float(10 * np.log10((a ** 2).sum() / (((a - b) ** 2).sum() + 1e-9) + 1e-9))
+
+
+def split(src, wdir, first, out, model, overlap, dtype):
+    sys.path.insert(0, src)
+    import stem_fission.separator as SP
+    import torch
+    import torch.nn.functional as F
+    from stem_fission.pipeline import StemSeparator
+
+    def fwd(self, x, _c=128):  # 메모리를 아끼려고 프레임을 나눠 계산(결과는 같음)
+        outs = []
+        for z in x.split(_c, 1):
+            b, f, _, _ = z.shape
+            k, v = self.key_value(self.norm(z)).flatten(0, 1).unflatten(-1, (self.heads, 2, -1)).permute(3, 0, 2, 1, 4)
+            q = self.queries.expand(b * f, -1, -1, -1)
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=self.bias)
+            a = self.out(a.transpose(1, 2).flatten(-2)).unflatten(0, (b, f))
+            val, g = self.feed_forward_in(self.feed_forward_norm(a)).chunk(2, dim=-1)
+            outs.append(a + self.feed_forward_out(val * F.silu(g)))
+        return torch.cat(outs, 1)
+    SP.SpectralAttention.forward = fwd
+    old = SP.TransformerBlock.forward
+    SP.TransformerBlock.forward = lambda self, x, rot: torch.cat([old(self, z, rot) for z in x.split(64, 0)], 0)
+    S = StemSeparator.from_pretrained(model, quality="highest", weights_dir=wdir, dtype=getattr(torch, dtype))
+    S.overlap = int(overlap)
+    if model == "v1-Small":
+        S.passes = 1
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for p in sorted(Path(first).glob("*.npz")):
+        i, to = p.stem.split("_")[-1], Path(out) / p.name
+        if p.stem.startswith("train") or int(i) % 2 or to.exists():
+            continue
+        one, got, t = np.load(p), {}, time.time()
+        for s in KEYS:
+            x = one[s].astype(np.float32)
+            n = x.shape[1]
+            e = SR // 2 if S.overlap == 1 else n  # 겹치지 않을 때는 8초 한 조각에 맞춘다
+            y = S.separate(torch.from_numpy(np.concatenate([x[:, :e][:, ::-1], x, x[:, -e:][:, ::-1]], 1).copy()), SR)
+            y = {k[0]: v.numpy()[:, e:e + n] for k, v in y.items()}
+            y["o"] = x - y["d"] - y["v"] - y["b"]
+            got |= {f"{s}{k}": y[k].astype(np.float32) for k in KEYS}
+        np.savez(to, **got)
+        print(p.stem, round(time.time() - t, 1), "초", flush=True)
+
+
+def gated(piece, whole, gate):
+    n = piece.shape[1]
+    k = -(-n // STEP)
+    e = lambda x: np.array([(x[:, i * STEP:(i + 1) * STEP] ** 2).mean() for i in range(k)]) + 1e-12  # noqa: E731
+    w = np.repeat((10 * np.log10(e(piece) / e(whole)) > gate).astype(np.float32), STEP)[:n]
+    return piece * np.convolve(np.pad(w, 2205, mode="edge"), np.hanning(4411) / np.hanning(4411).sum(), "valid")[:n]
+
+
+def move(one, pieces, w):
+    """pieces[s, t]를 w[s, t]만큼 s에서 빼 t에 더한다."""
+    out = {k: one[k].copy() for k in KEYS}
+    for (s, t), x in pieces.items():
+        if w[s, t]:
+            out[s] -= w[s, t] * x
+            out[t] += w[s, t] * x
+    return out
+
+
+def solve(A, b):
+    """0~1 사이로 묶은 최소제곱(좌표마다 되풀이)"""
+    w = np.zeros(len(b))
+    for _ in range(300):
+        for j in range(len(b)):
+            if A[j, j] > 0:
+                w[j] = np.clip(w[j] + (b[j] - A[j] @ w) / A[j, j], 0, 1)
+    return w
+
+
+def score(true_dir, first, out):
+    rows, normal, kept = {}, {}, []
+    for p in sorted(Path(out).glob("*.npz")):
+        T, one, R = np.load(Path(true_dir) / p.name), np.load(Path(first) / p.name), np.load(p)
+        T, one = {k: T[k] for k in KEYS}, {k: one[k] for k in KEYS}
+        if min(np.sqrt((T[k] ** 2).mean()) for k in "db") <= 3e-3:
+            continue
+        n = p.stem
+        kept.append(n)
+        mix = sum(T.values())
+        P = {(s, t): R[s + t] for s, t in PAIRS}
+        put = lambda name, y: rows.__setitem__((n, name), [sdr(T[k], y[k]) for k in KEYS])  # noqa: E731, B023
+        put("처음", one)
+        put("모두 옮김", move(one, P, dict.fromkeys(PAIRS, 1)))
+        add = {t: one[t] + sum(P[s, t] for s in KEYS if s != t) for t in "dvb"}
+        put("더하기만", add | {"o": mix - sum(add.values())})
+        for g in GATES:
+            put(f"문턱 {g}", move(one, {q: gated(P[q], one[q[0]], g) for q in PAIRS}, dict.fromkeys(PAIRS, 1)))
+        # 오차^2의 합을 줄이는 비율. 곡과 트랙마다 처음 오차로 나누어 dB에 가깝게 본다
+        err = {k: T[k] - one[k] for k in KEYS}
+        scale = {k: 1 / ((err[k] ** 2).sum() + 1e-9) for k in KEYS}
+        A, b = np.zeros((12, 12)), np.zeros(12)
+        for i, (s, t) in enumerate(PAIRS):
+            b[i] = scale[t] * (P[s, t] * err[t]).sum() - scale[s] * (P[s, t] * err[s]).sum()
+            for j, (s2, t2) in enumerate(PAIRS):
+                d = (P[s, t] * P[s2, t2]).sum()
+                A[i, j] = d * sum(scale[k] * ((k == t) - (k == s)) * ((k == t2) - (k == s2)) for k in KEYS)
+        normal[n] = A, b
+        put("정답을 보고(천장)", move(one, P, dict(zip(PAIRS, solve(A, b)))))
+    for p in kept:
+        g = max((None, *GATES), key=lambda g: np.mean([rows[n, "처음" if g is None else f"문턱 {g}"] for n in kept if n != p]))
+        rows[p, "또렷한 것만"] = rows[p, "처음" if g is None else f"문턱 {g}"]
+        w = solve(sum(normal[n][0] for n in kept if n != p), sum(normal[n][1] for n in kept if n != p))
+        T, one, R = (np.load(Path(d) / f"{p}.npz") for d in (true_dir, first, out))
+        y = move({k: one[k] for k in KEYS}, {(s, t): R[s + t] for s, t in PAIRS}, dict(zip(PAIRS, w)))
+        rows[p, "짝마다 비율"] = [sdr(T[k], y[k]) for k in KEYS]
+    print(len(kept), "곡. 드럼 / 보컬 / 베이스 / 나머지 평균 SDR, 처음과의 차이 [95%], 나빠진 곡")
+    base = np.array([rows[n, "처음"] for n in kept])
+    pick = np.random.default_rng(0).integers(0, len(kept), (4000, len(kept)))
+    for m in ("처음", "모두 옮김", "더하기만", *[f"문턱 {g}" for g in GATES], "또렷한 것만", "짝마다 비율", "정답을 보고(천장)"):
+        a = np.array([rows[n, m] for n in kept])
+        d = a - base
+        lo, hi = np.percentile(d[pick].mean(1), [2.5, 97.5], axis=0)
+        print(f"{m:12s}", a.mean(0).round(2), "  ".join(f"{d[:, j].mean():+.2f}[{lo[j]:+.2f}~{hi[j]:+.2f}] {(d[:, j] < -.1).sum()}곡" for j in range(4)))
+    w = solve(sum(x[0] for x in normal.values()), sum(x[1] for x in normal.values()))
+    print("모든 곡으로 정한 비율", {s + "→" + t: round(float(x), 2) for (s, t), x in zip(PAIRS, w)})
+    for n in kept:
+        print(n, *[f"{m} {np.round(rows[n, m], 1)}" for m in ("처음", "모두 옮김", "짝마다 비율")])
+
+
+if __name__ == "__main__":
+    {"split": split, "score": score}[sys.argv[1]](*sys.argv[2:])

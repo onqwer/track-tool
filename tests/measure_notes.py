@@ -1,6 +1,7 @@
 """음표 찾기 모델을 같은 소리로 견준다: 지금 앱(Basic Pitch + attack.py)과 MuScriptor. 악기 하나씩의 깨끗한 소리로 잰다.
 차례대로 실행한다. 정답이 든 items.json과 잘라 둔 소리는 작업폴더에만 두고 저장소에 올리지 않는다.
   python measure_notes.py list  작업폴더 <GuitarSet annotation> <GuitarSet audio_mono-mic> <babyslakh_16k>   (앱의 파이썬)
+  python measure_notes.py voice 작업폴더 <vocadito 폴더>   (노래를 목록에 더한다. 사람 둘이 적은 정답 가운데 A1로 잰다) (앱의 파이썬)
   python measure_notes.py app   작업폴더                                                                    (앱의 파이썬)
   python measure_notes.py mus   작업폴더 <모델 safetensors 경로 또는 large> [float16|float32]               (MuScriptor 파이썬, 그래픽카드)
   python measure_notes.py score 작업폴더                                                                    (앱의 파이썬)
@@ -62,21 +63,48 @@ def make_list(work: Path, jams: Path, mic: Path, slakh: Path):
     print(len(out), "개", {g: sum(x["group"] == g for x in out) for g in sorted({x["group"] for x in out})}, "정답 음", sum(len(x["notes"]) for x in out))
 
 
+def add_voice(work: Path, voc: Path):
+    import csv
+
+    import soundfile as sf
+    out = [x for x in items(work) if x["group"] != "녹음 노래"]
+    read = lambda i, a: [[float(c) for c in q] for q in csv.reader(open(next(voc.rglob(f"Notes/vocadito_{i}_notesA{a}.csv")), encoding="utf-8")) if q]  # noqa: E731
+    midi = lambda rows: sorted([a, a + d, 69 + 12 * float(np.log2(hz / 440))] for a, hz, d in rows)  # noqa: E731
+    for n in first([f"vocadito_{i}" for i in range(1, 41)], 20):
+        i = n.split("_")[1]
+        y, sr = sf.read(str(next(voc.rglob(f"Audio/{n}.wav"))), always_2d=True)
+        sf.write(work / f"V_{n}.wav", y.mean(1), sr)
+        out.append({"name": f"V_{n}", "group": "녹음 노래", "notes": midi(read(i, 1)), "other": midi(read(i, 2))})
+    (work / "items.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    print(len(out), "개. 사람끼리 시작 F1", round(100 * np.mean([f1(x["notes"], x["other"])[2] for x in out if "other" in x]), 1))
+
+
 def run_app(work: Path):
     import librosa
     from basic_pitch.inference import predict
     from tracktool import attack
     from tracktool.notes import _model
     from tracktool.score import SURE
-    model, out, t0 = _model(), {}, time.time()
+    from tracktool import score as sc
+    save = work / "app.json"
+    model, out, t0 = _model(), json.loads(save.read_text(encoding="utf-8")) if save.exists() else {}, time.time()
     for x in items(work):
+        if x["name"] in out:
+            continue
         path = work / f"{x['name']}.wav"
         heard, _, ev = predict(str(path), model, **SURE)
         y = librosa.load(str(path), sr=attack.SR, mono=True)[0]
+        if x["group"] == "녹음 노래":  # 앱은 보컬 트랙에 attack.py를 쓰지 않고 score.py의 예전 방법을 쓴다
+            spec = np.abs(librosa.stft(y, n_fft=sc.NFFT, hop_length=sc.HOP)) ** 2
+            level = lambda a, b: np.sqrt(np.mean(y[int(a * attack.SR):max(int(b * attack.SR), int(a * attack.SR) + 1)] ** 2 + 1e-12))  # noqa: E731, B023
+            ns = [{"t": "vocals", "s": float(e[0]), "e": float(e[1]), "p": int(e[2]), "v": float(e[3])} for e in ev if level(e[0], e[1]) > sc.AUDIBLE]
+            ns = sc.drop_ghosts(ns, lambda n: sc._rise(spec, n["p"], n["s"], attack.SR))  # noqa: B023
+            out[x["name"]] = {"앱": [[n["s"], n["e"], n["p"]] for n in ns], "Basic Pitch만": [[float(e[0]), float(e[1]), int(e[2])] for e in ev]}
+            continue
         key = "bass" if "Bass" in x["group"] else "guitar"  # 앱은 베이스 트랙만 다르게 다룬다
         got = attack.find_notes({key: attack.Track(y, heard["note"], heard["onset"])})[key]
         out[x["name"]] = {"앱": [[s, e, p] for s, e, p, _ in got], "Basic Pitch만": [[float(e[0]), float(e[1]), int(e[2])] for e in ev]}
-    (work / "app.json").write_text(json.dumps(out), encoding="utf-8")
+    save.write_text(json.dumps(out), encoding="utf-8")
     print("앱", len(out), "개", round(time.time() - t0), "초")
 
 
@@ -140,5 +168,5 @@ def score(work: Path):
 
 if __name__ == "__main__":
     what, work, *rest = sys.argv[1:]
-    {"list": lambda: make_list(Path(work), *map(Path, rest)), "app": lambda: run_app(Path(work)),
+    {"list": lambda: make_list(Path(work), *map(Path, rest)), "voice": lambda: add_voice(Path(work), Path(rest[0])), "app": lambda: run_app(Path(work)),
      "mus": lambda: run_mus(Path(work), *rest), "score": lambda: score(Path(work))}[what]()
