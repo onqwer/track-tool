@@ -216,6 +216,59 @@ def test_rules():
     print("규칙 시험 통과: 0%는 그대로, 50%는 반, 베이스 한 음씩, 같은 음 안 겹침, 화음 한 시각")
 
 
+def mixed_triplets(seeds, mix=.15):
+    """16분 마디 안에서 셋잇단으로 친 박의 음만: (맞음, 이미 맞던 음을 망침, 음 수)"""
+    rows = []
+    for sd in seeds:
+        sg = song(sd, mix=mix)
+        out = T.tidy_notes(sg["notes"], sg["beats"], sg["bar"], 4, 1.0, join=False)["notes"]
+        truth = {x["id"]: x for x in sg["truth"]}
+        got = {n["id"]: n for n in out if "id" in n and not n.get("fake") and not n.get("frag")}
+        for n in sg["notes"]:
+            if "id" not in n or n.get("fake") or n.get("frag"):
+                continue
+            x, o = truth[n["id"]], got.get(n["id"])
+            if x["t"] == "drums" or x["feel"] != "straight" or min(abs(x["qs"] % 1 - 1 / 3), abs(x["qs"] % 1 - 2 / 3)) > 1e-6:
+                continue
+            ok = o is not None and (abs(o["q"] - x["qs"]) < SLOT if "q" in o else abs(o["s"] - x["s"]) <= TOL)
+            rows.append((ok, abs(n["s"] - x["s"]) <= TOL))
+    hit = np.mean([r[0] for r in rows])
+    before = [r for r in rows if r[1]]
+    return hit, np.mean([not r[0] for r in before]), len(rows)
+
+
+def spread_chords(seeds, sp):
+    """피아노 화음의 음마다 시작을 -sp/2~+sp/2 흩는다(0.21.0 음표의 성질). → (한 자리로 모인 화음 몫, 피아노 시작 자리 맞음)"""
+    one, hit = [], []
+    for sd in seeds:
+        sg = song(sd)
+        rng = np.random.default_rng(sd + 999)
+        for n in sg["notes"]:
+            if n["t"] == "piano" and not n.get("fake"):
+                n["s"] += rng.uniform(-sp / 2, sp / 2)
+        out = T.tidy_notes(sg["notes"], sg["beats"], sg["bar"], 4, 1.0, join=False)["notes"]
+        truth = {x["id"]: x for x in sg["truth"]}
+        g = {}
+        for n in out:
+            if n["t"] == "piano" and "id" in n and not n.get("fake") and not n.get("frag"):
+                x = truth[n["id"]]
+                hit.append("q" in n and abs(n["q"] - x["qs"]) < SLOT)
+                if "q" in n:
+                    g.setdefault(x["qs"], set()).add(round(n["q"], 3))
+        one += [len(v) == 1 for v in g.values()]
+    return np.mean(one), np.mean(hit)
+
+
+def test_mixed_and_spread():
+    """F1 보완: 한 마디 안에 16분과 셋잇단이 섞인 곳, 시작이 0.1초까지 흩어진 화음. 값은 정하는 곡에서 정했다."""
+    a, b, n = mixed_triplets(CHECK)
+    print(f"  16분 마디 안 셋잇단 박의 음 {n}개(확인하는 곡): 맞음 {a * 100:.1f}% 망침 {b * 100:.2f}% (고치기 전 13.7% / 74.81%)")
+    assert a >= .45 and b <= .2, (a, b)
+    one, hit = spread_chords(CHECK, .1)
+    print(f"  화음 시작 ±0.05초 흩어짐: 한 자리로 모임 {one * 100:.1f}%, 시작 자리 맞음 {hit * 100:.1f}% (고치기 전 97.6% / 88.6%)")
+    assert one >= .98 and hit >= .9, (one, hit)
+
+
 def main():
     test_rules()
     test_score()
@@ -239,6 +292,7 @@ def main():
     print("참고(합격에 넣지 않음, 확인하는 곡):")
     show("흔들림 ±40~60ms", table(CHECK, tidy_run, jit=(.04, .06))[0])
     show("16분 마디 안에 셋잇단 박 15%", table(CHECK, tidy_run, mix=.15)[0])
+    test_mixed_and_spread()
     print("합격")
 
 

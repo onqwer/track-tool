@@ -38,7 +38,7 @@ def load(folder) -> dict:
         s["tracks"] = {str(k): _clean(v) for k, v in got["tracks"].items()}
         s["export"] = dict(got.get("export") or {})
         s["grid"] = min(max(float(got.get("grid", 1.0)), 0.0), 1.0)
-        s["names"] = {str(k): str(v) for k, v in (got.get("names") or {}).items()}
+        s["names"] = {str(k): "".join(c for c in str(v) if c.isprintable() or c == "\u200d") for k, v in (got.get("names") or {}).items()}
         s["colors"] = {str(k): v for k, v in (got.get("colors") or {}).items() if re.fullmatch("#[0-9a-fA-F]{6}", str(v))}
         s["order"] = [str(k) for k in got.get("order") or []]
         for k in ("log", "redo"):
@@ -193,7 +193,7 @@ def describe(folder, kind: str, new: dict[str, str]) -> None:
     with _lock:
         s = load(folder)
         for k, v in new.items():
-            v = " ".join(str(v or "").split())[:NAME]
+            v = " ".join("".join(c if c.isprintable() or c.isspace() or c == "\u200d" else "" for c in str(v or "")).split())[:NAME]  # 안 보이는 글자는 XML을 깨뜨린다
             if kind == "colors" and v and not re.fullmatch("#[0-9a-fA-F]{6}", v):
                 raise ValueError("쓸 수 없는 색이에요.")
             if v:

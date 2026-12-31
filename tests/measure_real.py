@@ -47,14 +47,14 @@ def stems_of(path: Path) -> dict[str, np.ndarray]:
 
 def cache(data: Path, out: Path, part: str | None):
     from tracktool import mega
-    from tracktool.separate import CUT, RENAME, SKIP, VOICE, _blocks, pick_device
+    from tracktool.separate import BEATS, CUT, RENAME, SKIP, TUNED, VOICE, _steady, pick_device
     model = mega.load_mega(mega.cached_model(), pick_device("auto"))
     names = [RENAME.get(k, k) for k in model.names]
     out.mkdir(parents=True, exist_ok=True)
 
     def listen(x):
         y = np.zeros((len(names), 2, x.shape[1]), np.float32)
-        for at, b in _blocks(model, x):
+        for at, b in _steady(model, x):
             y[..., at:at + b.shape[-1]] = b
         return y
 
@@ -67,10 +67,12 @@ def cache(data: Path, out: Path, part: str | None):
         n = mix.shape[1]
         long = np.concatenate([mix[:, ::-1], mix, mix[:, ::-1]], 1)  # 7초는 모델에 짧아서 앞뒤를 되비춰 늘린다
         one = listen(long)
-        two = listen(long - np.float32(CUT) * one[names.index("vocals")])
+        quiet = long - np.float32(CUT) * one[names.index("vocals")]
+        two = listen(quiet)
+        three = listen(quiet - np.float32(CUT) * sum(two[names.index(k)] for k in TUNED))
         got = {}
         for j, k in enumerate(names):
-            y = (one if k in VOICE else two)[j][:, n:2 * n]
+            y = (one if k in VOICE else three if k in BEATS else two)[j][:, n:2 * n]
             if k not in SKIP and np.sqrt((y ** 2).mean()) > 3e-4:
                 got["R_" + k] = y
         np.savez(p, mix=mix, name=f.stem, **{"T_" + k: x for k, x in true.items()}, **got)
