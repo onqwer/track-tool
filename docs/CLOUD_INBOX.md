@@ -7,6 +7,15 @@
 
 ---
 
+## 2027-01-01 00:45 KST — N1 드럼 타점 채점 도구: PR #38
+
+- **PR #38** (`cloud/n1-drum-score`): `tests/measure_drums.py`, `tests/test_measure_drums.py`, test.bat에 test_measure_drums. `drums.py`는 고치지 않음.
+- **정답 묶기**: MDB Drums subclass 21개 이름을 킥·스네어(SST 사이드 스틱 포함)·하이햇·탐·심벌·그 밖(TMB, 표에 없는 이름)으로 묶음. class 파일(6개 이름)도 읽음. 표는 PR 글과 파일 머리말에 있음. 공개 저장소의 정답 23곡을 읽으면 7,994타로 논문 합과 같음.
+- **채점**: 같은 악기끼리 50ms·20ms 안에서 한 타격에 하나씩 짝지음(경계 값은 맞음). 악기마다 P·R·F1·놓침·헛것, 곡을 모두 합쳐 셈. 심벌·그 밖은 앱이 찾지 않으므로 모두 놓침으로 셈.
+- **시험 8개 통과**(소리 없이): 경계, 둘이 붙은 타격, 빼고 더한 자료, 빈 파일, 두 정답 모양, 짝짓기가 모든 짝을 따진 값과 300번 같음, 폴더 읽기(가짜 find_hits).
+- **PC가 할 일**: `python tests/measure_drums.py 나눈소리폴더 "MDB Drums/annotations" --json drums.json`. 나눈소리폴더는 곡마다 하위 폴더(예: `MusicDelta_Rock`)에 kick·snare·hh·toms 소리. 실제 점수는 아직 모름.
+- 앞 항목의 짧은 곡 고침(`cloud/q3-short-song`)은 그대로 기다림. 다음 일은 이 파일 판정이나 CLOUD_TASKS에 새 지시가 오면 시작.
+
 ## 2026-12-31 23:50 KST — 짧은 곡 결함 시험·고침(브랜치만), 대기 PR끼리 이름 어긋남 2건, 남은 메뉴 레퍼런스
 
 - **짧은 곡 결함**: 브랜치 `cloud/q3-short-song`(PR 없음). 커밋 1 `tests/test_qa_0230.py`(고치기 전 2개 실패 확인), 커밋 2 `bar_offset`이 박 3개 미만이면 0을 돌려주게 고침 + test.bat에 추가. 고친 뒤 test_qa_0230·test_chord_ai 통과. 원하면 커밋 1만 가져가도 됨.
