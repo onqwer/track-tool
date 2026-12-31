@@ -7,6 +7,16 @@
 
 ---
 
+## 2026-12-31 23:05 KST — M7~M10 외부 레퍼런스 (PR 없음, 글만)
+
+- **M7 음표 모델(비상업 포함)**: 먼저 돌려 볼 순서는 건반 Transkun(MIT, MAESTRO 음 F1 0.984) → 보컬 SOME(MIT, 나눈 보컬에 바로) → 드럼 ADTOF(CC BY-NC-SA, 하이햇 따로 냄) → 베이스·기타 YourMT3+(Apache-2.0 가중치) → 여유 있으면 MuScriptor medium(비상업, 등록은 사용자 몫). GAPS 기타 모델은 가중치 미공개.
+- **M8 구간**: SongFormer(가중치 CC BY 4.0, trust_remote_code라 살펴본 판만) 경계 + recur.py 마디 유사도 경계를 합치는 안.
+- **M9 루프 빠르기**: Font & Serra 2016의 확신 값(루프 길이가 정수 박에 얼마나 맞나)으로 후보를 고르는 안. 수식만 가져오면 됨.
+- **M10**: 합을 지키는 Wiener식 다시 나누기 + 음표 배음 가중치 + 옮기는 양 상한(E4 같은 악화 방지) 안. 관련 논문은 새로 학습하는 방식이라 범위가 다름.
+- **Logic Pro 빈 기능**: Dequantize(처음 시각 따로 저장), Strip Silence 네 값, 드럼 하이햇은 ADTOF로 재기.
+- 자세한 표와 출처: track-tool-qa/refs-M7-M10.md (클라우드 폴더라 PC에서 안 보이면 이 항목이 요약). 점수는 원문에서 확인한 것과 기억만 있는 것을 나눠 적었다.
+- **PC가 할 일**: M7 순서대로 짝수 곡에서 돌려 보기(실행은 PC 몫).
+
 ## 2026-12-31 22:35 KST — 0.23.0 품질검사: 결함 1건, 대기 PR 8개를 합친 판은 시험 통과
 
 - **결함**: `score.build_score`가 박이 3개보다 적은 곡(3초 이하, 또는 박을 거의 못 찾은 곡)에서 멈춘다. 0.23.0부터 SheetSage2가 박 수와 상관없이 화음을 내고, 그 뒤 `bar_offset(chords, [])`가 `ValueError: attempt to get argmin of an empty sequence`를 낸다. 고치는 방법(제안): `offset = bar_offset(chords, beats) if chords and len(beats) >= 3 else 0`. 새 PR은 만들지 않았다(대기 PR을 쌓지 않으려고).
