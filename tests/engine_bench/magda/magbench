@@ -1,0 +1,2 @@
+#!/bin/bash
+LD_PRELOAD=/home/user/bench/magda/rl.so exec /home/user/bench/magda/magbench.bin "$@"

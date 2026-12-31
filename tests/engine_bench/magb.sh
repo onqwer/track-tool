@@ -1,0 +1,2 @@
+cp /home/user/bench/magda/magbench_main.cpp /home/user/engines/magda/magda/daw/cli/magda_cli_main.cpp; cd /home/user/engines/magda/build
+C=$(ninja -t commands magda/daw/CMakeFiles/magda_cli.dir/cli/magda_cli_main.cpp.o | tail -1); eval "$C -I../magda/engine" 2>&1 | grep "error" ; sed -i 's|/bench/magda/magbench |/bench/magda/magbench.bin |' /tmp/link.sh; bash -e /tmp/link.sh 2>&1 | grep -v warn | tail -5 | cut -c1-300
