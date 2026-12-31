@@ -8,7 +8,7 @@
   다른 음의 배음 자리(+12·+19·+24, 세기 0.6배). 길이와 세기는 원래 음에서 가져와, 길이·세기로는 가를 수 없게 한다.
 - 화음은 POP909의 chord_midi.txt를 '앱의 화음 찾기가 준 것' 대신으로 넣는다(정답으로 쓰지 않음). 조는 음표로 어림한다.
 """
-import sys, glob, os, collections
+import sys, glob, os
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 POP = sys.argv[1] if len(sys.argv) > 1 else "POP909-Dataset"
