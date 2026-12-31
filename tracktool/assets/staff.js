@@ -140,15 +140,27 @@
       });
       bar.minW = SP * 1.4 + bar.colW.reduce((a, b) => a + b, 0);
     });
-    // 단의 세로 자리(줄 하나 안에서). 덧줄 자리로 위아래 4칸씩
-    let y = SP * 2.5;
+    // 단의 세로 자리(줄 하나 안에서). 기본은 덧줄 자리로 위아래 4칸 남짓. 곡에 아주 높거나 낮은 음이 있으면
+    // 그 음(덧줄·머리)이 위아래 단이나 트랙 이름 줄에 닿지 않을 만큼 넓힌다. 모든 줄이 같은 높이라 곡 전체에서 가장 먼 음을 본다
+    const ext = parts.map(p => p.clefs.map(() => ({ lo: 99, hi: -99 })));
+    bars.forEach(bar => bar.voices.forEach(vc => vc.evs.forEach(ev => (ev.heads || []).forEach(h => {
+      const e = ext[vc.pi][vc.staff - 1]; e.lo = Math.min(e.lo, h.pos); e.hi = Math.max(e.hi, h.pos);
+    }))));
+    const above = (pi, si) => { const e = ext[pi][si], b = bottomOf(parts[pi].clefs[si]); return e.hi > -99 ? Math.max(0, (e.hi - b - 8) * SP / 2 + SP) : 0; };
+    const below = (pi, si) => { const e = ext[pi][si], b = bottomOf(parts[pi].clefs[si]); return e.lo < 99 ? Math.max(0, (b - e.lo) * SP / 2 + SP) : 0; };
+    let y = 0, under = 0;
     const staffY = [];
     parts.forEach((part, pi) => {
       staffY[pi] = [];
-      part.clefs.forEach((c, si) => { y += SP * (si ? 3.5 : 4.5); staffY[pi][si] = y; y += SP * 4; });
-      y += SP * 3.5;
+      part.clefs.forEach((c, si) => {
+        const usual = !pi && !si ? SP * 7 : si ? SP * 3.5 : SP * 8;
+        y += Math.max(usual, under + above(pi, si) + (si ? 0 : SP * 3.8) + SP * 0.5);  // 3.8칸: 트랙 이름 줄
+        staffY[pi][si] = y;
+        y += SP * 4;
+        under = below(pi, si);
+      });
     });
-    return { model, parts, bars, M, DIV, fifths, staffY, sysH: y + SP, total };
+    return { model, parts, bars, M, DIV, fifths, staffY, sysH: y + Math.max(SP * 4.5, under + SP * 0.5), total };
   }
 
   // ---------------------------------------------------------------- 2. 줄 바꿈(너비가 바뀔 때마다, O(마디 수))
