@@ -23,6 +23,7 @@ from .beats import change, find, settle
 from .chords import FLAT, SHARP, TONES, SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
+from .separate import kind
 
 VERSION = 3
 EAR = 2               # 음표를 찾는 방식의 판. 2 = 정말 다시 친 순간만(attack.py)
@@ -45,7 +46,7 @@ EASY = {"7": "", "maj7": "", "m7": "m", "6": "", "m6": "m", "m7b5": "dim", "dim7
 
 
 def is_drum(track: str) -> bool:
-    return COPY.sub("", track) in UNPITCHED
+    return kind(COPY.sub("", track)) in UNPITCHED
 
 
 def _hz(m):
@@ -333,9 +334,9 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         mono[k] = librosa.resample(m, orig_sr=sr, target_sr=SR)
         if not is_drum(k):
             spec[k] = np.abs(librosa.stft(m, n_fft=NFFT, hop_length=HOP)) ** 2
-            if COPY.sub("", k) not in VOICES:
+            if kind(COPY.sub("", k)) not in VOICES:
                 full[k] = m if sr == attack.SR else librosa.resample(m, orig_sr=sr, target_sr=attack.SR)
-        if COPY.sub("", k) not in VOICES:
+        if kind(COPY.sub("", k)) not in VOICES:
             band += a
     seconds = mix.shape[1] / sr
     write_mp3(mix, sr, mix_mp3(stems, folder))
@@ -345,7 +346,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     beats = []
     if np.abs(y).max() > 1e-3 and seconds > 3:
         beats = find(y)
-    tones = [k for k in mono if not is_drum(k) and COPY.sub("", k) not in VOICES]
+    tones = [k for k in mono if not is_drum(k) and kind(COPY.sub("", k)) not in VOICES]
     chords, by = [], "SheetSage2"
     if tones and np.abs(mix).max() > 1e-3:
         report(0.13, "화음 모델 불러오는 중 (처음 한 번은 2.8GB를 받아 오래 걸려요)")
@@ -390,7 +391,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         whole = Path(folder) / "_band.wav"
         try:
             save_audio(band, sr, whole, "float")
-            every = gather({k: wide[k] for k in tools} | {"mix": notes_in(whole, sum(mono[k] for k in mono if COPY.sub("", k) not in VOICES))[1]})
+            every = gather({k: wide[k] for k in tools} | {"mix": notes_in(whole, sum(mono[k] for k in mono if kind(COPY.sub("", k)) not in VOICES))[1]})
         finally:
             whole.unlink(missing_ok=True)
         if every:
