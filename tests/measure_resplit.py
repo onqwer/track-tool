@@ -119,7 +119,8 @@ def gated(piece, whole, gate):
     k = -(-n // STEP)
     e = lambda x: np.array([(x[:, i * STEP:(i + 1) * STEP] ** 2).mean() for i in range(k)]) + 1e-12  # noqa: E731
     w = np.repeat((10 * np.log10(e(piece) / e(whole)) > gate).astype(np.float32), STEP)[:n]
-    return piece * np.convolve(np.pad(w, 2205, mode="edge"), np.hanning(4411) / np.hanning(4411).sum(), "valid")[:n]
+    from scipy.signal import fftconvolve
+    return piece * fftconvolve(np.pad(w, 2205, mode="edge"), np.hanning(4411) / np.hanning(4411).sum(), "valid")[:n].astype(np.float32)
 
 
 def move(one, pieces, w):
@@ -218,7 +219,8 @@ def two(true_dir, first, one_dir, two_dir):
         both = {q: common(a[q], b[q]) for q in PAIRS}
         mean = {q: (a[q] + b[q]) / 2 for q in PAIRS}
         for name, P, w in (("처음", a, dict.fromkeys(PAIRS, 0)), ("가", a, every), ("나", b, every), ("가, 들어오는 것만", a, into), ("나, 들어오는 것만", b, into),
-                           ("드럼은 가, 그 밖은 둘 다", {q: a[q] if "d" in q else both[q] for q in PAIRS}, every), ("둘의 평균", mean, every), ("둘 다 들은 만큼", both, every), ("둘 다 들은 만큼, 들어오는 것만", both, into)):
+                           ("드럼은 가, 그 밖은 둘 다", {q: a[q] if "d" in q else both[q] for q in PAIRS}, every), ("보컬이 낀 것만 둘 다", {q: both[q] if "v" in q else a[q] for q in PAIRS}, every),
+                           ("보컬은 둘 다, 보컬에서 빼지 않음", {q: both[q] if "v" in q else a[q] for q in PAIRS}, {q: float(q[0] != "v") for q in PAIRS}), ("둘의 평균", mean, every), ("둘 다 들은 만큼", both, every), ("둘 다 들은 만큼, 들어오는 것만", both, into)):
             y = move(one, P, w)
             rows[n, name] = [sdr(T[k], y[k]) for k in KEYS]
     base = np.array([rows[n, "처음"] for n in kept])
