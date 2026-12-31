@@ -6,6 +6,8 @@ render_vst(notes, seconds, sr, 플러그인 경로) → (2, 샘플). 무료 VST3
 - 악기는 따로 띄운 프로세스의 주 스레드에서 부르고 연주한다. VST3는 처음 부를 때 주 스레드를 요구하고, 앱은 요청을 다른 스레드에서
   처리하기 때문이다. 악기가 멈추거나 죽어도 앱은 살고, 프로세스를 살려 두어 두 번째부터는 부르는 시간이 들지 않는다.
 - 연주마다 악기를 처음 불렀을 때의 상태로 되돌린 뒤 params를 넣는다. 앞 연주의 설정이 남지 않는다.
+  Surge XT처럼 통째 상태(raw_state)를 다음 소리를 만들 때에야 적용하는 악기가 있어, 되돌린 뒤 빈 소리를 짧게(FLUSH초) 한 번
+  만들어 상태를 먼저 적용시키고 params를 넣는다. 안 그러면 바로 뒤에 넣은 params를 상태가 덮어쓴다(새 PC에서 잼).
 - 크기는 악기가 낸 그대로다(음이 많으면 1을 넘을 수 있다). 저장하는 쪽에서 잘리지 않게 맞춘다.
 
 설치: pip install pedalboard  (윈도우·맥·리눅스 휠 있음). GPLv3라 앱에 넣어 배포하면 THIRD_PARTY.md에 적는다.
@@ -20,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+FLUSH = 0.05       # 되돌린 상태를 적용시키려고 만드는 빈 소리의 길이(초). 새 PC의 Surge XT에서 0.05초로 됨
 TAIL = 2.0          # 악기의 여운을 위해 더 만드는 시간(초). 곡 길이에서 자른다
 LOAD_WAIT = 120.0   # 악기를 처음 부를 때 기다리는 시간(초)
 PLAY_WAIT = 60.0    # 연주를 기다리는 시간(초). 곡 길이의 절반을 더한다
@@ -76,7 +79,8 @@ class Player:
 
     def render(self, path: str, notes, seconds: float, sr: int, params: dict | None = None) -> np.ndarray:
         plug, first = self.load(path)
-        _restore(plug, first)
+        if _restore(plug, first) == "raw":
+            _flush(plug, sr)
         for k, v in (params or {}).items():
             setattr(plug, k, v)
         return play(plug, notes, seconds, sr)
@@ -94,22 +98,33 @@ def _snapshot(plug):
         return None
 
 
-def _restore(plug, first):
+def _restore(plug, first) -> str | None:
+    """처음 상태로 되돌리고, 무엇으로 되돌렸는지("raw" | "params")를 돌려준다."""
     if not first:
-        return
+        return None
     kind, data = first
     if kind == "raw":
         try:
             plug.raw_state = data
-            return
+            return "raw"
         except Exception:  # noqa: BLE001
-            pass
-        return
+            return None
     for k, v in data.items():
         try:
             setattr(plug, k, v)
         except Exception:  # noqa: BLE001 - 읽기만 되는 매개변수
             pass
+    return "params"
+
+
+def _flush(plug, sr: int) -> None:
+    """음 없이 짧은 소리를 만들어, 넣어 둔 통째 상태를 악기가 적용하게 한다. 그 소리는 버리고 여운이 남지 않게 되돌린다."""
+    try:
+        plug([], duration=FLUSH, sample_rate=sr, num_channels=2)
+    except Exception:  # noqa: BLE001 - 빈 소리를 못 만드는 악기는 그대로 둔다
+        pass
+    if hasattr(plug, "reset"):
+        plug.reset()
 
 
 def play(plug, notes, seconds: float, sr: int) -> np.ndarray:

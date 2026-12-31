@@ -128,6 +128,19 @@ def test_thread_and_params():
     print(f"통과 test_thread_and_params: 다른 스레드에서 연주, gain 0.25 → 다음 연주는 처음 값 1.0 ({a:.2f}, {b:.2f})")
 
 
+def test_velocity_through_host():
+    """세기가 따로 띄운 프로세스를 거쳐 악기까지 그대로 가는지(새 PC의 Surge XT는 세기 0.2·0.5·0.9가 모두 -23dB였다)."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            bundle, _ = _bundle(d)
+            got = [np.abs(pb.render_vst([(0.1, 0.5, 69, v)], 1.0, SR, bundle, loader="fake_vst:load")).max() for v in (0.2, 0.5, 0.9)]
+    finally:
+        pb.close()
+    want = [round(v * 127) / 127 for v in (0.2, 0.5, 0.9)]
+    assert all(abs(g - w) < 0.01 for g, w in zip(got, want)), (got, want)
+    print(f"통과 test_velocity_through_host: 세기 0.2·0.5·0.9 → 크기 {' '.join(f'{g:.2f}' for g in got)} (MIDI 세기 그대로)")
+
+
 def _try(f):
     try:
         f()
