@@ -355,7 +355,9 @@ def _make_notes(state, progress, again):
         again = again or old_ear(state["stems"], state["dir"]) == "fresh"
         None if again else add_hits(state["stems"], state["dir"])
         if again or not load_score(state["stems"], state["dir"]):
-            build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
+            by = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m)).get("chords_by", "")
+            if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
+                gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
     except NotesUnavailable as e:
         if not add_hits(state["stems"], state["dir"]):  # 음표 찾기를 설치하지 않은 PC에서는 예전 노트를 그대로 쓴다
             raise gr.Error(str(e))
@@ -466,7 +468,7 @@ def _shape(state) -> dict:
             "auto": (load_score(state["stems"], state["dir"]) or {}).get("auto") or {}}
 
 
-SHEET_VERSION = 1  # 악보 자료의 모양이 바뀌면 올린다
+SHEET_VERSION = 2  # 악보 자료의 모양이 바뀌면 올린다
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
@@ -555,7 +557,7 @@ def do_sheet(state, ask):
             notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
             if not notes:
                 return fail("고른 트랙에 음표가 없어요.")
-            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), grid=12)
+            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"))
             names = _names(state)
             for p in sheet["parts"]:
                 p["name"] = _short(p["track"], names)
@@ -1364,7 +1366,7 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
             from .notation import write_musicxml
             sheet = neat(score)
             sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
-            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", grid=12, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
+            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
         paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes, meter=meter,

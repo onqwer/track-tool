@@ -17,10 +17,10 @@ from typing import Callable
 
 import numpy as np
 
-from . import attack, session
+from . import attack, chord_ai, session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
 from .beats import change, find, settle
-from .chords import FLAT, SHAPES, SHARP, SR, bar_offset, chord_name, find_chords
+from .chords import FLAT, SHARP, TONES, SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
 
@@ -41,7 +41,7 @@ SURE = dict(onset_threshold=0.6, frame_threshold=0.3, minimum_note_length=80)   
 WIDE = dict(onset_threshold=0.4, frame_threshold=0.25, minimum_note_length=60)   # 주인을 가릴 때 견줄 후보(연습 때와 같은 값)
 AUDIBLE = 10 ** (-55 / 20)  # 이보다 조용한 곳의 음표는 거의 무음에서 잘못 뽑힌 것
 NFFT, HOP = 4096, 1024
-EASY = {"7": "", "maj7": "", "m7": "m"}
+EASY = {"7": "", "maj7": "", "m7": "m", "6": "", "m6": "m", "m7b5": "dim", "dim7": "dim", "7sus4": "sus4"}
 
 
 def is_drum(track: str) -> bool:
@@ -346,8 +346,15 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     if np.abs(y).max() > 1e-3 and seconds > 3:
         beats = find(y)
     tones = [k for k in mono if not is_drum(k) and COPY.sub("", k) not in VOICES]
-    chords = []
-    if len(beats) >= 3 and tones:
+    chords, by = [], "SheetSage2"
+    if tones and np.abs(mix).max() > 1e-3:
+        report(0.13, "화음 모델 불러오는 중 (처음 한 번은 2.8GB를 받아 오래 걸려요)")
+        try:  # 모델은 나누지 않은 곡으로 재서 골랐으므로 여기서도 곡 전체를 듣는다
+            chords = chord_ai.find(mix.mean(0), sr, lambda f: report(0.13 + 0.07 * f, "화음 듣는 중"))
+        except chord_ai.ChordsUnavailable as e:
+            by = f"기본: {e}"
+            report(0.13, f"{e} 기본 방법으로 화음을 찾는 중")
+    if by != "SheetSage2" and len(beats) >= 3 and tones:
         step = float(np.median(np.diff(beats)))
         edges = beats + [min(beats[-1] + step, seconds)]
         harmony = sum(mono[k] for k in tones)
@@ -393,7 +400,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     from .drums import hits_in
     notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried) + carried["notes"]
     score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다. 새 노트를 무사히 쓴 다음에 지운다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
@@ -763,7 +770,7 @@ def parse_chord(name: str) -> tuple[int, str]:
     """"F#m7" → (6, "m7")"""
     root = name[:2] if name[1:2] in ("#", "b") else name[:1]
     names = SHARP if root in SHARP else FLAT
-    if root not in names or name[len(root):] not in SHAPES:
+    if root not in names or name[len(root):] not in TONES:
         raise ValueError("알 수 없는 화음이에요.")
     return names.index(root), name[len(root):]
 
@@ -828,7 +835,7 @@ def fit_chords(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, i
         if c is None or over(c) <= 0:
             continue
         root, kind = parse_chord(c["n"])
-        tones = {(root + s) % 12 for s in SHAPES[kind][0]}
+        tones = {(root + s) % 12 for s in TONES[kind]}
         ups[i] = next(d for d in (0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6) if (n["p"] + d) % 12 in tones)
     move = {i: d for i, d in ups.items() if d}
     if not move:
