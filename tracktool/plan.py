@@ -19,6 +19,7 @@ from .audio_io import discard, load_audio, save_audio
 MERGE_TARGET = "other"
 MIX_FILE = "_mix.wav"
 STATS_FILE = "_plan2.json"  # 고르는 규칙이 바뀌면 이름을 바꿔 다시 계산하게 한다
+EXACT_FILE = "_exact.json"  # 최고 품질로 찾은 트랙의 이름. 이 트랙들은 더하면 원곡인 그대로 쓰고 보정하지 않는다
 RAW_GAIN = 0.5        # 고를 수 있는 전체 트랙(raw)은 FLAC이라 1을 넘으면 잘리므로 절반 크기로 저장
 FRAME_SEC = 0.1
 MAX_GROW = 3.0        # 작게 나온 트랙을 키우는 한도(배). 근거 없이 정한 안전값
@@ -40,7 +41,7 @@ CHILDREN = {
              "bassoon", "harmonica"],
 }
 FOLDED = "드럼 트랙에 합쳐 둠"   # 모델이 드럼에서 빠뜨린 킥·하이햇 등. 자동으로 고를 때는 드럼 트랙 하나로 합친다
-SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
+SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest|ai-[a-z_]+(-[a-z_]+)*))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
 # 세부가 서로 다른 악기인 묶음. 보컬·드럼의 세부는 한 연주의 부분이라 자동으로는 쪼개지 않는다
 NO_BASS = {"bass", "drums", "kick", "snare", "hh", "toms", "vocals", "lead-vocal", "back-vocal"}  # 베이스를 빼지 않는 트랙
 MIXED = ("percussion", "guitar", "keys", "bowed_strings", "wind")
@@ -58,14 +59,15 @@ class StemStat:
 
 
 def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: float, frames: np.ndarray,
-                 mix_frames: np.ndarray, samples: int) -> list[StemStat]:
-    """gram: 트랙끼리의 내적, dot: 트랙과 원곡의 내적, energy: 원곡 에너지, frames: 트랙별 구간 음량."""
+                 mix_frames: np.ndarray, samples: int, exact=()) -> list[StemStat]:
+    """gram: 트랙끼리의 내적, dot: 트랙과 원곡의 내적, energy: 원곡 에너지, frames: 트랙별 구간 음량.
+    exact: 최고 품질로 찾은 트랙. 들리면 먼저 따로 둔다."""
     from .separate import STEM_KO
     energy = max(energy, 1e-12)
     own = np.diag(gram)
     # 뚜렷한 소리 = 그 순간 전체 소리보다 20dB 이내로 크고, 절대 음량도 -50dBFS 이상
     active = ((frames > mix_frames * 0.1) & (frames > 10 ** (-50 / 20))).mean(1)
-    kept: list[int] = []
+    kept = [names.index(k) for k in exact if k in names and active[names.index(k)] >= MIN_ACTIVE and own[names.index(k)] >= MIN_LISTED * energy]
     while len(kept) < MAX_AUTO:
         gain = 2 * (dot - gram[:, kept].sum(1)) - own  # 이 트랙까지 뺐을 때 줄어드는 에너지
         gain[active < MIN_ACTIVE] = -np.inf
@@ -127,6 +129,13 @@ def save_stats(stats: list[StemStat], raw_dir: str | os.PathLike) -> None:
     (Path(raw_dir) / STATS_FILE).write_text(json.dumps([asdict(s) for s in stats], ensure_ascii=False), encoding="utf-8")
 
 
+def _exact(raw_dir: str | os.PathLike) -> list[str]:
+    try:
+        return list(json.loads((Path(raw_dir) / EXACT_FILE).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 def load_stats(raw: dict[str, str | os.PathLike]) -> list[StemStat]:
     """남겨 둔 raw 트랙의 판단 표. 예전에 분리해서 표가 저장되지 않은 작업은 소리에서 다시 계산한다."""
     raw_dir = Path(next(iter(raw.values()))).parent
@@ -155,7 +164,7 @@ def load_stats(raw: dict[str, str | os.PathLike]) -> list[StemStat]:
         for f in files:
             f.close()
     frames = np.concatenate(rms, 1)
-    stats = choose_stems(names, gram[1:, 1:], gram[1:, 0], gram[0, 0], frames[1:], frames[0], n)
+    stats = choose_stems(names, gram[1:, 1:], gram[1:, 0], gram[0, 0], frames[1:], frames[0], n, _exact(raw_dir))
     save_stats(stats, raw_dir)
     return stats
 
@@ -237,6 +246,44 @@ def _rivals(raw, tracks) -> dict[str, np.ndarray]:
     return {s.name: load_audio(raw[s.name])[0] / RAW_GAIN for s in load_stats(raw) if s.keep and s.name not in family}
 
 
+def _apply_exact(raw, tracks: dict[str, np.ndarray], mix: np.ndarray, sr: int, exact: list[str]) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """최고 품질로 찾은 트랙(보컬·드럼·베이스)은 그대로 두고, 그 안의 세부 트랙은 거기서만 떼어 낸다.
+    다른 악기의 보정(크기 맞추기·돌려주기·새는 소리 줄이기)은 셋을 뺀 소리 안에서만 한다. 그래서 셋의 품질이 보정에 깎이지 않는다."""
+    from .clean import clean_tracks
+    from .restore import give_back
+    from .separate import BEATS, VOICE
+    host = lambda k: "vocals" if k in VOICE else "drums" if k in BEATS else None  # noqa: E731
+    whole = {k: tracks[k] if k in tracks else load_audio(raw[k])[0] / RAW_GAIN for k in exact if k in raw}
+    band = mix - sum(whole.values()) if whole else mix.copy()
+    out = {}
+    for h, a in whole.items():
+        inside = {k: x for k, x in tracks.items() if k != h and host(k) == h}
+        if inside:
+            _split_groups(inside, a)
+            for (k, x), size in zip(list(inside.items()), _fit(list(inside.values()), a)):
+                out[k] = x * np.float32(np.clip(size, 0, 1))
+                a = a - out[k]
+        whole[h] = a
+    others = {k: x for k, x in tracks.items() if k not in whole and k not in out}
+    rest = band
+    if others:
+        _split_groups(others, band)
+        _grow(others, band)
+        rest = band - sum(others.values())
+        rest = give_back(others, rest, sr, {k: x for k, x in _rivals(raw, others).items() if k not in whole and host(k) not in whole})
+        band = rest + sum(others.values())
+        others = clean_tracks({**others, MERGE_TARGET: rest}, sr)
+        others.pop(MERGE_TARGET)
+        rest = band - sum(others.values())
+    out.update(others)
+    for h, a in whole.items():
+        if h in tracks:
+            out[h] = a
+        else:
+            rest = rest + a
+    return {k: out[k] for k in tracks}, rest
+
+
 def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str | os.PathLike) -> dict[str, Path]:
     """keep의 트랙을 out_dir에 저장하고, 원곡에서 그 트랙들을 뺀 소리를 '나머지'로 저장한다(raw는 그대로 둠)."""
     out_dir = Path(out_dir)
@@ -248,11 +295,16 @@ def apply_plan(raw: dict[str, str | os.PathLike], keep: list[str], out_dir: str 
         a, sr = load_audio(raw[k])
         tracks[k] = a / RAW_GAIN
     rest, sr = load_audio(Path(next(iter(raw.values()))).parent / MIX_FILE if raw else out_dir / "raw" / MIX_FILE)
-    _split_groups(tracks, rest)
-    _grow(tracks, rest)
-    for a in tracks.values():
-        rest = rest - a
-    if tracks:
+    exact = _exact(Path(next(iter(raw.values()))).parent) if raw else []
+    if exact:
+        tracks = {k: a for k, a in tracks.items() if k not in parts}  # 드럼에서 찾은 킥은 이미 드럼 안에 있다
+        tracks, rest = _apply_exact(raw, tracks, rest, sr, exact)
+    else:
+        _split_groups(tracks, rest)
+        _grow(tracks, rest)
+        for a in tracks.values():
+            rest = rest - a
+    if tracks and not exact:
         from .restore import give_back
         rest = give_back(tracks, rest, sr, _rivals(raw, tracks))
         from .clean import clean_tracks
