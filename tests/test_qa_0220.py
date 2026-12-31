@@ -104,6 +104,17 @@ def test_score_build_holds_note_lock():
     assert seen and all(seen), seen
 
 
+def test_rename_with_control_char_keeps_daw_valid():
+    """[P3] 트랙 이름에 눈에 안 보이는 제어 문자(\\x01 등, 복사해 붙인 글에 섞여 옴)가 있으면 DAWproject 내보내기 XML이 깨진다.
+    session.describe는 공백만 정리하고 제어 문자는 남긴다. check_dawproject도 ParseError로 멈춘다(dawproject.py 155)."""
+    from tracktool import dawproject as D, session
+    from tracktool.edit import Session
+    d, stems = F.song("qa22_daw")
+    session.describe(d, "names", {"guitar": "기타\x01솔로"})
+    out = D.export_dawproject(Session(stems), d / "x.dawproject", names=session.load(d)["names"])
+    assert D.check_dawproject(out) == []
+
+
 if __name__ == "__main__":
     bad = []
     try:
