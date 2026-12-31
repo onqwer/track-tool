@@ -16,7 +16,8 @@ def sdr(a, b):
     return float(10 * np.log10((a ** 2).sum() / (((a - b) ** 2).sum() + 1e-9) + 1e-9))
 
 
-def run(pkg, ckpt, conf, true_dir, out):
+def ear(pkg, ckpt, conf):
+    """모델을 불러, 소리(좌우 x 길이) 하나를 {악기: 소리}로 바꾸는 함수를 준다."""
     sys.path.insert(0, pkg)
     import inspect
 
@@ -32,18 +33,27 @@ def run(pkg, ckpt, conf, true_dir, out):
     w = torch.load(ckpt, map_location="cpu", weights_only=True)
     print(m.load_state_dict(w.get("state_dict", w)), sum(p.numel() for p in m.parameters()) // 10 ** 6, "백만", flush=True)
     m, size, names = m.eval().to(dev), c["audio"]["chunk_size"], c["training"]["instruments"]
-    Path(out).mkdir(parents=True, exist_ok=True)
-    for p in sorted(Path(true_dir).glob("test_*.npz")):
-        to, t = Path(out) / p.name, time.time()
-        if int(p.stem.split("_")[-1]) % 2 or to.exists():
-            continue
-        x = np.load(p)["mix"].astype(np.float32)
+
+    def hear(x):
         n = x.shape[1]
         s = n + n // 2 - size // 2  # 앞뒤를 되비춰 늘리고 가운데 한 조각만 듣는다
         y = np.concatenate([x[:, ::-1], x, x[:, ::-1]], 1)[:, s:s + size]
         with torch.inference_mode():
             z = m(torch.from_numpy(y.copy())[None].to(dev))[0].float().cpu().numpy()
-        z = dict(zip(names, z[..., n - s:2 * n - s]))
+        return dict(zip(names, z[..., n - s:2 * n - s]))
+    return hear
+
+
+def run(pkg, ckpt, conf, true_dir, out):
+    hear = ear(pkg, ckpt, conf)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for p in sorted(Path(true_dir).glob("*.npz")):
+        to, t = Path(out) / p.name, time.time()
+        if p.stem.startswith("train") or int(p.stem.split("_")[-1]) % 2 or to.exists():
+            continue
+        x = np.load(p)
+        x = (x["mix"] if "mix" in x else sum(x[k] for k in KEYS)).astype(np.float32)
+        z = hear(x)
         np.savez(to, d=z["drums"], v=z["vocals"], b=z["bass"], g=z["guitar"], p=z["piano"], r=z["other"], o=x - z["drums"] - z["vocals"] - z["bass"])
         print(p.stem, round(time.time() - t, 1), "초", flush=True)
 

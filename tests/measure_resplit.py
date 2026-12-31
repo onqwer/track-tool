@@ -1,5 +1,6 @@
 """나눈 트랙을 같은 모델로 다시 나누고, 나온 조각을 악기끼리 합치면 나아지는지 잰다(사용자의 방법).
 python measure_resplit.py split <stem-fission 소스> <가중치 폴더> <처음 결과 폴더> <저장 폴더> <v1-Small|v1-Large> <겹침 1|2|4> <float16|bfloat16|float32>
+python measure_resplit.py other <처음 결과 폴더> <저장 폴더> <bs-roformer-infer 폴더> <ckpt> <yaml>   (처음과 다른 모델로 다시 나눔: measure_sw.py의 여섯 악기 모델)
 python measure_resplit.py score <정답 폴더> <처음 결과 폴더> <저장 폴더>
 처음 결과와 정답은 곡마다 d·v·b·o가 든 npz다. 짝수 25곡(고르기용)만 쓴다. 어느 방법이든 네 트랙의 합은 원곡 그대로다.
   모두 옮김  : 트랙 = 네 트랙에서 나온 그 악기 조각을 모두 더한 것
@@ -60,6 +61,25 @@ def split(src, wdir, first, out, model, overlap, dtype):
             y = {k[0]: v.numpy()[:, e:e + n] for k, v in y.items()}
             y["o"] = x - y["d"] - y["v"] - y["b"]
             got |= {f"{s}{k}": y[k].astype(np.float32) for k in KEYS}
+        np.savez(to, **got)
+        print(p.stem, round(time.time() - t, 1), "초", flush=True)
+
+
+def other(first, out, *model):
+    from measure_sw import ear
+    hear = ear(*model)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for p in sorted(Path(first).glob("*.npz")):
+        to, t, got = Path(out) / p.name, time.time(), {}
+        if p.stem.startswith("train") or int(p.stem.split("_")[-1]) % 2 or to.exists():
+            continue
+        one = np.load(p)
+        for s in KEYS:
+            x = one[s].astype(np.float32)
+            z = hear(x)
+            y = {"d": z["drums"], "v": z["vocals"], "b": z["bass"]}
+            y["o"] = x - sum(y.values())
+            got |= {f"{s}{k}": y[k] for k in KEYS}
         np.savez(to, **got)
         print(p.stem, round(time.time() - t, 1), "초", flush=True)
 
@@ -143,4 +163,4 @@ def score(true_dir, first, out):
 
 
 if __name__ == "__main__":
-    {"split": split, "score": score}[sys.argv[1]](*sys.argv[2:])
+    {"split": split, "other": other, "score": score}[sys.argv[1]](*sys.argv[2:])
