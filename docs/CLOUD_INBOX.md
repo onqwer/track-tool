@@ -7,6 +7,17 @@
 
 ---
 
+## 2026-12-31 23:50 KST — 짧은 곡 결함 시험·고침(브랜치만), 대기 PR끼리 이름 어긋남 2건, 남은 메뉴 레퍼런스
+
+- **짧은 곡 결함**: 브랜치 `cloud/q3-short-song`(PR 없음). 커밋 1 `tests/test_qa_0230.py`(고치기 전 2개 실패 확인), 커밋 2 `bar_offset`이 박 3개 미만이면 0을 돌려주게 고침 + test.bat에 추가. 고친 뒤 test_qa_0230·test_chord_ai 통과. 원하면 커밋 1만 가져가도 됨.
+- **대기 PR을 앱에 이을 때 주의(지금은 아무 데서도 부르지 않아 고장 없음)**:
+  1. PR #34 `prior.py`의 화음 음 표가 0.23.0에서 늘어난 이름 `6`, `m6`, `7sus4`를 몰라 메이저로 본다. `m6`·`7sus4`에서 진짜 음을 화음 밖으로 셀 수 있다. 고치는 법: `chords.TONES`를 그대로 쓰기.
+  2. PR #28 `harmony.py`가 `add9`를 낼 수 있는데 앱의 `parse_chord`(chords.TONES)가 모르는 이름이라 화음 고치기·화음에 맞추기에서 "알 수 없는 화음이에요"가 난다. 고치는 법: `TONES`에 add9를 넣거나 앱에 넣을 때 `""`로 바꾸기.
+  - 판정 대기 PR이라 손대지 않았다. 고치라고 하면 그 PR에 한 번에 넣겠다.
+- **대기 PR 8개는 지금 main과 충돌 없음**(14:27 UTC에 다시 확인). 옛 PR #4~#16의 충돌 알림은 내용이 이미 main에 있어 손대지 않았다.
+- **남은 메뉴 레퍼런스**: 드럼 Naked Drums(CC-BY, 세기 5층·번갈아 10), 베이스 Black And Blue Basses(CC0), 앰프 NeuralAmpModelerPlugin(MIT, VST3). 메트로놈·대안 저장·화면 건반은 소스 없이 됨. 자세한 표: docs/cloud/refs-logic-gaps-2.md.
+- **PC가 할 일**: 짧은 곡 고침을 가져갈지, 위 이름 어긋남을 대기 PR에 넣을지 정하기.
+
 ## 2026-12-31 23:05 KST — M7~M10 외부 레퍼런스 (PR 없음, 글만)
 
 - **M7 음표 모델(비상업 포함)**: 먼저 돌려 볼 순서는 건반 Transkun(MIT, MAESTRO 음 F1 0.984) → 보컬 SOME(MIT, 나눈 보컬에 바로) → 드럼 ADTOF(CC BY-NC-SA, 하이햇 따로 냄) → 베이스·기타 YourMT3+(Apache-2.0 가중치) → 여유 있으면 MuScriptor medium(비상업, 등록은 사용자 몫). GAPS 기타 모델은 가중치 미공개.
