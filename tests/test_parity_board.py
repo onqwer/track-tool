@@ -35,11 +35,11 @@ def fill(d: Path, fail=(), accident=()):
         w.writerow(B.COLS)
         for items in B.load(d).values():
             for q in items:
-                w.writerow([q["id"], "", "", "", "불합격" if q["id"] in fail else "통과", "꺼짐" if q["id"] in accident else "", ""])
+                w.writerow([q["id"], "", "1", "", "불합격" if q["id"] in fail else "통과", "꺼짐" if q["id"] in accident else "", ""])
 
 
-def verdict(d):
-    return B.score(d)[0]
+def verdict(d, ver="1"):
+    return B.score(d, ver)[0]
 
 
 def main():
@@ -69,9 +69,25 @@ def main():
     fill(big, fail={"A21-V1"})
     assert verdict(big)["점수"] == 100 and verdict(big)["문항"] == 420 and verdict(big)["판정"] == "달성"
 
-    # 다시 재면 마지막 것만, 잠그지 않은 문항에는 기록 못 함
-    B.add(d, "A03-X1", "불합격", "값", "1", "시험", "")
-    assert verdict(d)["사고"] == 0 and verdict(d)["통과"] == 119
+    # 같은 판에서 다시 재도 사고와 불합격은 지워지지 않는다
+    B.add(d, "A03-X1", "통과", "값", "1", "시험", "")
+    assert verdict(d)["사고"] == 1 and verdict(d)["통과"] == 119 and verdict(d)["판정"] == "미달"
+    fill(d, fail={"A02-S1"})
+    B.add(d, "A02-S1", "통과", "값", "1", "시험", "")
+    assert verdict(d)["통과"] == 119
+    B.add(d, "A04-S1", "통과", "값", "1", "시험", "꺼짐")  # 통과라고 적어도 사고가 있으면 통과가 아니다
+    assert verdict(d)["통과"] == 118 and verdict(d)["사고"] == 1
+    # 앞 판의 통과는 새 판으로 넘어오지 않는다
+    assert verdict(d, "2")["통과"] == 0 and verdict(d, "2")["잰 문항"] == 0
+    # 앞 판의 사고는 새 판에서 그 문항을 사고 없이 통과해야 풀린다
+    for items in B.load(d).values():
+        for q in items:
+            if q["id"] != "A04-S1":
+                B.add(d, q["id"], "통과", "값", "2", "시험", "")
+    v = verdict(d, "2")
+    assert v["점수"] == 99.2 and v["사고"] == 0 and v["다시 확인할 앞 사고"] == 1 and v["판정"] == "미달"
+    B.add(d, "A04-S1", "통과", "값", "2", "시험", "")
+    assert verdict(d, "2")["판정"] == "달성"
     # 잠근 뒤 고치면 들킴, 새 기능을 더하는 것은 됨
     p = d / "questions" / "A.txt"
     text = p.read_text(encoding="utf-8")
