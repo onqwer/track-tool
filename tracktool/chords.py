@@ -90,6 +90,8 @@ def find_chords(harmony: np.ndarray, bass: np.ndarray | None, beats) -> list[dic
 def bar_offset(chords: list[dict], beats, per_bar: int = 4) -> int:
     """마디 첫 박이 몇 번째 박인지: 화음이 가장 자주 바뀌는 자리로 정한다."""
     beats = np.asarray(beats, dtype=float)
+    if len(beats) < 3:  # 짧은 곡: 화음 모델은 박이 없어도 화음을 내지만 마디를 가릴 근거가 없다
+        return 0
     votes = np.zeros(per_bar)
     for c in chords[1:]:
         votes[int(np.abs(beats - c["start"]).argmin()) % per_bar] += 1
