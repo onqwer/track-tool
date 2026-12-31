@@ -157,7 +157,7 @@ def from_stems(stems: dict, score: dict) -> list[dict]:
     """앱에서 부를 때: 트랙 파일과 score.json 자료(박·마디)로 표시 후보를 만든다."""
     import librosa
     from .audio_io import load_audio
-    from .score import COPY, VOICES, is_drum
+    from .score import COPY, VOICES, is_drum, kind
     if not score.get("beats"):
         raise ValueError("박자를 찾지 못했거나 너무 짧은 곡이라 구간을 나눌 수 없어요.")
     mono = {}
@@ -169,6 +169,6 @@ def from_stems(stems: dict, score: dict) -> list[dict]:
     n = max(len(v) for v in mono.values())
     pad = {k: np.pad(v, (0, n - len(v))) for k, v in mono.items()}
     full = sum(pad.values())
-    tones = [k for k in pad if not is_drum(k) and COPY.sub("", k) not in VOICES]
+    tones = [k for k in pad if not is_drum(k) and kind(COPY.sub("", k)) not in VOICES]
     harmony = sum(pad[k] for k in tones) if tones else full
     return find_sections(harmony, full, score["beats"], score.get("bar", 0), score.get("meter") or 4)
