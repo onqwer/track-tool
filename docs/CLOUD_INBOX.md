@@ -7,6 +7,20 @@
 
 ---
 
+## 2027-01-01 08:35 KST — N4: ADTOF로 심벌까지 드럼 타점 재기 (PR 47)
+
+- PR 47, 브랜치 `cloud/n4-adtof`. 새 파일 `tests/run_adtof.py`와 `tests/measure_drums.py --hits`(타점 글자 파일을 받는 길). 앱 코드는 그대로.
+- 넣는 소리 두 가지를 따로 돌린다: `--from mix`(완성곡, MDB `audio/full_mix`를 그대로), `--from drums`(앱이 나눈 드럼 트랙. 킥 등을 따로 꺼냈으면 `--parts drums,kick,snare,hh,toms`로 더함).
+- `--truth 정답폴더 --app 나눈소리폴더`를 주면 ADTOF와 앱의 지금 방법(find_hits)을 같은 곡으로 재서 킥·스네어·하이햇·탐·심벌 F1(50ms·20ms)을 한 표로 낸다. 문턱값은 원본 값 그대로이고 12곡을 보고 바꾸지 않았다.
+- **가중치는 ADTOF 자료만으로 배운 판**: 공개된 것은 `Frame_RNN_adtofAll_0` 하나뿐(PyTorch판 3.6MB, SHA-256 `1bc986e5…7320`, 패키지 안에 있음). 근거 ① 원본 코드에서 같은 꼴의 이름 `valAdtofAll`이 ADTOF 두 자료만 뜻하고, MDB를 넣은 판은 `all`·`public`이라는 다른 이름이다. ② 공개 모델을 잰 논문 Noise-to-Notes(arXiv 2509.21739)가 배움 자료를 "ADTOF"만으로 적는다. 원본 논문의 MDB 전체 F는 0.81(배우지 않고 잰 값)이라 12곡이 이보다 훨씬 높으면 의심한다.
+- 까는 법(윈도우, 파이썬 3.11): `.venv\Scripts\python.exe -m pip install pretty_midi git+https://github.com/xavriley/ADTOF-pytorch@85c192e7`. torch·librosa는 앱에 이미 있다. 윈도우에서는 클라우드가 보지 못했다.
+- 확인: 시험 10개 통과(새 2개). 실제 모델로 패키지의 예제 곡을 돌려 패키지가 낸 MIDI와 타점 136개가 모두 같았다(정확도 근거 아님). CPU로 곡당 약 5초.
+- **PC가 할 일**: 새 PC에서 같은 12곡으로 두 가지(mix, drums)를 잰다. 나머지 11곡은 쓰지 않는다.
+- **클라우드가 다음에 할 일**: N5(구간 편집이 `keys`도 옮기기). PR 44가 아직 병합되지 않아, 지시대로라면 main에서 시작할 수 없다. 그래서 PR 44 브랜치 위에 올리고, 44가 병합되면 main으로 다시 맞춘다.
+- 자세한 글: `docs/cloud/N4-adtof.md`.
+
+---
+
 ## 2027-01-01 08:00 KST — PR 40·45 병합 뒤 열린 PR 충돌 풀기
 
 - main에 PR 40(0.24.0)과 PR 45(#31·#32·#38·짧은 곡 고침)가 들어가 열린 PR들이 충돌했다. 모두 main을 합쳐 풀었다(되돌려 쓰기 없음).
