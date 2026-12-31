@@ -36,6 +36,17 @@ def ear(pkg, ckpt, conf):
 
     def hear(x):
         n = x.shape[1]
+        if 3 * n > size and n > size * 2 // 3:  # 긴 소리: 절반씩 겹치는 창으로 듣고 부드럽게 잇는다
+            hop, pad = size // 2, size // 2
+            y = np.pad(x, ((0, 0), (pad, pad + size)), mode="reflect" if n > pad + size else "constant")
+            total, weight = np.zeros((len(names), *y.shape), np.float32), np.zeros(y.shape[1], np.float32)
+            win = np.hanning(size + 2)[1:-1].astype(np.float32)
+            for s in range(0, n + pad, hop):
+                with torch.inference_mode():
+                    z = m(torch.from_numpy(y[:, s:s + size].copy())[None].to(dev))[0].float().cpu().numpy()
+                total[..., s:s + size] += win * z
+                weight[s:s + size] += win
+            return dict(zip(names, (total / np.maximum(weight, 1e-6))[..., pad:pad + n]))
         s = n + n // 2 - size // 2  # 앞뒤를 되비춰 늘리고 가운데 한 조각만 듣는다
         y = np.concatenate([x[:, ::-1], x, x[:, ::-1]], 1)[:, s:s + size]
         with torch.inference_mode():
