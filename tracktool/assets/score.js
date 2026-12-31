@@ -612,7 +612,7 @@
     // 박자·화음 고치기: 소리는 그대로이고 박 자리·화음 이름만 바뀐다(화음에 맞추기는 음의 소리도 옮긴다)
     [2, 3, 4, 5, 6, 7].forEach(n => choice($("[data-meter]"), n, n + "박" + (n === 4 ? " (보통)" : n === 3 ? " (왈츠)" : "")));
     $("[data-meter]").value = M; $("[data-meter]").onchange = e => beat("meter", { at: au.currentTime, value: +e.target.value });
-    [["", "메이저"], ["m", "마이너 (m)"], ["7", "7"], ["maj7", "maj7"], ["m7", "m7"], ["dim", "dim"], ["sus4", "sus4"]].forEach(([v, n]) => choice($("[data-shape]"), v, n));
+    [["", "메이저"], ["m", "마이너 (m)"], ["7", "7"], ["maj7", "maj7"], ["m7", "m7"], ["dim", "dim"], ["sus4", "sus4"], ["6", "6"], ["m6", "m6"], ["m7b5", "m7b5"], ["dim7", "dim7"], ["aug", "aug"], ["sus2", "sus2"], ["7sus4", "7sus4"]].forEach(([v, n]) => choice($("[data-shape]"), v, n));
     NAMES.forEach(n => choice($("[data-root]"), n, n));
     const FLATS = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#" };
     const beat = (how, more = {}) => act("beats", null, { how, ...more });

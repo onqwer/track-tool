@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 TMP = Path(tempfile.mkdtemp(prefix="tracktool_app_"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)  # 시험 결과가 디스크에 쌓이지 않게
 os.environ["TRACKTOOL_OUTPUT"] = str(TMP / "output")
+os.environ["TRACKTOOL_BASIC_CHORDS"] = "1"  # 화음 모델은 test_chord_ai가 본다
 
 from tracktool import app, notes  # noqa: E402
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402

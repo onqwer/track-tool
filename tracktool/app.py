@@ -355,7 +355,9 @@ def _make_notes(state, progress, again):
         again = again or old_ear(state["stems"], state["dir"]) == "fresh"
         None if again else add_hits(state["stems"], state["dir"])
         if again or not load_score(state["stems"], state["dir"]):
-            build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
+            by = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m)).get("chords_by", "")
+            if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
+                gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
     except NotesUnavailable as e:
         if not add_hits(state["stems"], state["dir"]):  # 음표 찾기를 설치하지 않은 PC에서는 예전 노트를 그대로 쓴다
             raise gr.Error(str(e))
