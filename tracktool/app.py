@@ -30,6 +30,7 @@ from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
 from .ai_chat import describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
 from .ai_edit import OLLAMA_MODEL, AIUnavailable, _match_track, ollama_status, unload_model
 from .dawproject import export_dawproject, fit_notes
+from .fission import has_weights
 from .fetch import NOTICE, FetchError, fetch
 from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE, GenUnavailable, generate as gen_song
 from .generate import health as gen_health
@@ -1705,8 +1706,11 @@ def build() -> gr.Blocks:
                         sep_btn = gr.Button("트랙으로 나누기", variant="primary")
                         gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드(RTX 2070 SUPER)로 3분 41초 곡에 "
                                     "꼼꼼히는 9분 22초, 빠르게는 2분 27초가 걸렸어요. "
-                                    "그래픽카드가 없으면 늘 빠르게 나누고, 곡 길이의 몇 배가 걸려요."
-                                    + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**"), elem_classes="tt-small")
+                                    "**최고 품질**은 새 분리 모델로 보컬·드럼·베이스를 훨씬 깨끗하게 찾지만 곡 길이의 9배쯤(4분 15초 곡에 39분) 걸리고, "
+                                    "드물게 베이스가 '나머지'로 빠지는 곡이 있어요. "
+                                    "그래픽카드가 없으면 최고 품질은 고를 수 없고 늘 빠르게 나누며, 곡 길이의 몇 배가 걸려요."
+                                    + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**")
+                                    + ("" if has_weights() else " 최고 품질을 처음 고르면 모델 4.1GB를 더 받습니다."), elem_classes="tt-small")
                         with gr.Accordion("고급", open=False):
                             device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
                                                  value="auto", label="연산 장치")
