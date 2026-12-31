@@ -260,7 +260,7 @@ def do_fetch(url, progress=gr.Progress()):
     return str(wav), r.to_markdown()
 
 
-WAYS = ["꼼꼼히 (추천)", "빠르게"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다(separate.py)
+WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다. 최고 품질: fission.py
 
 
 @job("트랙 분리")
@@ -275,7 +275,7 @@ def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
         gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 output 폴더의 오래된 작업을 정리해 주세요.")
     out = _new_dir(Path(file).stem)
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None,
+        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None, best=way == WAYS[2],
                                      progress=lambda f, m: progress(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))

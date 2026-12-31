@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Callable
 import numpy as np
 
 from .audio_io import load_audio, save_audio, to_stereo
-from .plan import FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems, save_stats
+from .plan import EXACT_FILE, FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems, save_stats
 
 # 트랙 이름: 한글 이름 (화면에 나오는 순서)
 STEM_KO = {
@@ -124,18 +125,21 @@ def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
 
 def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = "auto",
              model_dir: str | None = None, progress: ProgressCB | None = None,
-             model=None, careful: bool | None = None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
+             model=None, careful: bool | None = None, best: bool = False, fission=None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
     """음원을 분리해 out_dir에 트랙별 WAV(32비트 float)로 저장한다. 저장한 트랙을 모두 더하면 원곡이 된다.
     돌려주는 값: (최종 트랙 {이름: 경로}, 고를 수 있는 전체 트랙 {이름: 경로}, 분석 결과 목록)
 
     careful: 보컬 → 보컬을 줄이고 악기 → 둘 다 줄이고 드럼의 차례로, 자르는 자리를 옮겨 네 번씩 듣는다(모두 12번).
     False면 한 번 듣고 보컬이 있으면 악기를 한 번 더 듣는다. 정하지 않으면 그래픽카드가 있을 때만 True(CPU로는 몇 시간이 걸린다).
-    model 인자는 테스트용(names와 separate_chunk가 있는 모델을 직접 넘길 때).
+    best: 보컬·드럼·베이스를 Stem Fission(fission.py)으로 찾아 그대로 쓰고, 그 안의 세부 악기만 Mega로 나눈다. 그래픽카드가 있어야 한다.
+    model·fission 인자는 테스트용(names와 separate_chunk가 있는 모델을 직접 넘길 때).
     """
     import soundfile as sf
     import torch
     from . import mega
 
+    if best and fission is None and pick_device(device) == "cpu":
+        raise mega.ModelError("최고 품질은 NVIDIA 그래픽카드가 있어야 해요(CPU로는 하루가 넘게 걸려요). '꼼꼼히'나 '빠르게'를 골라 주세요.")
     out_dir = Path(out_dir)
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -147,14 +151,34 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     if not mix.shape[1]:
         raise mega.ModelError("소리가 없는 파일이에요.")
     own = model is None
+    heard: dict[str, np.ndarray] = {}
+    (raw_dir / EXACT_FILE).unlink(missing_ok=True)
+    if best:
+        from . import fission as fs
+        mine = fission is None
+        try:
+            if mine:
+                paths = fs.cached_weights(model_dir, lambda f: report(
+                    0.02 + 0.08 * f, f"최고 품질 모델 받는 중 — 처음 한 번만 ({f * fs.SIZE / 1e9:.2f}/{fs.SIZE / 1e9:.2f}GB)"))
+                report(0.1, "최고 품질 모델 불러오는 중")
+                fission = fs.load_fission(paths, pick_device(device))
+            heard = fs.listen(fission, mix, lambda f, left: report(0.1 + 0.6 * f, f"보컬·드럼·베이스를 듣는 중 (1/2) — {left}"))
+        except torch.cuda.OutOfMemoryError as e:
+            raise mega.ModelError("그래픽카드 메모리가 부족해요. 최고 품질은 4GB쯤 비어 있어야 해요. 그래픽카드를 쓰는 프로그램을 끄고 "
+                                  "다시 하거나 '꼼꼼히'를 골라 주세요.") from e
+        finally:
+            fission = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
     if own:
         weights = mega.cached_model(model_dir, progress=lambda f: report(
-            0.02 + 0.28 * f, f"분리 모델 받는 중 — 처음 한 번만 ({f * mega.SIZE / 1e9:.2f}/{mega.SIZE / 1e9:.2f}GB)"))
-        report(0.3, "분리 모델 불러오는 중")
+            (0.7 if best else 0.02) + (0.02 if best else 0.28) * f, f"분리 모델 받는 중 — 처음 한 번만 ({f * mega.SIZE / 1e9:.2f}/{mega.SIZE / 1e9:.2f}GB)"))
+        report(0.72 if best else 0.3, "분리 모델 불러오는 중")
         model = mega.load_mega(weights, pick_device(device))
     if careful is None:
         careful = not own or pick_device(device) != "cpu"
-    start = 0.35 if own else 0.05
+    start = 0.73 if best else 0.35 if own else 0.05
 
     idx = [i for i, s in enumerate(model.names) if s not in SKIP]
     names = [RENAME.get(model.names[i], model.names[i]) for i in idx]
@@ -187,7 +211,15 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     band = [k for k in names if k not in VOICE]
     try:
         with ThreadPoolExecutor(8) as pool:
-            if careful:
+            if best:
+                # 세 트랙은 찾은 그대로 두고, 저마다의 안에서 세부 악기를 찾는다
+                a, b, c = (start + (0.9 - start) * f for f in (1 / 3, 2 / 3, 1))
+                for k, x in heard.items():
+                    save_audio(np.clip(x * RAW_GAIN, -1, 1), sr, files[k], "flac")
+                listen(mix - sum(heard.values()), [k for k in band if k not in BEATS and k not in heard], start, a, "나머지에서 악기를 찾는 중 (2/2)")
+                listen(heard["drums"], [k for k in beats if k not in heard], a, b, "드럼을 나누는 중 (2/2)")
+                listen(heard["vocals"], [k for k in voice if k not in heard], b, c, "보컬을 나누는 중 (2/2)")
+            elif careful:
                 # 보컬이 큰 동안 다른 악기의 높은 소리가 보컬로, 드럼이 다른 악기로 끌려간다. 찾은 것을 줄이고 다시 들으면 더 온전히 나온다
                 a, b, c = (start + (0.9 - start) * f for f in (1 / 3, 2 / 3, 1))
                 listen(mix, voice, start, a, "보컬 듣는 중 (1/3)")
@@ -228,11 +260,13 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
                 torch.cuda.empty_cache()
 
     report(0.94, "곡에 있는 악기 고르는 중")
-    stats = choose_stems(names, gram, dot, energy, np.concatenate(frames, 1), np.concatenate(mix_frames), n)
+    stats = choose_stems(names, gram, dot, energy, np.concatenate(frames, 1), np.concatenate(mix_frames), n, heard)
     listed = {s.name for s in stats}
     for k in names:
         if k not in listed:
             files[k].unlink()
+    if best:
+        (raw_dir / EXACT_FILE).write_text(json.dumps([k for k in heard if k in listed]), encoding="utf-8")
     raw = {k: files[k] for k in STEM_KO if k in listed and k in files}
     save_audio(mix, sr, raw_dir / MIX_FILE, "float")
     save_stats(stats, raw_dir)
