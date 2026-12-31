@@ -7,7 +7,7 @@ for %%T in (test_pipeline test_auto_fetch test_ai_insight test_extras test_gener
   .venv\Scripts\python.exe tests\%%T.py %* || goto :fail
 )
 echo.
-for %%T in (test_samples test_arrange test_beats test_effects test_flex test_sounds test_qa_0150 test_sections test_loops test_pack test_choose test_qa_0180 test_qa_0220 test_qa_0221 test_tidy test_notation test_staff test_prior test_attack test_chord_ai test_fission test_parity_board) do (
+for %%T in (test_samples test_arrange test_beats test_effects test_flex test_sounds test_qa_0150 test_sections test_loops test_pack test_choose test_qa_0180 test_qa_0220 test_qa_0221 test_qa_0230 test_tidy test_notation test_staff test_prior test_staff_range test_measure_drums test_attack test_chord_ai test_fission test_parity_board) do (
   echo === %%T
   .venv\Scripts\python.exe tests\%%T.py || goto :fail
 )
