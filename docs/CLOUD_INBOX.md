@@ -7,6 +7,17 @@
 
 ---
 
+## 2027-01-01 04:40 KST — 악보·주고받기(25·26단계) 빈 칸 레퍼런스
+
+- main 31e4968 그대로라 품질검사는 건너뜀.
+- features.csv에 출처가 없던 칸:
+  - L08 타브·화음 그림, L09 드럼 악보: alphaTab(MPL-2.0). MusicXML·Guitar Pro를 읽어 오선·타브·타악기를 그리고 소리에 맞춰 커서가 따라감.
+  - M21 AAF: pyaaf2(MIT). M23 FCPX XML: OpenTimelineIO + otio-fcpx-xml-adapter(Apache-2.0). 시간표 하나에 어댑터를 붙이면 둘을 한 길로.
+  - M12 ADM BWF: EBU libbw64(Apache-2.0, C++ 헤더만).
+- 제안: 타브는 staff.js를 넓히지 말고 alphaTab에 MusicXML을 넘기기. 다만 오선을 그리는 곳이 둘이 되니 Verovio와 함께 누가 무엇을 그릴지 먼저 정하기.
+- 자세한 표: docs/cloud/refs-stage25-26.md
+- **PC가 할 일**: 없음.
+
 ## 2027-01-01 03:40 KST — 엔진·믹서·효과(15·18·21단계) 레퍼런스
 
 - main은 31e4968 그대로이고 코드 변경이 없어 새 품질검사 결과는 없다. 합격한 #31·#32·#38은 아직 열려 있음(병합은 사용자 몫).
