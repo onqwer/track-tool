@@ -1,7 +1,8 @@
 """0.22.1 점검에서 찾은 결함을 되살리는 시험(클라우드, 2026-12-31). 고치기 전에는 실패한다.
 
 python tests/test_qa_0221.py   (10초 안)
-1) score._same의 기억(_looked)을 _fits의 스레드 넷이 함께 고친다. 2,000개를 넘으면 한 스레드가 넣은 열쇠를 다른 스레드가
+1) score._same의 기억(_looked)을 _fits의 스레드 넷이 함께 고친다. test_looked_fixed_order는 끼어드는 자리를 정해 놓아 어느 PC에서나 같고,
+   test_looked_threads는 실제 스레드로 본다(윈도우·파이썬 3.11에서는 겹침이 잘 드러나지 않는다). 2,000개를 넘으면 한 스레드가 넣은 열쇠를 다른 스레드가
    지워 KeyError가 나고, load_score가 그것을 삼켜 '트랙이 바뀌었음(None)'으로 읽는다. 노트를 잃은 것처럼 보인다.
 2) test.bat이 test_qa_0220(0.22.1의 결함 고침을 지키는 시험)을 돌리지 않는다."""
 import os
@@ -44,6 +45,41 @@ def test_looked_threads():
     finally:
         sys.setswitchinterval(old)
         S._looked.clear()
+
+
+class _Meddle(dict):
+    """다른 스레드가 끼어드는 자리를 정해 놓고 흉내 내는 기억. 넣자마자 다른 스레드가 지운 것처럼 지우고,
+    고칠 때마다 잠금을 쥐었는지 적는다. 스레드 순서에 기대지 않으므로 어느 PC·파이썬에서나 같다."""
+
+    def __init__(self):
+        super().__init__()
+        self.unlocked = 0
+
+    def __setitem__(self, k, v):
+        self.unlocked += not getattr(S, "_looking", None) or not S._looking.locked()
+        super().__setitem__(k, v)
+        super().pop(k)  # 바로 그 사이 다른 스레드가 오래된 것을 지움
+
+    def pop(self, *a):
+        self.unlocked += not getattr(S, "_looking", None) or not S._looking.locked()
+        return super().pop(*a)
+
+
+def test_looked_fixed_order():
+    """넣은 열쇠를 다른 스레드가 바로 지워도 답이 맞고, 기억을 고칠 때는 늘 잠금을 쥔다(PR #25 판정의 권고)."""
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "a.wav"
+        sf.write(p, np.zeros((64, 2), np.float32), 44100)
+        os.utime(p, ns=(5, 5))
+        score = {"sig": [0, ["a", 1]], "sums": {"a": "다른 지문"}, "peaks": {}}
+        keep = S._looked
+        S._looked = m = _Meddle()
+        try:
+            got = S._fits(score, {"a": str(p)})
+        finally:
+            S._looked = keep
+        assert got is False, got
+        assert m.unlocked == 0, f"잠금 없이 고침 {m.unlocked}번"
 
 
 def test_bat_runs_qa():
