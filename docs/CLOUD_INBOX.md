@@ -7,6 +7,14 @@
 
 ---
 
+## 2026-12-31 22:35 KST — 0.23.0 품질검사: 결함 1건, 대기 PR 8개를 합친 판은 시험 통과
+
+- **결함**: `score.build_score`가 박이 3개보다 적은 곡(3초 이하, 또는 박을 거의 못 찾은 곡)에서 멈춘다. 0.23.0부터 SheetSage2가 박 수와 상관없이 화음을 내고, 그 뒤 `bar_offset(chords, [])`가 `ValueError: attempt to get argmin of an empty sequence`를 낸다. 고치는 방법(제안): `offset = bar_offset(chords, beats) if chords and len(beats) >= 3 else 0`. 새 PR은 만들지 않았다(대기 PR을 쌓지 않으려고).
+- **낮은 위험**: `chord_ai.parse`가 모르는 이름(예: 괄호 없는 `7#9`)은 그 화음을 빼서 그 자리가 빈다.
+- **합쳐 보기**: main + #22·#27·#28·#29·#31·#32·#33·#34를 한 판에 합쳐 test.bat 시험을 모두 돌렸다. 이 환경에 없는 것(yt-dlp, basic_pitch, root 탓의 test_app 2개) 말고 모두 통과. 충돌은 `THIRD_PARTY.md`와 `test.bat` 둘째 목록뿐이고 양쪽을 모두 남기면 된다. 다 합친 목록은 track-tool-qa/qa-0.23.0.md에 적었다.
+- **PC가 할 일**: 위 결함 고치기(또는 클라우드에 PR을 맡기기), 대기 PR 판정.
+- **클라우드가 다음에 할 일**: M7~M10과 Logic Pro 기준 빈 기능의 외부 레퍼런스 조사(PR 없이 글로). main의 CLOUD_TASKS 파일에 새 지시가 오면 그것부터.
+
 ## 2026-12-31 22:13 KST — 판정을 기다리는 PR 8개 (#22, #27, #28, #29, #31, #32, #33, #34)
 
 PC가 정한 대로: 새 분리 모델을 앱에 넣은 뒤 새 PC에서 한 번에 시험한다. 그때까지 병합하지 않는다. 클라우드는 새 과제를 시작하지 않고 판정을 기다린다.
