@@ -15,6 +15,7 @@
 - 목표와 순서: `docs/LOGIC_PLAN.md`. 클라우드에 맡긴 일: `docs/CLOUD_TASKS.md`.
 - 시험 도구와 정답 음표 자료는 저장소에 없다. 예전 PC의 `PythonWorkspace/track-tool-이전/측정도구`에 있고 `1_보내기.ps1`로 함께 옮겨진다. 스크립트 안의 경로는 새 PC에 맞게 고쳐야 한다.
 - 0.23.0: 화음은 `chord_ai.py`(SheetSage2)가 곡 전체를 듣고 찾는다. 못 쓰면 `chords.find_chords`로 찾고 노트의 `chords_by`에 까닭을 적는다. 소리는 꼭 `chord_ai.resample`로 바꾼다(librosa로 바꾸면 점수가 떨어진다). 화음의 시각은 앱의 박에 맞추지 않는다(맞추면 밑음 89.3 → 88.2%). 테스트에서는 `TRACKTOOL_BASIC_CHORDS=1`로 모델을 끈다.
+- 0.23.0에는 클라우드 PR #18(박자 정리), #25(0.22.1 점검에서 나온 잠금), #26·#30(악보에서 박마다 격자 고르기, `SHEET_VERSION` 2)도 들어 있다. 판정은 `docs/CLOUD_PR25_26.md`와 `docs/CLOUD_TASKS_6.md`에 있다. 진짜 앱 화면에서 실제 곡의 오선 악보를 열어 보는 확인은 아직 하지 않았다.
 - 0.22.1: 클라우드 점검(PR #2)에서 나온 결함을 고쳤다. 노트와 소리는 `score._save(…, parts)` 한 곳에서 함께 바꾼다. 새 편집을 만들 때도 노트를 먼저 고치고 이것을 부른다. 트랙·노트 파일을 통째로 바꾸는 화면 동작에는 `app.alone`을 붙인다.
 - 0.22.0: 드럼 되풀이 듣기(`separate.py`의 `careful`, 4번)와 화면 오선 악보(`assets/staff.js`, `app.do_sheet`). 클라우드 F3을 골라 옮겼고, 같은 단의 둘째 성부 쉼표가 첫 성부 음표에 겹쳐 읽을 수 없던 것을 고쳤다.
 - 0.21.0: 노트 판정기(`attack.py`), 박자 정리(`tidy.py`), 악보 내보내기(`notation.py`).
