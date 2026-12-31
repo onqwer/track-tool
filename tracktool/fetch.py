@@ -134,7 +134,9 @@ def fetch(url: str, out_dir: str | Path, max_minutes: float = 20, progress=None)
         except FetchError:
             raise
         except Exception as e:
-            msg = str(e)
+            msg = re.sub(r"\x1b?\[[0-9;]*m", "", str(e)).removeprefix("ERROR:").strip()  # 글자 색 표시는 화면에서 깨져 보인다
+            if "403" in msg:
+                raise FetchError("이 링크의 사이트가 소리 파일을 내주지 않았어요(403 거부). 잠시 뒤 다시 하거나, 가지고 있는 음원 파일을 올려 주세요.") from e
             if "DRM" in msg:
                 raise FetchError("DRM으로 보호된 음원이라 받을 수 없습니다.") from e
             raise FetchError(f"이 링크에서 음원을 받지 못했습니다: {msg[:300]}") from e

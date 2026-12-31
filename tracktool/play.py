@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 
-PLAY_VERSION = 3    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
+PLAY_VERSION = 4    # 연주 방식이 바뀌면 올린다(만들어 둔 파일을 다시 만든다)
 LEAD = 0.003        # 소리가 커지는 순간보다 이만큼 앞에서 자른다
 RELEASE = 0.06
 TONE_OCT, TONE_DB = 0.5, 12.0  # 톤 맞춤: 고르게 펴는 너비(옥타브)와 가장 크게 올리고 내리는 양(dB)
@@ -409,17 +409,17 @@ def covered(notes: list[tuple[float, float, int, float]], audio: np.ndarray, sr:
 
 
 def remake(audio: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int, kind: str, voice=None) -> np.ndarray:
-    """트랙 하나를 고른 악기로 다시 연주한다. 음표가 없는 시간은 원래 소리 그대로다."""
+    """트랙 하나를 고른 악기로 다시 연주한다. 음표만 연주하고 원래 소리는 섞지 않는다(원래 트랙의 잡소리와 새어 든 소리가 남지 않게)."""
     voice = voice or (Sampled(audio, notes, sr) if kind == KEEP else Font(kind, sr) if kind in FONTS or kind in KITS else Synth(kind, sr))
     new = perform(notes, audio.shape[1] / sr, sr, voice)[:, :audio.shape[1]]
-    spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기는 음표가 있는 시간끼리 견준다
+    spot = keep_rest(np.zeros_like(audio), audio, notes, sr)  # 크기와 톤은 음표가 있는 시간의 원래 소리에 맞춘다
     if isinstance(voice, (Font, Synth)):  # 다른 악기는 원래 트랙의 톤에 맞춘다. 뽑은 소리와 내 소리는 그대로 둔다
         new = match_tone(new, audio - spot, notes, sr=sr)
-    return keep_rest(match_level(new, audio - spot), audio, notes, sr)
+    return match_level(new, audio - spot)
 
 
 def keep_rest(new: np.ndarray, old: np.ndarray, notes: list[tuple[float, float, int, float]], sr: int) -> np.ndarray:
-    """음표가 없는 시간에는 원래 소리를 그대로 남긴다. 음표 찾기는 빠뜨리는 음이 많아서, 그대로 두면 그 자리가 텅 빈다."""
+    """음표가 없는 시간에는 old를, 있는 시간에는 new를 쓴다."""
     size, x = old.shape[1], int(0.03 * sr)
     on = np.zeros(size + 1, np.float32)
     for s, e, _, _ in notes:

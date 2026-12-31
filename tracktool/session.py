@@ -32,11 +32,12 @@ def _clean(v: dict) -> dict:
 
 def load(folder) -> dict:
     """{"tracks": {이름: 값}, "log": [설정 변경], "redo": [되돌린 설정 변경], "export": {...}}. 없거나 깨졌으면 처음 값."""
-    s = {"tracks": {}, "log": [], "redo": [], "export": {}, "names": {}, "colors": {}, "order": []}
+    s = {"tracks": {}, "log": [], "redo": [], "export": {}, "names": {}, "colors": {}, "order": [], "grid": 1.0}
     try:
         got = json.loads((Path(folder) / FILE).read_text(encoding="utf-8"))
         s["tracks"] = {str(k): _clean(v) for k, v in got["tracks"].items()}
         s["export"] = dict(got.get("export") or {})
+        s["grid"] = min(max(float(got.get("grid", 1.0)), 0.0), 1.0)
         s["names"] = {str(k): str(v) for k, v in (got.get("names") or {}).items()}
         s["colors"] = {str(k): v for k, v in (got.get("colors") or {}).items() if re.fullmatch("#[0-9a-fA-F]{6}", str(v))}
         s["order"] = [str(k) for k in got.get("order") or []]
@@ -138,6 +139,15 @@ def step(stems, folder, back: bool = True) -> dict[str, dict]:
         s[b].append(e)
         _save(folder, s)
         return {k: dict(s["tracks"].get(k, PLAIN)) for k in stems}
+
+
+def put_grid(folder, grid: float) -> None:
+    """악기로 연주할 때 박자에 맞추는 정도(0~1)."""
+    with _lock:
+        s = load(folder)
+        if s["grid"] != (grid := min(max(float(grid), 0.0), 1.0)):
+            s["grid"] = grid
+            _save(folder, s)
 
 
 def _change(folder, how) -> None:

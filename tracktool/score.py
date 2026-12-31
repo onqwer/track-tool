@@ -17,7 +17,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import session
+from . import attack, session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
 from .beats import change, find, settle
 from .chords import FLAT, SHAPES, SHARP, SR, bar_offset, chord_name, find_chords
@@ -25,6 +25,7 @@ from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
 
 VERSION = 3
+EAR = 2               # 음표를 찾는 방식의 판. 2 = 정말 다시 친 순간만(attack.py)
 FILE = "score.json"
 PLAIN = "view.json"   # 음표를 만들기 전에 보여 줄 파형만 든 자료
 UNDO, UNDO_MB = 10, 500  # 되돌릴 수 있는 횟수와 그동안 둘 예전 트랙 파일의 한도(MB)
@@ -207,7 +208,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     report = progress or (lambda f, m: None)
     report(0.02, "트랙 읽는 중")
     kept, carried = _carry(stems, folder)
-    mono, spec, peaks = {}, {}, {}
+    mono, spec, peaks, full = {}, {}, {}, {}
     sr = load_audio(next(iter(stems.values())))[1]
     audio = {k: to_stereo(load_audio(p, sr=sr)[0]) for k, p in stems.items()}
     size = max(a.shape[1] for a in audio.values())  # 직접 불러온 트랙은 길이가 다를 수 있다
@@ -223,6 +224,8 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         mono[k] = librosa.resample(m, orig_sr=sr, target_sr=SR)
         if not is_drum(k):
             spec[k] = np.abs(librosa.stft(m, n_fft=NFFT, hop_length=HOP)) ** 2
+            if COPY.sub("", k) not in VOICES:
+                full[k] = m if sr == attack.SR else librosa.resample(m, orig_sr=sr, target_sr=attack.SR)
         if COPY.sub("", k) not in VOICES:
             band += a
     seconds = mix.shape[1] / sr
@@ -243,22 +246,27 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     offset = bar_offset(chords, beats) if chords else 0
 
     def notes_in(path, y):
-        """(보여 줄 음표, 넉넉히 뽑은 후보)"""
+        """(보여 줄 음표, 넉넉히 뽑은 후보, 모델이 낸 값)"""
         if np.abs(y).max() < 1e-3:
-            return [], []
+            return [], [], None
         level = lambda a, b: float(np.sqrt(np.mean(y[int(a * SR):max(int(b * SR), int(a * SR) + 1)] ** 2 + 1e-12)))  # noqa: E731
         pick = lambda ev: [(float(e[0]), float(e[1]), int(e[2]), float(e[3])) for e in ev if level(e[0], e[1]) > AUDIBLE]  # noqa: E731
         heard, _, ev = predict(str(path), model, **SURE)
         wide = model_output_to_notes(heard, onset_thresh=WIDE["onset_threshold"], frame_thresh=WIDE["frame_threshold"],
                                      min_note_len=int(np.round(WIDE["minimum_note_length"] / 1000 * AUDIO_SAMPLE_RATE / FFT_HOP)))[1]
-        return pick(ev), pick(wide)
+        return pick(ev), pick(wide), heard
 
-    found, wide = {}, {}
+    found, wide, heard = {}, {}, {}
     for i, k in enumerate(spec):
         report(0.2 + 0.55 * i / len(spec), f"음표 뽑는 중 ({i + 1}/{len(spec)} 트랙)")
-        found[k], wide[k] = notes_in(stems[k], mono[k])
+        found[k], wide[k], heard[k] = notes_in(stems[k], mono[k])
     notes = pick_owner(found, lambda k, p, s, e: _loudness(spec[k], p, s, e, sr))
     notes = drop_ghosts(notes, lambda n: _rise(spec[n["t"]], n["p"], n["s"], sr))
+    # 악기 트랙은 소리가 정말 다시 시작한 순간만 음표로 삼는다. 트랙마다 따로 보므로 두 악기가 같은 음을 함께 쳐도 둘 다 남는다
+    played = attack.find_notes({k: attack.Track(full.pop(k), heard[k]["note"], heard[k]["onset"]) for k in list(full) if heard.get(k)},
+                               report=lambda i, n: report(0.68 + 0.07 * i / n, f"다시 친 음과 이어진 음 가르는 중 ({i + 1}/{n} 트랙)"))
+    notes = sorted([n for n in notes if n["t"] not in played] + [{"t": k, "s": round(s, 3), "e": round(e, 3), "p": p, "v": round(v, 2)} for k, ns in played.items() for s, e, p, v in ns],
+                   key=lambda n: (n["s"], n["p"]))
     maybe = []
     tools = [k for k in tones if np.abs(mono[k]).max() >= 1e-3]
     if len(tools) > 1:
@@ -279,7 +287,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
     return _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
 
 
 def _carry(stems, folder) -> tuple[set[str], dict]:
@@ -302,6 +310,14 @@ def notes_by_track(score: dict) -> dict[str, list]:
     for n in score["notes"]:
         out.setdefault(n["t"], []).append((n["s"], n["e"], n["p"], n["v"]))
     return out
+
+
+def neat(score: dict, grid: float = 1.0) -> dict:
+    """악기 연주와 악보에 쓸 정리한 음표: 시작과 길이를 박자 자리로 grid(0~1)만큼 옮긴 자료. 저장된 음표는 원래 소리와 맞물려 있어 건드리지 않는다.
+    직접 넣은 음표(새 악기 트랙)와 드럼은 그대로 둔다."""
+    from .tidy import tidy_score
+    pick = [k for k in score["tracks"] if not is_drum(k) and k not in score.get("made", [])]
+    return tidy_score(score, grid, pick, join=False) if grid and pick and len(score.get("beats") or []) > 2 else score
 
 
 def _mask(shape, notes, others, sr: int) -> np.ndarray:
@@ -457,6 +473,14 @@ def add_hits(stems, folder) -> dict | None:
     score["notes"] += hits
     score["hits"] = 1
     return _save(score, stems, folder)
+
+
+def old_ear(stems, folder) -> str:
+    """지금 노트를 예전 방식으로 찾았으면 "fresh"(고친 적 없음, 새로 찾아도 잃을 것이 없음) 또는 "edited", 아니면 ""."""
+    score = load_score(stems, folder)
+    if score is None or score.get("ear") == EAR:
+        return ""
+    return "edited" if can_undo(stems, folder) or can_redo(stems, folder) else "fresh"
 
 
 def _between(shape, note: dict, others: list[dict], sr: int) -> np.ndarray:

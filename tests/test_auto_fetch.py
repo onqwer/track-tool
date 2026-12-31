@@ -71,7 +71,7 @@ def check_separation(tmp: Path):
     assert set(apply_plan(raw, [], out)) == {"other"}
     assert (out / "raw" / MIX_FILE).exists()
 
-    # 보컬이 있으면 보컬을 줄인 곡을 한 번 더 듣는다. 보컬은 첫 번째 것, 악기는 두 번째 것. 보컬이 없으면 한 번만
+    # 보컬을 먼저 듣고, 보컬을 줄여 악기를 듣는다. 빨리 들을 때는 보컬이 없으면 한 번만
     class Greedy(FakeModel):   # 보컬이 크면 베이스 절반을 보컬로 끌어가는 모델
         heard = 0
 
@@ -101,8 +101,37 @@ def check_separation(tmp: Path):
     quiet = Greedy()
     quiet.peak = 1e9
     x = load_audio(song)[0] - clean[m.names.index("vocal")].numpy()
-    separate(save_audio(x, 44100, tmp / "novoice.wav", "float"), tmp / "novoice", model=quiet)
-    assert twice == 2 * quiet.heard, (twice, quiet.heard)
+    novoice = save_audio(x, 44100, tmp / "novoice.wav", "float")
+    separate(novoice, tmp / "novoice", model=quiet, careful=False)
+    fast = Greedy()
+    fast.peak = m.peak
+    final, raw, _ = separate(song, tmp / "fast", model=fast, careful=False)
+    assert fast.heard == 2 * quiet.heard and twice > 5 * fast.heard, (twice, fast.heard, quiet.heard)
+    got = load_audio(raw["bass"])[0][:, mid] * 2
+    assert np.sqrt(np.mean((got - 0.6 * want) ** 2) / np.mean(want ** 2)) < 0.03, "빨리 들어도 악기는 두 번째 것"
+    assert np.abs(total(final) - load_audio(song)[0]).max() < 1e-5
+
+    # 드럼은 보컬과 악기를 줄인 소리에서 듣는다: 베이스 절반을 드럼으로 끌어가는 모델
+    class Loose(FakeModel):
+        def separate_chunk(self, wav):
+            out = super().separate_chunk(wav)
+            out[self.names.index("drums")] += 0.5 * out[self.names.index("bass")]
+            return out
+
+    _, raw, _ = separate(song, tmp / "loose", model=Loose())
+    leak = load_audio(raw["drums"])[0][:, mid] * 2 - clean[m.names.index("drums")].numpy()[:, mid]
+    assert np.sqrt(np.mean((leak - 0.1 * want) ** 2) / np.mean(want ** 2)) < 0.02, "베이스를 0.8만큼 줄였으므로 새는 것은 0.5 × 0.2"
+
+    # 자르는 자리를 옮겨 들어도 평균한 소리가 제자리에 있고 이음매가 없다
+    from tracktool.separate import SHIFTS, _steady
+    class Same:
+        names = ["x"]
+        def separate_chunk(self, wav):
+            return wav[None]
+    for size in (2205, SHIFTS[1], CHUNK - 1, CHUNK + 1, 2 * CHUNK + 12345):
+        x = np.random.default_rng(size).standard_normal((2, size)).astype("float32")
+        got = list(_steady(Same(), x))
+        assert [s for s, _ in got] == list(range(0, size, STEP)) and np.abs(np.concatenate([b[0] for _, b in got], 1) - x).max() < 1e-5, size
 
     silent = save_audio(np.zeros((1, 44100 * 3)), 44100, tmp / "silent.wav", "wav")
     final, raw0, stats0 = separate(silent, tmp / "silent", model=FakeModel())

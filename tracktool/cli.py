@@ -34,6 +34,7 @@ def main(argv=None):
     s.add_argument("input")
     s.add_argument("-o", "--out", default="output")
     s.add_argument("--device", default="auto")
+    s.add_argument("--fast", action="store_true", help="빠르게 나누기(한두 번만 듣는다)")
     s.add_argument("--keep", nargs="*", help="따로 둘 트랙 이름(예: vocals drums kick). 안 쓰면 자동")
     s.add_argument("--model-dir", default=None)
 
@@ -83,7 +84,7 @@ def main(argv=None):
         out = Path(args.out) / Path(args.input).stem
         prog = lambda f, msg: print(f"\r[{f * 100:5.1f}%] {msg}", end="", flush=True)  # noqa: E731
         try:
-            res, raw, stats = separate(args.input, out, device=args.device, model_dir=args.model_dir, progress=prog)
+            res, raw, stats = separate(args.input, out, device=args.device, careful=False if args.fast else None, model_dir=args.model_dir, progress=prog)
         except ModelError as e:
             print("\n" + str(e), file=sys.stderr)
             return 1
@@ -109,8 +110,11 @@ def main(argv=None):
         return 0
 
     if args.cmd == "mix":
+        from . import pack
         from .edit import Session, TrackSettings, EditOptions, export_all
         d = Path(args.stem_dir)
+        if (d / pack.LIST).is_file():  # 앱이 줄여 둔 작업
+            pack.wake(d.parent)
         stems = {f.stem: f for f in sorted(d.iterdir()) if f.suffix.lower() in (".wav", ".flac", ".mp3")}
         if not stems:
             print("트랙 파일이 없습니다:", d, file=sys.stderr)

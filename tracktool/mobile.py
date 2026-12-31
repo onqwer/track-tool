@@ -2,7 +2,7 @@
 from pathlib import Path
 
 ICON = Path(__file__).parent / "assets" / "icon.png"
-JS = [(Path(__file__).parent / "assets" / f).read_text(encoding="utf-8") for f in ("player.js", "score.js")]
+JS = [(Path(__file__).parent / "assets" / f).read_text(encoding="utf-8") for f in ("player.js", "staff.js", "score.js")]
 
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
@@ -58,6 +58,8 @@ input[type=range] { touch-action: pan-y; }
 .tt-small, .tt-small p { font-size: 13px !important; color: var(--body-text-color-subdued); }
 .tt-empty { padding: 24px 12px; text-align: center; }
 .tt-score.tt-plain [data-a=box], .tt-score.tt-plain [data-a=easy], .tt-score.tt-plain [data-a=maybe] { display: none; }
+.tt-score.tt-plain .tt-sheet, .tt-score.tt-bare .tt-sheet { display: none; }
+.tt-score .tt-sheet .tt-hint { margin: 0 0 6px; }
 .tt-score.tt-plain [data-a=add], .tt-score.tt-plain [data-a=clean], .tt-score.tt-plain [data-a=merge] { display: none; }
 .tt-score .tt-edit { display: flex; flex-wrap: wrap; gap: 6px 12px; flex-basis: 100%; }
 .tt-score .tt-edit span { display: flex; align-items: center; gap: 4px; font-size: 14px; white-space: nowrap; }
@@ -86,6 +88,8 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-fx input[type=range] { width: 96px; min-height: 32px; }
 .tt-score .tt-fx output { min-width: 4.2em; font-variant-numeric: tabular-nums; }
 .tt-score .tt-head1 { position: relative; }
+.tt-score .tt-by { position: absolute; left: 6px; bottom: 1px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 10px/1.2 sans-serif; color: #fdba74; }
+.tt-score .tt-ab { display: inline-flex; gap: 4px; }
 .tt-score .tt-top1 { position: absolute; right: 4px; top: 2px; font: 10px/1.2 sans-serif; font-variant-numeric: tabular-nums; color: #9ca3af; }
 .tt-score .tt-top1.tt-hot { color: #f87171; font-weight: 700; }
 .tt-score .tt-marks { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -105,7 +109,7 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 .tt-score .tt-picked { color: #f9fafb !important; font-size: 14px; }
 .tt-score .tt-pick .tt-act { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .block:has(.tt-score), .block:has(.tt-score) *:has(> .tt-score) { overflow: visible !important; }
-#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
