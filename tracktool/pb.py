@@ -8,6 +8,8 @@ render_vst(notes, seconds, sr, 플러그인 경로) → (2, 샘플). 무료 VST3
 - 연주마다 악기를 처음 불렀을 때의 상태로 되돌린 뒤 params를 넣는다. 앞 연주의 설정이 남지 않는다.
   Surge XT처럼 통째 상태(raw_state)를 다음 소리를 만들 때에야 적용하는 악기가 있어, 되돌린 뒤 빈 소리를 짧게(FLUSH초) 한 번
   만들어 상태를 먼저 적용시키고 params를 넣는다. 안 그러면 바로 뒤에 넣은 params를 상태가 덮어쓴다(새 PC에서 잼).
+  또 통째 상태로 소리는 처음으로 돌아가도 pedalboard가 기억하는 매개변수 값은 앞 연주의 값으로 남아, 같은 값을 다시 넣으면
+  악기에 전해지지 않는다. 그래서 앞 연주에서 바꾼 매개변수는 처음 raw_value로 직접 되돌린 뒤 params를 넣는다(새 PC에서 잼).
 - 크기는 악기가 낸 그대로다(음이 많으면 1을 넘을 수 있다). 저장하는 쪽에서 잘리지 않게 맞춘다.
 
 설치: pip install pedalboard  (윈도우·맥·리눅스 휠 있음). GPLv3라 앱에 넣어 배포하면 THIRD_PARTY.md에 적는다.
@@ -68,6 +70,8 @@ class Player:
         mod, fn = loader.split(":")
         self._load = getattr(importlib.import_module(mod), fn)
         self._plugins: dict[str, tuple[object, object]] = {}
+        self._first_raw: dict[str, dict[str, float]] = {}   # 악기마다 매개변수의 처음 raw_value
+        self._changed: dict[str, set[str]] = {}             # 악기마다 앞 연주에서 바꾼 매개변수
 
     def load(self, path: str):
         if path not in self._plugins:
@@ -75,15 +79,43 @@ class Player:
             if not getattr(plug, "is_instrument", True):
                 raise ValueError(f"악기가 아니라 효과 플러그인이에요: {path}")
             self._plugins[path] = (plug, _snapshot(plug))
+            self._first_raw[path] = _raw_values(plug)
         return self._plugins[path]
 
     def render(self, path: str, notes, seconds: float, sr: int, params: dict | None = None) -> np.ndarray:
         plug, first = self.load(path)
         if _restore(plug, first) == "raw":
             _flush(plug, sr)
+        first_raw = self._first_raw.get(path, {})
+        for k in self._changed.pop(path, set()):
+            _set_raw(plug, k, first_raw.get(k))
         for k, v in (params or {}).items():
             setattr(plug, k, v)
+        self._changed[path] = set(params or {})
         return play(plug, notes, seconds, sr)
+
+
+def _raw_values(plug) -> dict[str, float]:
+    """매개변수마다의 처음 raw_value(0~1). 내주지 않는 악기는 빈 값."""
+    out = {}
+    try:
+        for k, p in getattr(plug, "parameters", {}).items():
+            try:
+                out[k] = float(p.raw_value)
+            except Exception:  # noqa: BLE001 - raw_value가 없는 매개변수
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _set_raw(plug, name: str, value) -> None:
+    if value is None:
+        return
+    try:
+        plug.parameters[name].raw_value = value
+    except Exception:  # noqa: BLE001 - 읽기만 되거나 사라진 매개변수
+        pass
 
 
 def _snapshot(plug):
