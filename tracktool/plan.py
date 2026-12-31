@@ -41,7 +41,7 @@ CHILDREN = {
              "bassoon", "harmonica"],
 }
 FOLDED = "드럼 트랙에 합쳐 둠"   # 모델이 드럼에서 빠뜨린 킥·하이햇 등. 자동으로 고를 때는 드럼 트랙 하나로 합친다
-SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
+SPLIT_NAME = re.compile(r"(-(\d+|low|melody|arp|chords|pick|rest|ai-[a-z_]+(-[a-z_]+)*))+$")  # 겹·성부로 나눈 트랙 이름의 꼬리 (synth-1, synth-melody)
 # 세부가 서로 다른 악기인 묶음. 보컬·드럼의 세부는 한 연주의 부분이라 자동으로는 쪼개지 않는다
 NO_BASS = {"bass", "drums", "kick", "snare", "hh", "toms", "vocals", "lead-vocal", "back-vocal"}  # 베이스를 빼지 않는 트랙
 MIXED = ("percussion", "guitar", "keys", "bowed_strings", "wind")

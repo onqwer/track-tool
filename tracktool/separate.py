@@ -4,6 +4,8 @@ from __future__ import annotations
 import gc
 import json
 import os
+import re
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -11,7 +13,7 @@ from typing import Callable
 import numpy as np
 
 from .audio_io import load_audio, save_audio, to_stereo
-from .plan import EXACT_FILE, FRAME_SEC, MIX_FILE, RAW_GAIN, StemStat, apply_plan, choose_stems, save_stats
+from .plan import EXACT_FILE, FRAME_SEC, MERGE_TARGET, MIX_FILE, PARENT, RAW_GAIN, StemStat, apply_plan, choose_stems, save_stats
 
 # 트랙 이름: 한글 이름 (화면에 나오는 순서)
 STEM_KO = {
@@ -32,6 +34,7 @@ STEM_KO = {
 }
 # 모델의 strings는 기타·우쿨렐레까지 합친 묶음이라 다른 트랙과 늘 겹친다. 쓰지 않는다.
 SKIP = {"strings"}
+INSIDE = "-ai-(?:" + "|".join(sorted(map(re.escape, [*STEM_KO, "rest"]), key=len, reverse=True)) + ")"   # 다시 분리해 나온 트랙 이름의 꼬리 (other-ai-piano)
 RENAME = {"vocal": "vocals"}
 
 CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
@@ -44,6 +47,15 @@ CUT = 0.8         # 다시 들을 때 이미 찾은 소리를 줄이는 정도. 
 SUNG = 0.01       # 빨리 들을 때: 보컬이 원곡 에너지의 이만큼보다 작으면 다시 듣지 않는다
 
 ProgressCB = Callable[[float, str], None]
+
+
+def kind(track: str) -> str:
+    """다시 분리해 나온 트랙이 어떤 악기인지: other-ai-piano → piano, drums-ai-rest → drums. 다른 이름은 그대로."""
+    m = re.fullmatch(rf"(.+)({INSIDE})((?:-.+)?)", track)
+    if not m:
+        return track
+    name = m[2][len("-ai-"):]
+    return (kind(m[1]) if name == "rest" else name) + m[3]
 
 
 def pick_device(device: str = "auto") -> str:
@@ -125,13 +137,14 @@ def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
 
 def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = "auto",
              model_dir: str | None = None, progress: ProgressCB | None = None,
-             model=None, careful: bool | None = None, best: bool = False, fission=None) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
+             model=None, careful: bool | None = None, best: bool = False, fission=None, skip=()) -> tuple[dict[str, Path], dict[str, Path], list[StemStat]]:
     """음원을 분리해 out_dir에 트랙별 WAV(32비트 float)로 저장한다. 저장한 트랙을 모두 더하면 원곡이 된다.
     돌려주는 값: (최종 트랙 {이름: 경로}, 고를 수 있는 전체 트랙 {이름: 경로}, 분석 결과 목록)
 
     careful: 보컬 → 보컬을 줄이고 악기 → 둘 다 줄이고 드럼의 차례로, 자르는 자리를 옮겨 네 번씩 듣는다(모두 12번).
     False면 한 번 듣고 보컬이 있으면 악기를 한 번 더 듣는다. 정하지 않으면 그래픽카드가 있을 때만 True(CPU로는 몇 시간이 걸린다).
     best: 보컬·드럼·베이스를 Stem Fission(fission.py)으로 찾아 그대로 쓰고, 그 안의 세부 악기만 Mega로 나눈다. 그래픽카드가 있어야 한다.
+    skip: 찾지 않을 트랙(트랙 하나를 다시 나눌 때 그 트랙 자신).
     model·fission 인자는 테스트용(names와 separate_chunk가 있는 모델을 직접 넘길 때).
     """
     import soundfile as sf
@@ -180,7 +193,7 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
         careful = not own or pick_device(device) != "cpu"
     start = 0.73 if best else 0.35 if own else 0.05
 
-    idx = [i for i, s in enumerate(model.names) if s not in SKIP]
+    idx = [i for i, s in enumerate(model.names) if s not in SKIP and RENAME.get(s, s) not in skip]
     names = [RENAME.get(model.names[i], model.names[i]) for i in idx]
     frame = int(sr * FRAME_SEC)
     n = mix.shape[1]
@@ -274,3 +287,41 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     final = apply_plan(raw, [s.name for s in stats if s.keep], out_dir)
     report(1.0, "완료")
     return final, raw, stats
+
+
+def reseparate(path: str | os.PathLike, out_dir: str | os.PathLike, most: int, device: str = "auto", progress: ProgressCB | None = None,
+               model=None) -> dict[str, Path]:
+    """이미 나눈 트랙 하나만 AI가 다시 듣고 그 안의 악기를 '이름-ai-악기'로, 남은 소리를 '이름-ai-rest'로 저장한다. 모두 더하면 그 트랙이다.
+    most: 만들 수 있는 조각의 수(남은 소리까지)."""
+    from .mega import SR
+    path, out_dir = Path(path), Path(out_dir)
+    whole, sr = load_audio(path)
+    whole = to_stereo(whole)
+    peak = float(np.abs(whole).max()) if whole.size else 0.0
+    if most < 2:
+        raise ValueError("트랙 수가 가득 찼어요. 다른 트랙을 합치거나 지우고 다시 해 주세요.")
+    if peak < 1e-3:
+        raise ValueError("소리가 거의 없는 트랙이라 다시 분리할 수 없어요.")
+    me = kind(path.stem)
+    skip = {me, PARENT.get(me)} | ({"lead-vocal"} if me == "back-vocal" else {"back-vocal"} if me == "lead-vocal" else set())
+    up = np.float32(0.7 / peak)   # 작게 뽑힌 트랙도 보통 크기로 들려준다
+    with tempfile.TemporaryDirectory(prefix="tracktool_again_", ignore_cleanup_errors=True) as tmp:
+        src = save_audio(whole * up, sr, Path(tmp) / "track.wav", "float")
+        final, raw, stats = separate(src, Path(tmp) / "stems", device=device, progress=progress, model=model, careful=False, skip=skip)
+        found = sorted((s for s in stats if s.name in final), key=lambda s: -s.share)
+        if len(found) >= most:
+            final = apply_plan(raw, [s.name for s in found[:most - 1]], Path(tmp) / "stems")
+        got = {}
+        for k in STEM_KO:
+            if k in final and k != MERGE_TARGET:
+                a, rate = load_audio(final[k])
+                if rate != sr:
+                    import librosa
+                    a = librosa.resample(a, orig_sr=rate, target_sr=sr)
+                a = a[:, :whole.shape[1]] / up
+                got[k] = np.pad(a, ((0, 0), (0, whole.shape[1] - a.shape[1])))
+    rest = whole - sum(got.values()) if got else whole
+    if not got or len(got) == 1 and float(np.sum(rest ** 2, dtype=np.float64)) < 0.01 * float(np.sum(whole ** 2, dtype=np.float64)):
+        only = f" 거의 다 {STEM_KO[next(iter(got))]} 소리로 들려요." if got else ""
+        raise ValueError(f"이 트랙에서 따로 나눌 다른 악기를 찾지 못했어요.{only} 트랙은 그대로예요.")
+    return {f"{path.stem}-ai-{k}": save_audio(a, sr, out_dir / f"{path.stem}-ai-{k}.wav", "float") for k, a in {**got, "rest": rest}.items()}

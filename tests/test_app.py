@@ -258,7 +258,7 @@ def test_layers():
     hold = 0.2 * np.sin(2 * np.pi * 330 * t) * np.minimum(t, 1)
     pluck = 0.3 * np.sin(2 * np.pi * 1760 * t) * np.exp(-(t % 0.5) * 12)
     a, b = np.stack([hold, 0.2 * hold]), np.stack([0.2 * pluck, pluck])
-    d, bass = app.OUTPUT_ROOT / "layers_song", 0.3 * np.stack([np.sin(2 * np.pi * 55 * t)] * 2)
+    d, bass = app.OUTPUT_ROOT / "layers_song", np.stack([0.3 * np.sin(2 * np.pi * 55 * t) + 0.1 * np.sin(2 * np.pi * 200 * t)] * 2)  # 기타 소리가 조금 샌 베이스
     raw = {"bass": bass, "synth": a + b}
     for k, v in raw.items():
         save_audio(v / 2, SR, d / "stems" / "raw" / f"{k}.flac", "flac")
@@ -279,6 +279,21 @@ def test_layers():
     assert set(out[0]["stems"]) == {"bass", "synth-1", "synth-2"} and len(out) == width
     assert all(s.keep for s in out[0]["stats"]), out[0]["stats"]
     assert "신스 1겹 (synth-1)" in str(out)
+    # 고른 트랙만 다시 분리하고, 합치면 그대로 돌아온다
+    real, app.reseparate = app.reseparate, lambda *k: real(*k, model=FakeModel())
+    st2, before = out[0], load_audio(out[0]["stems"]["bass"])[0]
+    try:
+        cut = app.do_cut(st2, "베이스 (bass)", app.CUT_WAYS[3])
+        made = [k for k in cut[0]["stems"] if k.startswith("bass-ai-")]
+        assert "bass-ai-guitar" in made and "bass-ai-rest" in made and "bass" not in cut[0]["stems"] and "synth-1" in cut[0]["stems"], made
+        assert "베이스 속 기타 (bass-ai-guitar)" in str(cut) and "베이스 남은 소리 (bass-ai-rest)" in str(cut)
+        assert np.abs(sum(load_audio(cut[0]["stems"][k])[0] for k in made) - before).max() < 1e-5
+        again = app.do_reopen(d.name)[0]
+        assert set(made) <= set(again["stems"]) and all(s.keep for s in again["stats"])
+        out = app.do_join(again, "베이스 속 기타 (bass-ai-guitar)")
+        assert set(out[0]["stems"]) == {"bass", "synth-1", "synth-2"} and np.abs(load_audio(out[0]["stems"]["bass"])[0] - before).max() < 1e-5
+    finally:
+        app.reseparate = real
     back = app.do_replan(out[0], ["bass", "synth"])[0]
     assert set(back["stems"]) == {"bass", "synth", "other"} and not (d / "stems" / "synth-1.wav").exists()
     assert np.abs(load_audio(back["stems"]["synth"])[0] - (a + b)).max() < 1e-3

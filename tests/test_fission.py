@@ -217,6 +217,33 @@ def check_edges(tmp: Path):
         assert "메모리" in str(e)
 
 
+def check_again(tmp: Path):
+    """고른 트랙만 다시 분리한다."""
+    assert [sep.kind(k) for k in ("piano", "other-ai-piano", "drums-ai-rest", "other-ai-acoustic-guitar-2", "other-ai-keys-ai-piano", "synth-1")] == \
+        ["piano", "piano", "drums", "acoustic-guitar-2", "piano", "synth-1"]
+    x = song(8.0) * 0.02   # 작게 뽑힌 트랙도 듣는다
+    f = save_audio(x, 48000, tmp / "again" / "other.wav", "float")   # 다른 샘플레이트에서도 합이 그 트랙이다
+    got = sep.reseparate(f, f.parent, 16, model=Parts())
+    y = {k: load_audio(p) for k, p in got.items()}
+    assert "other-ai-rest" in y and {"other-ai-vocals", "other-ai-drums", "other-ai-bass"} <= set(y) and all(sr == 48000 for _, sr in y.values())
+    assert np.abs(sum(a for a, _ in y.values()) - x).max() < 1e-6 and f.is_file()
+    few = sep.reseparate(f, tmp / "few", 3, model=Parts())
+    assert len(few) == 3 and np.abs(total(few) - x).max() < 1e-6
+
+    drums = save_audio(band(song(8.0), 600, 23000), SR, tmp / "again" / "drums.wav", "float")   # 자기 자신은 찾지 않는다
+    got = sep.reseparate(drums, tmp / "again", 16, model=Parts())
+    assert {"drums-ai-kick", "drums-ai-rest"} <= set(got) and not {"drums-ai-drums"} & set(got), list(got)
+
+    bass = save_audio(band(song(8.0), 0, 90), SR, tmp / "again" / "bass.wav", "float")
+    silent = save_audio(np.zeros((2, SR), "f4"), SR, tmp / "again" / "guitar.wav", "float")
+    for p, most, why in ((bass, 16, "찾지 못했"), (silent, 16, "거의 없는"), (drums, 1, "가득")):
+        try:
+            sep.reseparate(p, tmp / "no", most, model=Parts())
+            raise AssertionError("막아야 함")
+        except ValueError as e:
+            assert why in str(e) and not (tmp / "no").exists(), e
+
+
 def run():
     tmp = Path(tempfile.mkdtemp(prefix="tracktool_fission_"))
     atexit.register(shutil.rmtree, tmp, ignore_errors=True)
@@ -225,6 +252,7 @@ def run():
     check_weights(tmp)
     check_separate(tmp)
     check_edges(tmp)
+    check_again(tmp)
     print("모든 테스트 통과")
 
 
