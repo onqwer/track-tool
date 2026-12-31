@@ -675,7 +675,15 @@
       after() { const from = {}; picked.forEach(i => { const n = D.notes[i]; from[n.t] = Math.min(from[n.t] ?? 1e9, n.s); }); D.notes.forEach((n, i) => n.s >= from[n.t] && picked.add(i)); tell(); },
       legato() { edit({ legato: true }); },
       trackup() { join("up", ids().map(i => conf.tracks[i])); }, trackdown() { join("down", ids().map(i => conf.tracks[i])); },
-      copy() { join("copy", ids().map(i => conf.tracks[i])); }, drop() { join("delete", ids().map(i => conf.tracks[i])); }, newtrack() { join("new", []); },
+      copy() { join("copy", ids().map(i => conf.tracks[i])); },
+      drop(b) {  // 고른 트랙이 그대로일 때 두 번 눌러야 지운다
+        const names = ids().map(i => conf.tracks[i]), sure = names.join("|"), plain = "트랙 지우기", ok = b.dataset.sure === sure;
+        clearTimeout(b.timer); delete b.dataset.sure; b.textContent = plain;
+        if (ok) return join("delete", names);
+        b.dataset.sure = sure; b.textContent = names.length > 1 ? `${names.length}개를 지울까요? 한 번 더 누르기` : "정말 지울까요? 한 번 더 누르기";
+        b.timer = setTimeout(() => { delete b.dataset.sure; b.textContent = plain; }, 6000);
+      },
+      newtrack() { join("new", []); },
       own() { document.querySelector("#tt-own input[type=file]")?.click(); },
       midi() { document.querySelector("#tt-midi input[type=file]")?.click(); },
       async merge() { if (saver) await tellPC(); join("merge", ids().map(i => conf.tracks[i])); },

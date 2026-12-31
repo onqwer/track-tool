@@ -222,11 +222,15 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
     try:
         with ThreadPoolExecutor(3) as ex:
             score["peaks"].update(zip(on, ex.map(work, on)))
-        S._swap(stems, folder, parts)
+        _follow(score, on, whole, runs, n, sr, size, folder)
+        return S._save(score, stems, folder, parts)
     finally:
         for p in parts.values():
             p.unlink(missing_ok=True)
 
+
+def _follow(score: dict, on: list[str], whole: bool, runs: Runs, n: int, sr: int, size: int, folder) -> None:
+    """옮긴 소리를 따라 음표·자동화·박·화음·표시를 고친다."""
     def clip(note):
         try:
             i = sf.info(str(Path(folder) / "hits" / note["w"]))
@@ -254,7 +258,6 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
         score["runs"] = {k: compose(was[k], runs) for k in score.get("runs") or {} if k in was}
     else:
         score["runs"] = {**(score.get("runs") or {}), **{k: compose(was[k], runs) for k in on}}
-    return S._save(score, stems, folder)
 
 
 def _stretch_points(points: list, a: float, b: float, stop: float, rate: float) -> list:
@@ -311,8 +314,7 @@ def stretch_part(stems: dict, folder, start: float, end: float, size: float, nam
             score["auto"] = score["auto"] | {k: {w: _stretch_points(p, a / sr, b / sr, stop / sr, rate) for w, p in score["auto"][k].items()}}
         # 늘인 곳은 원자료로 되짚을 수 없다
         score["runs"] = {**(score.get("runs") or {}), k: compose(runs_of(score, k) or [(0, n)], tidy_runs([(0, a), (None, stop - a)] + (part_of([(0, n)], stop, n - stop) if stop > b else [(None, b - stop)] + part_of([(0, n)], b, n - b))))}
-    S._replace(score, stems, folder, new, sr)
-    return S._save(score, stems, folder)
+    return S._replace(score, stems, folder, new, sr)
 
 
 def again(stems: dict, folder) -> dict | None:
@@ -342,6 +344,5 @@ def set_marks(stems: dict, folder, marks: list[dict]) -> dict:
         s, name = round(min(max(float(m["s"]), 0.0), score["seconds"]), 3), " ".join(str(m["n"]).split())[:NAME]
         if name:
             new[s] = {"s": s, "n": name}
-    S._swap(stems, folder, {})
     score["marks"] = [new[s] for s in sorted(new)][:200]
-    return S._save(score, stems, folder)
+    return S._save(score, stems, folder, {})
