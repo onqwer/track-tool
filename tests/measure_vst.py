@@ -19,9 +19,10 @@ def main():
     a = ap.parse_args()
     sys.path.insert(0, a.code)
     from tracktool import pb
+    print("실제로 부를 파일:", pb.resolve(a.plugin))
     t = time.time()
-    pb.load(a.plugin)
-    print(f"부르기 {time.time() - t:.1f}초")
+    pb.render_vst([(0, .1, 60, .5)], .2, SR, a.plugin)
+    print(f"처음 불러 연주 {time.time() - t:.1f}초")
     db = lambda y: 20 * np.log10(np.sqrt((np.asarray(y, float) ** 2).mean()) + 1e-12)  # noqa: E731
     ps = [48, 55, 60, 64, 67, 72, 76, 84]
     notes = [(.5 + i, .5 + i + .6, p, .8) for i, p in enumerate(ps)]
@@ -57,12 +58,22 @@ def main():
     t = time.time()
     y = pb.render_vst(many, 180, SR, a.plugin)
     print(f"3분 2000음: {time.time() - t:.1f}초, 최고 {np.abs(y).max():.2f}, 마지막 10ms 최고 {np.abs(y[:, -20:]).max():.3f}")
+    import pedalboard
+    plug = pedalboard.load_plugin(str(pb.resolve(a.plugin)))
+    vol = [k for k in plug.parameters if "volume" in k.lower()]
+    print("소리 크기 손잡이:", vol[:6])
+    for k in [k for k in vol if "global" in k.lower() or "master" in k.lower() or "output" in k.lower()][:1] or vol[:1]:
+        low = plug.parameters[k].valid_values[0] if plug.parameters[k].valid_values else 0
+        base = db(pb.render_vst(notes[:2], 3, SR, a.plugin))
+        less = db(pb.render_vst(notes[:2], 3, SR, a.plugin, params={k: low}))
+        back = db(pb.render_vst(notes[:2], 3, SR, a.plugin))
+        print(f"설정이 남는가({k}={low}): 처음 {base:.1f}dB, 바꿈 {less:.1f}dB, 다음 연주 {back:.1f}dB")
     got = {}
 
     def run(fresh):
         try:
             if fresh:
-                pb._plugins.clear()
+                pb.close()
             got[fresh] = f"됨 {db(pb.render_vst(notes[:2], 3, SR, a.plugin)):.0f}dB"
         except Exception as e:  # noqa: BLE001
             got[fresh] = f"{type(e).__name__}: {e}"
