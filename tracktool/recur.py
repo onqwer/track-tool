@@ -22,6 +22,8 @@ CONTEXT = 0.3       # 앞이나 뒤 마디도 이만큼 닮아야 한다
 MIN_REPEATS = 4     # 이 마디 말고 반복이 이만큼은 있어야 낸다
 SUPPORT = 1.0       # 빠진 음: 반복된 마디가 모두 가진 음
 DOUBT = 0.0         # 가짜 음: 반복된 마디 가운데 가진 몫이 이 이하인 음
+DOUBT_REPEATS = 4   # 가짜 음은 반복이 이만큼은 있어야 낸다
+DOUBT_PITCH = True  # 가짜 음은 그 음높이가 반복된 마디 어디에도(자리와 상관없이) 없어야 낸다(한 번만 치는 꾸밈음을 지키려고)
 NEAR = 1            # 자리를 견줄 때 ±칸(흔들린 시작)
 
 
@@ -123,7 +125,12 @@ def suggest(notes, beats, bar: int = 0, meter: int = 4) -> dict:
                                    "sure": round(float(share * min(1.0, len(mates) / (MIN_REPEATS + 2))), 3),
                                    "from": sorted({j for j, _ in who})})
             # 가짜 음: 이 마디에만 있는 음
+            if len(mates) < DOUBT_REPEATS:
+                continue
+            seen = {q - sh for j, sh in mates for (_, q) in sets[j]}  # 반복된 마디의 음높이(이 마디의 조로)
             for (slot, p), i in bars[m].items():
+                if DOUBT_PITCH and p in seen:
+                    continue
                 have = sum(1 for j, sh in mates if any((slot + d, p + sh) in sets[j] for d in range(-NEAR, NEAR + 1)))
                 share = have / len(mates)
                 if share <= DOUBT:
