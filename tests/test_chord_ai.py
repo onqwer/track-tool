@@ -48,6 +48,7 @@ def test_windows():
         got = C.listen(Fake(), song(sec))
         beats = [b[0] for b in got["beat"]]
         assert np.allclose(beats, np.arange(0, sec, .5)[:len(beats)], atol=.002) and len(beats) == len(np.arange(0, sec, .5)), (sec, len(beats))
+        assert all(type(x) is float for r in got["chord"] for x in r[:2]), sec
         c = C.tidy(got["chord"])
         assert c[0]["start"] == 0 and abs(c[-1]["end"] - sec) < .01 and all(abs(a["end"] - b["start"]) < .003 for a, b in zip(c, c[1:])), (sec, c)
         assert [(x["root"], x["shape"]) for x in c] == [((0, ""), (9, "m7"))[i % 2] for i in range(len(c))] and len(c) == int(np.ceil(sec / 2)), (sec, len(c))

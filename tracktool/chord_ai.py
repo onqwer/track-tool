@@ -16,7 +16,7 @@ import numpy as np
 from .chords import FLAT, SHARP
 
 MODEL, REVISION = "m-a-p/SheetSage2", "fc5537d158e6045d5f45b3410c831fce638ca4c1"   # 받은 코드를 실행하므로 살펴본 판만 쓴다
-SR, LONG, STEP, EDGE = 24000, 40, 30, 5
+SR, LONG, STEP, EDGE = 24000, 40.0, 30.0, 5.0
 FILL = 120.0  # 뒤를 조용하게 채워 이 길이로 들려준다. 채우지 않으면 박이 크게 틀린다
 ASK = ["timestamp", "downbeat_meter", "key", "chord_full"]
 # 모델의 화음 이름(베이스 음과 덧붙은 음은 뺀 것): 앱의 이름
@@ -61,7 +61,7 @@ def _rows(p: Path) -> list[list[str]]:
 def listen(model, y: np.ndarray, progress: Callable[[float], None] | None = None) -> dict[str, list]:
     """y: 24kHz 모노. 반환 {beat·downbeat: [(시각, …)], chord·key: [(시작, 끝, 이름)]}"""
     import torch
-    end, start = len(y) / SR, 0
+    end, start = len(y) / SR, 0.0
     points, spans = {"beat": [], "downbeat": []}, {"chord": [], "key": []}
     # bf16은 RTX 20 시리즈에 회로가 없어 매우 느리다. 그런 그래픽카드에서는 줄이지 않고 센다
     kind = "bf16" if torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False) else "fp32"
