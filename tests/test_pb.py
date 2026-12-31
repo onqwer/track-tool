@@ -128,6 +128,20 @@ def test_thread_and_params():
     print(f"통과 test_thread_and_params: 다른 스레드에서 연주, gain 0.25 → 다음 연주는 처음 값 1.0 ({a:.2f}, {b:.2f})")
 
 
+def test_same_params_again():
+    """같은 params로 세 번 연달아 연주해도 크기가 같고, 그 뒤 params 없는 연주는 처음 값이다(새 PC: 한 번 걸러 먹지 않았음)."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            bundle, _ = _bundle(d)
+            notes = [(0.1, 0.5, 69, 1.0)]
+            got = [np.abs(pb.render_vst(notes, 1.0, SR, bundle, params={"gain": 0.25}, loader="fake_vst:load")).max() for _ in range(3)]
+            last = np.abs(pb.render_vst(notes, 1.0, SR, bundle, loader="fake_vst:load")).max()
+    finally:
+        pb.close()
+    assert all(abs(g - 0.25) < 0.02 for g in got) and abs(last - 1.0) < 0.02, (got, last)
+    print(f"통과 test_same_params_again: gain 0.25 세 번 {' '.join(f'{g:.2f}' for g in got)}, 다음 기본 연주 {last:.2f}")
+
+
 def test_velocity_through_host():
     """세기가 따로 띄운 프로세스를 거쳐 악기까지 그대로 가는지(새 PC의 Surge XT는 세기 0.2·0.5·0.9가 모두 -23dB였다)."""
     try:
