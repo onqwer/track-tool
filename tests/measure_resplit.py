@@ -1,6 +1,7 @@
 """나눈 트랙을 같은 모델로 다시 나누고, 나온 조각을 악기끼리 합치면 나아지는지 잰다(사용자의 방법).
 python measure_resplit.py split <stem-fission 소스> <가중치 폴더> <처음 결과 폴더> <저장 폴더> <v1-Small|v1-Large> <겹침 1|2|4> <float16|bfloat16|float32>
 python measure_resplit.py other <처음 결과 폴더> <저장 폴더> <bs-roformer-infer 폴더> <ckpt> <yaml>   (처음과 다른 모델로 다시 나눔: measure_sw.py의 여섯 악기 모델)
+python measure_resplit.py mega  <처음 결과 폴더> <저장 폴더>   (앱이 이미 쓰는 Mega 53 모델로 다시 나눔. 앱의 파이썬으로 실행)
 python measure_resplit.py score <정답 폴더> <처음 결과 폴더> <저장 폴더>
 python measure_resplit.py two   <정답 폴더> <처음 결과 폴더> <저장 폴더 가> <저장 폴더 나>   (두 모델이 함께 옮기라고 한 것만 옮김)
 처음 결과와 정답은 곡마다 d·v·b·o가 든 npz다. 짝수 25곡(고르기용)만 쓴다. 어느 방법이든 네 트랙의 합은 원곡 그대로다.
@@ -79,6 +80,34 @@ def other(first, out, *model):
             x = one[s].astype(np.float32)
             z = hear(x)
             y = {"d": z["drums"], "v": z["vocals"], "b": z["bass"]}
+            y["o"] = x - sum(y.values())
+            got |= {f"{s}{k}": y[k] for k in KEYS}
+        np.savez(to, **got)
+        print(p.stem, round(time.time() - t, 1), "초", flush=True)
+
+
+def mega(first, out):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tracktool import mega as M
+    from tracktool.separate import RENAME, _blocks, pick_device
+    model = M.load_mega(M.cached_model(), pick_device("auto"))
+    names = [RENAME.get(k, k) for k in model.names]
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for p in sorted(Path(first).glob("*.npz")):
+        to, t, got = Path(out) / p.name, time.time(), {}
+        if p.stem.startswith("train") or int(p.stem.split("_")[-1]) % 2 or to.exists():
+            continue
+        one = np.load(p)
+        for s in KEYS:
+            x = one[s].astype(np.float32)
+            n = x.shape[1]
+            e = n if n < 30 * SR else SR * 5
+            long = np.concatenate([x[:, :e][:, ::-1], x, x[:, -e:][:, ::-1]], 1)
+            y = {k: np.zeros_like(long) for k in "dvb"}
+            for at, b in _blocks(model, long):
+                for k, who in (("d", ("drums", "percussion")), ("v", ("vocals",)), ("b", ("bass", "double-bass"))):
+                    y[k][:, at:at + b.shape[-1]] = sum(b[names.index(w)] for w in who)
+            y = {k: v[:, e:e + n] for k, v in y.items()}
             y["o"] = x - sum(y.values())
             got |= {f"{s}{k}": y[k] for k in KEYS}
         np.savez(to, **got)
@@ -189,7 +218,7 @@ def two(true_dir, first, one_dir, two_dir):
         both = {q: common(a[q], b[q]) for q in PAIRS}
         mean = {q: (a[q] + b[q]) / 2 for q in PAIRS}
         for name, P, w in (("처음", a, dict.fromkeys(PAIRS, 0)), ("가", a, every), ("나", b, every), ("가, 들어오는 것만", a, into), ("나, 들어오는 것만", b, into),
-                           ("둘의 평균", mean, every), ("둘 다 들은 만큼", both, every), ("둘 다 들은 만큼, 들어오는 것만", both, into)):
+                           ("드럼은 가, 그 밖은 둘 다", {q: a[q] if "d" in q else both[q] for q in PAIRS}, every), ("둘의 평균", mean, every), ("둘 다 들은 만큼", both, every), ("둘 다 들은 만큼, 들어오는 것만", both, into)):
             y = move(one, P, w)
             rows[n, name] = [sdr(T[k], y[k]) for k in KEYS]
     base = np.array([rows[n, "처음"] for n in kept])
@@ -206,4 +235,4 @@ def two(true_dir, first, one_dir, two_dir):
 
 
 if __name__ == "__main__":
-    {"split": split, "other": other, "two": two, "score": score}[sys.argv[1]](*sys.argv[2:])
+    {"split": split, "other": other, "mega": mega, "two": two, "score": score}[sys.argv[1]](*sys.argv[2:])
