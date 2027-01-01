@@ -106,7 +106,12 @@ def test_side_by_side():
         # 한 트랙을 여러 줄로 나눠도 끝까지 듣는다
         y = rng.normal(0, .1, 16000 * 90) * np.sin(np.arange(16000 * 90) / 16000)
         k = {"bass": str(save_audio(np.stack([y] * 2).astype("f4"), 16000, d / "long.wav", "float"))}
-        assert {int(s // 5) for s, _, _ in A.hear(model, k, 1)["bass"]} == {int(s // 5) for s, _, _ in A.hear(model, k, 4)["bass"]} and max(s for s, _, _ in A.hear(model, k, 4)["bass"]) > 60
+        # 줄이 새로 시작하는 자리부터는 거기서 자른 소리를 따로 들은 것과 같다(네 줄: 0·4·9·13번째 5초에서 시작)
+        four = A.hear(model, k, 4)["bass"]
+        for a, b in ((0, 4), (4, 9), (9, 13), (13, 18)):
+            part = {"bass": str(save_audio(np.stack([y[a * 80000:b * 80000]] * 2).astype("f4"), 16000, d / f"{a}.wav", "float"))}
+            alone = {(round(s + a * 5, 2), p) for s, _, p in A.hear(model, part, 1)["bass"]}
+            assert alone == {(round(s, 2), p) for s, _, p in four if a * 5 <= s < b * 5}, (a, b, len(alone))
     finally:
         A.TOKENS = long
 
