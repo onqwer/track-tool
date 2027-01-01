@@ -1037,7 +1037,7 @@ def test_tracks():
         save_audio(a, SR, d / "stems" / f"{k}.wav", "float")
     st = app.do_reopen(d.name)[0]
     S._save({"notes": [{"t": "guitar", "s": 1.0, "e": 2.0, "p": 69, "v": .8}, {"t": "bass", "s": 0.0, "e": 5.0, "p": 45, "v": .7}, {"t": "drums", "s": 0.0, "e": .12, "p": 36, "v": .9}],
-             "maybe": [], "peaks": {}, "seconds": 6, "beats": [i * .5 for i in range(12)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1}, st["stems"], d)
+             "maybe": [], "peaks": {}, "seconds": 6, "beats": [i * .5 for i in range(12)], "bar": 0, "chords": [], "easy": [], "tracks": list(st["stems"]), "hits": 1, "ear": S.EAR}, st["stems"], d)
     flat = lambda: [0, 0, False, False] * app.MAX_TRACKS  # noqa: E731
     do = lambda op, *names, **v: app.do_merge(st, json.dumps({"op": op, "names": names, "dir": d.name, "rev": score_rev(d), **v}), *flat())  # noqa: E731
     note = lambda op, **v: app.do_note_cmd(st, json.dumps({"op": op, "dir": d.name, "rev": score_rev(d), **v}))  # noqa: E731
