@@ -7,6 +7,19 @@
 
 ---
 
+## 2027-01-01 13:29 KST — UI 시안을 만들 때 쓸 부품·공개 소스
+
+- 지금 score.js가 캔버스에 직접 그리므로 바꾸지 않고, 빠진 부품만 더하는 쪽을 권한다.
+- 메뉴 막대·오른쪽 클릭·떠 있는 창: `<dialog>`와 Popover API(브라우저 기본). 단축키는 **tinykeys**(MIT)로 표기와 동작을 한 표에서.
+- **아이패드 사파리는 길게 눌러도 contextmenu를 내지 않는다**(WebKit 버그 213953, 안 고쳐짐). 포인터 타이머로 직접 만들고, `-webkit-touch-callout: none`을 함께 쓴다.
+- 손동작은 Pointer Events만으로 한다. 펜슬은 `pointerType`·`pressure`로 가른다. 필요하면 @use-gesture(MIT).
+- 폴드 접는 선: **Viewport Segments API**(Chrome 138, `window.viewport.segments`, CSS `horizontal/vertical-viewport-segments`). 삼성 인터넷 지원은 미확인이라, 안 되면 지금의 너비 어림을 남긴다.
+- 손잡이: webaudio-controls(멀티터치. 라이선스는 Apache-2.0으로 기억하나 미확인).
+- 본보기로만 쓸 것: wavesurfer.js(BSD-3)의 확대별 peaks·구간·작은 지도, webaudio-pianoroll(Apache-2.0)의 끌기 동작.
+- 자세한 글: `docs/cloud/refs-ui-parts.md`. PR 없음.
+
+---
+
 ## 2027-01-01 13:05 KST — 메뉴 UI·UX 전수 검토와 기기별 시안 (사용자가 "전부 남겨")
 
 - 사용자 요청: "메뉴들이 버튼만 있음. 사용불편하고 직관적이지 않음. ui, ux 전수 검토해서 시안 만들어" → 이어서 "pc, 폴드z, 아이패드의 사용자환경에 맞춰서 시안을 재구성해". 시안을 본 뒤 사용자 판단: **전부 남김**. 반영 순서는 사용자가 정하지 않았으니 PC가 정한다.
