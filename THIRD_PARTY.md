@@ -33,6 +33,10 @@ SOFTWARE.
 - ADTOF — Mickael Zehren, Marco Alunno, Paolo Bientinesi — https://github.com/MZehren/ADTOF — CC BY-NC-SA 4.0(비상업, 같은 조건으로). 구조와 가중치(Frame RNN, ADTOF 자료만으로 배운 판)
 - ADTOF-pytorch — Xavier Riley — https://github.com/xavriley/ADTOF-pytorch (커밋 85c192e) — PyTorch로 옮긴 코드와 가중치. 저장소에 라이선스 파일이 없다. 트랙 툴은 개인용이라 원본의 조건 안에서 쓴다
 
+`tracktool/game`(노래를 음표로 적기)은 아래 프로젝트에서 듣는 데 필요한 파일만 옮긴 것이며 MIT License입니다. 허락 문구는 `tracktool/game/LICENSE`에 있습니다.
+
+- GAME — Copyright (c) 2026 Team OpenVPI — https://github.com/openvpi/GAME (1.0.0)
+
 # 따로 받아 쓰는 것 (이 저장소에는 들어 있지 않음)
 
 - ADTOF Frame RNN 가중치 (위의 두 프로젝트, CC BY-NC-SA 4.0, 3.6MB) — https://github.com/xavriley/ADTOF-pytorch 커밋 85c192e의 `src/adtof_pytorch/data/adtof_frame_rnn_pytorch_weights.pth`. 드럼 타점을 처음 찾을 때 `models`에 받고 크기와 SHA-256을 확인한다
@@ -42,6 +46,7 @@ SOFTWARE.
 - Beat This! (Institute of Computational Perception, JKU Linz, 코드 MIT) — https://github.com/CPJKU/beat_this (1.1.0). 박 찾기(`tracktool/beats.py`). 가중치 final0(81MB)은 https://huggingface.co/safe-models/beat-this-final0 커밋 39ec648에서 처음 쓸 때 `models/beat_this`에 받는다
 - MuScriptor (Kyutai x Mirelo, 코드 MIT) — https://github.com/muscriptor/muscriptor (0.4.0). 음표 함께 듣기(`tracktool/notes_ai.py`). 가중치 large(CC BY-NC 4.0, 비상업용, 5.5GB)는 허락을 받아야 해서 앱이 받지 않고, 사용자가 https://huggingface.co/MuScriptor/muscriptor-large 에서 받아 `models/muscriptor`에 넣는다
 - Stem Fission v1-Large 가중치 (Meta, MIT, 4.1GB) — https://huggingface.co/facebook/stem-fission . '최고 품질'로 처음 나눌 때 `models`에 받는다
+- GAME 1.0 medium 가중치 (Team OpenVPI, MIT, 185MB) — https://github.com/openvpi/GAME/releases/tag/v1.0.0 . 노래의 음표를 처음 찾을 때 `models`에 받고 크기와 SHA-256을 확인한다(`tracktool/sing.py`)
 - torchaudio (BSD-2-Clause) — https://github.com/pytorch/audio
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind
 - Pedalboard (Spotify, GPLv3, 고를 때만) — https://github.com/spotify/pedalboard — `tracktool/pb.py`의 VST3 악기 연주. VST3 악기는 사용자가 따로 받는다

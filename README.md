@@ -1,7 +1,8 @@
 # TrackTool — 음원 트랙 분리·분석·편집 도구 (윈도우용, 오픈소스)
 
-**버전 0.36.0** (2027-01-02) · 쓰고 있는 버전은 화면 맨 위 제목 옆에 나옵니다.
+**버전 0.37.0** (2027-01-02) · 쓰고 있는 버전은 화면 맨 위 제목 옆에 나옵니다.
 
+- **0.37.0** — 노래의 음표를 노래 전용 모델(GAME 1.0)로 찾음. 나뉜 트랙의 노래 20곡에서 시작 F1 33.8 → 59.1점. 처음 한 번 185MB를 받음.
 - **0.36.0** — 고친 곡에서 트랙을 더 나누거나 조각을 합쳐도 고친 음표·박자·화음이 사라지지 않고, 되돌릴 수 있음.
 - **0.35.0** — 나누기 구성에서 악기마다 크기와 들리는 시간을 보이고, 다시 만들기 전에 사라질 편집을 알림.
 - **0.34.0** — 내보내기 화면을 차례대로 정리하고, 누르기 전에 만들어질 파일 수·길이·최대 크기를 보여 줌.
@@ -57,6 +58,7 @@
 | 악기 추정 | AST (MIT, AudioSet 527종 소리 분류) + transformers | BSD-3 / Apache-2.0 |
 | 음표 → MIDI | Basic Pitch (Spotify) | Apache-2.0 |
 | 음표 함께 듣기(선택) | MuScriptor large (Kyutai·Mirelo) | 코드 MIT, 모델 CC BY-NC 4.0(비상업) |
+| 노래 음표 | GAME 1.0 medium (OpenVPI) | MIT |
 | 유사 샘플 검색·추천 | CLAP (LAION, 음악용 larger_clap_music) | Apache-2.0 |
 | 링크 받기 | yt-dlp, ffmpeg(imageio-ffmpeg) | Unlicense / LGPL |
 | AI 대화 | Ollama + Qwen3 4B (내 PC에서 실행) | MIT / Apache-2.0 |

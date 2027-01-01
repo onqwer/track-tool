@@ -440,6 +440,8 @@ def _make_notes(state, progress, again):
             by = made.get("chords_by", "")
             if made.get("notes_by", "").startswith("기본: "):
                 gr.Warning(f"음표를 두 번째 귀(MuScriptor) 없이 찾았어요. {made['notes_by'][4:]}")
+            if made.get("sung_by"):
+                gr.Warning(f"노래의 음표를 기본 방법으로 찾았어요. {made['sung_by'][4:]}")
             if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
                 gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
         else:
