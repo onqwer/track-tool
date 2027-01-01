@@ -35,6 +35,7 @@ SOFTWARE.
 - Stem Fission v1-Large 가중치 (Meta, MIT, 4.1GB) — https://huggingface.co/facebook/stem-fission . '최고 품질'로 처음 나눌 때 `models`에 받는다
 - torchaudio (BSD-2-Clause) — https://github.com/pytorch/audio
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind
+- Pedalboard (Spotify, GPLv3, 고를 때만) — https://github.com/spotify/pedalboard — `tracktool/pb.py`의 VST3 악기 연주. VST3 악기는 사용자가 따로 받는다
 
 # 배우는 데 쓴 자료 (소리는 이 저장소에 들어 있지 않음)
 
