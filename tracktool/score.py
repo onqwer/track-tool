@@ -17,7 +17,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import attack, chord_ai, session
+from . import attack, chord_ai, notes_ai, session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
 from .beats import change, find, settle
 from .chords import FLAT, SHARP, TONES, SR, bar_offset, chord_name, find_chords
@@ -26,7 +26,7 @@ from .owner import Song, fix, gather, judge
 from .separate import kind
 
 VERSION = 3
-EAR = 2               # 음표를 찾는 방식의 판. 2 = 정말 다시 친 순간만(attack.py)
+EAR = 2               # 음표를 찾는 방식의 판. 2 = 정말 다시 친 순간만(attack.py), 3 = MuScriptor와 함께(notes_ai.py, 쓸 수 있는 PC에서만)
 FILE = "score.json"
 PLAIN = "view.json"   # 음표를 만들기 전에 보여 줄 파형만 든 자료
 UNDO, UNDO_MB = 10, 500  # 되돌릴 수 있는 횟수와 그동안 둘 예전 트랙 파일의 한도(MB)
@@ -54,6 +54,11 @@ def key_fields(spans: list[dict]) -> dict:
 
 def is_drum(track: str) -> bool:
     return kind(COPY.sub("", track)) in UNPITCHED
+
+
+def ear() -> int:
+    """지금 이 PC에서 음표를 찾는 방식의 판"""
+    return 3 if notes_ai.ready() else EAR
 
 
 def _hz(m):
@@ -390,6 +395,18 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     # 악기 트랙은 소리가 정말 다시 시작한 순간만 음표로 삼는다. 트랙마다 따로 보므로 두 악기가 같은 음을 함께 쳐도 둘 다 남는다
     played = attack.find_notes({k: attack.Track(full.pop(k), heard[k]["note"], heard[k]["onset"]) for k in list(full) if heard.get(k)},
                                report=lambda i, n: report(0.68 + 0.07 * i / n, f"다시 친 음과 이어진 음 가르는 중 ({i + 1}/{n} 트랙)"))
+    now, notes_by = ear(), "기본"
+    if now > EAR and played:
+        report(0.7, "두 번째 귀(MuScriptor)를 불러오는 중")
+        try:
+            more = notes_ai.listen({k: stems[k] for k in played}, lambda f: report(0.71 + 0.04 * f, f"두 번째 귀로 듣는 중 ({round(100 * f)}%, 오래 걸려요)"))
+            for k, app in played.items():
+                big = np.percentile([_loudness(spec[k], p, s, e, sr) for s, e, p, _ in app], 90) if app else 0
+                force = lambda s, e, p: float(np.clip(1 + 10 * np.log10(max(_loudness(spec[k], p, s, e, sr), 1e-12) / big) / 40, 0.2, 1)) if big > 0 else 0.6  # noqa: E731, B023
+                played[k] = [n for n in notes_ai.combine(k, app, found[k], more[k], force) if n[0] < seconds - 0.02]
+            notes_by = "MuScriptor"
+        except notes_ai.EarUnavailable as e:
+            notes_by = f"기본: {e}"
     notes = sorted([n for n in notes if n["t"] not in played] + [{"t": k, "s": round(s, 3), "e": round(e, 3), "p": p, "v": round(v, 2)} for k, ns in played.items() for s, e, p, v in ns],
                    key=lambda n: (n["s"], n["p"]))
     maybe = []
@@ -412,7 +429,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     if why:
         report(0.99, f"{why[0]} 드럼 타점은 기본 방법으로 찾았어요.")
     score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "beats_by": beats_by, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **({"hits_by": f"기본: {why[0]}"} if why else {}), **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **({"hits_by": f"기본: {why[0]}"} if why else {}), **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": now, "notes_by": notes_by, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다. 새 노트를 무사히 쓴 다음에 지운다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
@@ -596,11 +613,12 @@ def add_hits(stems, folder) -> dict | None:
 
 
 def old_ear(stems, folder) -> str:
-    """지금 노트를 예전 방식으로 찾았으면 "fresh"(고친 적 없음, 새로 찾아도 잃을 것이 없음) 또는 "edited", 아니면 ""."""
+    """지금 노트를 예전 방식으로 찾았으면 "fresh"(열 때 새로 찾는다: 고친 적이 없고 오래 걸리지 않음) 또는 "edited"(알려만 준다), 아니면 "".
+    두 번째 귀만 빠진 노트는 새로 찾는 데 10분 넘게 걸릴 수 있어, 고친 적이 없어도 열 때 만들지 않고 알려만 준다."""
     score = load_score(stems, folder)
-    if score is None or score.get("ear") == EAR:
+    if score is None or (score.get("ear") or 0) >= ear():
         return ""
-    return "edited" if can_undo(stems, folder) or can_redo(stems, folder) else "fresh"
+    return "edited" if (score.get("ear") or 0) >= EAR or can_undo(stems, folder) or can_redo(stems, folder) else "fresh"
 
 
 def _between(shape, note: dict, others: list[dict], sr: int) -> np.ndarray:
