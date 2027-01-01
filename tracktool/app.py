@@ -37,7 +37,7 @@ from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE
 from .generate import health as gen_health
 from .notes import NotesUnavailable, read_midi, summarize, transcribe, write_notes
 from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
-from .jobs import finished, job as _job, status_html
+from .jobs import Step, finished, job as _job, status_html
 from .mobile import CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
 from .mega import ModelError, free_gpu, has_model
@@ -219,6 +219,18 @@ def _new_dir(stem: str) -> Path:
             time.sleep(0.3)
 
 
+_making: set[str] = set()  # 지금 트랙을 만들고 있는 작업 폴더의 이름. 지우지 못하게 한다
+
+
+@contextlib.contextmanager
+def _busy(folder):
+    _making.add(Path(folder).name)
+    try:
+        yield
+    finally:
+        _making.discard(Path(folder).name)
+
+
 def _player_label(name: str, stems, names=None) -> str:
     """세부 트랙을 따로 둔 묶음에는 그 나머지만 들어 있다는 것을 제목에 적는다."""
     inside = [STEM_KO.get(c, c) for c in CHILDREN.get(name, []) if c in stems]
@@ -270,8 +282,16 @@ def do_fetch(url, progress=gr.Progress()):
 WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다. 최고 품질: fission.py
 
 
+def _notes_first(state, progress) -> None:
+    """편집 화면을 열기 전에 노트까지 만든다. 저장된 노트가 있으면 바로 끝난다. 음표 기능이 없거나 실패해도 곡은 파형만으로 열린다."""
+    try:
+        do_score(state, progress)
+    except gr.Error as e:
+        gr.Warning(f"음표 없이 파형만 보여 드려요. {getattr(e, 'message', e)}")
+
+
 @job("트랙 분리")
-def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
+def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress(), notes=True):
     if not file:
         raise gr.Error("먼저 음원 파일을 올리거나 링크를 불러와 주세요.")
     if pick_device(device) == "cuda":
@@ -279,17 +299,20 @@ def do_separate(file, device="auto", way=WAYS[0], progress=gr.Progress()):
     elif device == "auto" and shutil.which("nvidia-smi"):
         gr.Warning("NVIDIA 그래픽카드를 못 쓰고 있어 오래 걸려요. install_gpu.bat을 한 번 실행하면 훨씬 빨라집니다.")
     if shutil.disk_usage(OUTPUT_ROOT if OUTPUT_ROOT.is_dir() else Path.cwd()).free < 3 * 2 ** 30:
-        gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 output 폴더의 오래된 작업을 정리해 주세요.")
+        gr.Warning("디스크에 3GB도 남지 않았어요. 곡 하나에 1GB쯤 쓰니 '저장된 작업 지우기'에서 오래된 작업을 지워 주세요.")
     out = _new_dir(Path(file).stem)
+    first = Step(progress, "1/2 트랙 나누기") if notes else progress
     try:
-        stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None, best=way == WAYS[2],
-                                     progress=lambda f, m: progress(f, desc=m))
+        with _busy(out):
+            stems, raw, stats = separate(file, out / "stems", device=device, careful=False if way == WAYS[1] else None, best=way == WAYS[2],
+                                         progress=lambda f, m: first(f, desc=m))
     except ModelError as e:
         raise gr.Error(str(e))
     finally:
         free_gpu()
     state = {"dir": str(out), "source": str(file), "stems": {k: str(v) for k, v in stems.items()},
              "raw": {k: str(v) for k, v in raw.items()}, "stats": stats}
+    None if not notes else _notes_first(state, Step(progress, "2/2 노트 만들기"))
     return _after_load(state) + _plan_updates(state)
 
 
@@ -537,6 +560,60 @@ def do_mix_tracks(state, ask):
         traceback.print_exc()
         return fail("섞지 못했어요. 트랙이 바뀌었으면 잠시 뒤 다시 눌러 주세요.")
     return json.dumps(reply | {"url": file_url(out), "top": _meters.get(out.name)}, ensure_ascii=False)
+
+
+def _wav_data(path) -> dict:
+    """32비트 float WAV에서 소리가 시작하는 바이트 자리와 모양. 화면이 음표 하나만큼만 골라 받는다."""
+    with open(path, "rb") as f:
+        head = f.read(12)
+        if head[:4] != b"RIFF" or head[8:] != b"WAVE":
+            raise ValueError("WAV가 아니에요.")
+        kind = None
+        while len(head := f.read(8)) == 8:
+            size = int.from_bytes(head[4:], "little")
+            if head[:4] == b"data":
+                if not kind or kind[0] != 3 or kind[3] != 32:
+                    raise ValueError("32비트 float WAV가 아니에요.")
+                size = min(size, os.stat(path).st_size - f.tell())
+                return {"at": f.tell(), "sr": kind[2], "ch": kind[1], "frames": size // (4 * kind[1])}
+            if head[:4] == b"fmt ":
+                b = f.read(size)
+                n = lambda i, k: int.from_bytes(b[i:i + k], "little")  # noqa: E731
+                kind = (n(24, 2) if n(0, 2) == 0xFFFE else n(0, 2), n(2, 2), n(4, 4), n(14, 2))
+                f.seek(size % 2, 1)
+            else:
+                f.seek(size + size % 2, 1)
+    raise ValueError("소리가 없는 파일이에요.")
+
+
+@awake
+def do_hear(state, ask):
+    """음표 하나를 들을 때 쓸 트랙의 소리 파일과, 악기로 연주하는 트랙이면 연주한 음표들의 자리."""
+    try:
+        want = json.loads(ask)
+        folder, t, raw = str(want["dir"]), str(want["t"]), bool(want.get("raw"))
+    except (ValueError, KeyError, TypeError):
+        return ""
+    reply = {"dir": folder, "key": want.get("key"), "n": want.get("n")}
+    fail = lambda m: json.dumps(reply | {"error": m}, ensure_ascii=False)  # noqa: E731
+    stems = (state or {}).get("stems") or {}
+    if Path((state or {}).get("dir", "")).name != folder or t not in stems:
+        return fail("트랙이 바뀌었어요. 잠시 뒤 다시 눌러 주세요.")
+    try:
+        if isinstance(want.get("set"), dict) and set(want["set"]) == set(stems):  # 방금 고른 악기로 들려준다
+            with _note_lock.quick(state):
+                _remember(state, want["set"])
+                if want.get("grid") is not None:
+                    session.put_grid(state["dir"], want["grid"])
+        path = _sources(state, [t], raw)[t]
+        reply |= _wav_data(path) | {"url": file_url(Path(path))}
+        if path != stems[t] and not is_drum(t):
+            score = load_score(stems, state["dir"])
+            reply["notes"] = [[round(float(s), 4), round(float(e), 4), int(p)] for s, e, p, _ in notes_by_track(neat(score, session.load(state["dir"])["grid"])).get(t, [])]
+    except (OSError, ValueError, TypeError, IndexError, KeyError):
+        traceback.print_exc()
+        return fail("이 트랙의 소리를 준비하지 못했어요. 잠시 뒤 다시 눌러 주세요.")
+    return json.dumps(reply, ensure_ascii=False)
 
 
 @awake
@@ -1149,7 +1226,7 @@ def do_join(state, which):
 
 
 @job("트랙 불러오기")
-def do_load(files, src_path=None):
+def do_load(files, src_path=None, progress=gr.Progress()):
     if not files:
         raise gr.Error("트랙 파일을 하나 이상 올려 주세요.")
     if len(files) > MAX_TRACKS:
@@ -1179,12 +1256,14 @@ def do_load(files, src_path=None):
         import librosa
         got = {k: (a if r == sr else librosa.resample(a, orig_sr=r, target_sr=sr), sr) for k, (a, r) in got.items()}
     size = max(a.shape[1] for a, _ in got.values())
-    stems = {k: str(save_audio(np.pad(a, ((0, 0), (0, size - a.shape[1]))), sr, out / "stems" / f"{k}.wav", "float")) for k, (a, _) in got.items()}
+    with _busy(out):
+        stems = {k: str(save_audio(np.pad(a, ((0, 0), (0, size - a.shape[1]))), sr, out / "stems" / f"{k}.wav", "float")) for k, (a, _) in got.items()}
     state = {"stems": stems, "dir": str(out), "source": None, "seen_src": src_path}
+    _notes_first(state, Step(progress, "노트 만들기"))
     return _after_load(state) + _plan_updates(state)
 
 
-def recent_jobs(limit: int = 20) -> list[str]:
+def recent_jobs(limit: int | None = 20) -> list[str]:
     """output 폴더에 남아 있는 분리 결과의 폴더 이름, 최신순."""
     if not OUTPUT_ROOT.is_dir():
         return []
@@ -1203,6 +1282,74 @@ def do_recent():
     return gr.update(choices=[(_job_label(n), n) for n in jobs], value=jobs[0] if jobs else None)
 
 
+TRASH = "_trash"  # output 안에서 지우는 중인 작업을 잠시 두는 곳
+
+
+def _gb(size: float) -> str:
+    return f"{size / 1e9:.1f}GB" if size >= 1e8 else f"{max(size / 1e6, 0.1):.1f}MB"
+
+
+def _job_size(name: str) -> int:
+    total = 0
+    for p in (OUTPUT_ROOT / name).rglob("*"):
+        try:
+            total += p.stat().st_size if p.is_file() else 0
+        except OSError:  # 그사이 사라진 임시 파일
+            pass
+    return total
+
+
+def do_list_jobs():
+    """지울 작업 고르기: 저장된 모든 작업과 크기."""
+    jobs = recent_jobs(None)
+    return gr.update(choices=[(f"{_job_label(n)} · {_gb(_job_size(n))}", n) for n in jobs], value=[])
+
+
+def do_ask_delete(picked):
+    """정말 지울지 묻는다 → [물은 작업들, 묻는 글, 묻는 칸]"""
+    names = [n for n in recent_jobs(None) if n in set(picked or [])]
+    if not names:
+        raise gr.Error("지울 작업을 먼저 골라 주세요.")
+    return (names, f"**작업 {len(names)}개({_gb(sum(map(_job_size, names)))})를 지울까요? 되돌릴 수 없어요.**\n\n" + "\n".join(f"- {_job_label(n)}" for n in names),
+            gr.update(visible=True))
+
+
+def _empty_trash() -> None:
+    for d in (OUTPUT_ROOT / TRASH).glob("*"):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _delete_job(name: str) -> bool:
+    """작업 하나를 통째로 지운다. 쓰는 중이면 아무것도 건드리지 않고 False."""
+    d, lock = OUTPUT_ROOT / name, _note_lock._of({"dir": str(OUTPUT_ROOT / name)})[0]
+    if name in _making or not lock.acquire(blocking=False):
+        return False
+    try:
+        (OUTPUT_ROOT / TRASH).mkdir(exist_ok=True)
+        # 이름 바꾸기는 모두 되거나 하나도 안 된다. 윈도우에서는 누가 파일을 열어 두었으면 실패해서, 반만 지워진 작업이 생기지 않는다
+        os.replace(d, OUTPUT_ROOT / TRASH / f"{name}_{time.time_ns()}")
+        return True
+    except OSError:
+        traceback.print_exc()
+        return False
+    finally:
+        lock.release()
+
+
+@job("작업 지우기")
+def do_delete_jobs(state, names):
+    """물어본 작업만 지운다 → [열린 곡, 제목 줄, 편집 화면, 편집 칸, 작업 고르기, 묻는 칸, 결과]. 지운 작업이 열려 있었으면 화면도 비운다."""
+    have = [n for n in names or [] if n in recent_jobs(None)]
+    kept = [n for n in have if not _delete_job(n)]
+    _empty_trash()
+    note = f"✅ 작업 {len(have) - len(kept)}개를 지웠어요." if len(have) > len(kept) else "" if kept else "이미 지워진 작업이에요."
+    if kept:
+        note += f"\n\n⚠️ 지금 쓰는 중이라 지우지 못했어요: {', '.join(map(_job_label, kept))}. 나누기나 재생이 끝난 뒤 다시 해 주세요."
+    gone = (state or {}).get("dir") and Path(state["dir"]).name in set(names or []) - set(kept)
+    shut = [{}, "", gr.update(value=EMPTY), gr.update(visible=False)] if gone else [gr.skip()] * 4
+    return shut + [do_list_jobs(), gr.update(visible=False), note.strip()]
+
+
 def do_tick(seen):
     """1초마다 진행 막대를 갱신하고, 작업이 끝났으면 최근 작업 목록도 새로 읽는다."""
     n = finished()
@@ -1210,7 +1357,7 @@ def do_tick(seen):
 
 
 @job("작업 다시 열기")
-def do_reopen(name, src_path=None):
+def do_reopen(name, src_path=None, progress=gr.Progress()):
     """폰 화면이 꺼져 연결이 끊겨도 분리 결과는 PC에 남으므로 다시 불러온다."""
     if not name or name not in recent_jobs():
         raise gr.Error("다시 열 작업이 없어요. 페이지를 새로고침한 뒤 골라 주세요.")
@@ -1228,6 +1375,7 @@ def do_reopen(name, src_path=None):
     if raw and (d / "stems" / "raw" / MIX_FILE).is_file():  # 다시 분리하지 않고 구성을 바꿀 수 있게
         state.update(raw=raw, stats=load_stats(raw))
         mark_kept(state["stats"], state["stems"])
+    _notes_first(state, Step(progress, "노트 만들기"))
     return _after_load(state) + _plan_updates(state)
 
 
@@ -1614,7 +1762,7 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             new_src = _new_upload(state, src_path)
             src = new_src or (state or {}).get("source") or src_path
             again = not new_src and state and state.get("raw")  # 이미 찾아 둔 소리가 있으면 구성만 바꾼다(다시 연 작업도)
-            out = None if again else do_separate(src, "auto", progress=progress)
+            out = None if again else do_separate(src, "auto", progress=progress, notes=False)
             st = state if again else out[0]
             note = ""
             if again and not s["keep"]:
@@ -1632,11 +1780,12 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
                 if not keep and again:
                     return head(history + [{"role": "assistant", "content": f"트랙은 그대로 뒀어요.{note}"}]) \
                         + no_edit + no_plan + no_gen + [gr.update()]
+            _notes_first(st, Step(progress, "노트 만들기"))
             h = history + [{"role": "assistant", "content": f"✅ 분리했어요: {', '.join(_label(n) for n in st['stems'])}{note}"}]
             return head(h) + no_edit + out + no_gen + [gr.Tabs(selected=1)]
         if a == "open":
             name = next((n for n in recent_jobs(8) if _job_label(n) == act["open"]["job"]), None)
-            out = do_reopen(name, src_path)
+            out = do_reopen(name, src_path, progress)
             h = history + [{"role": "assistant", "content": f"✅ 열었어요: {act['open']['job']} · 트랙 {len(out[0]['stems'])}개 ({', '.join(_short(n, _names(out[0])) for n in out[0]['stems'])})"}]
             return head(h) + no_edit + out + no_gen + [gr.Tabs(selected=1)]
         if a == "generate":
@@ -1748,6 +1897,17 @@ def build() -> gr.Blocks:
                         gr.Markdown("### 이어서 하기")
                         recent = gr.Dropdown([], label="최근 작업")
                         reopen_btn = gr.Button("열기", variant="primary")
+                        with gr.Accordion("저장된 작업 지우기", open=False) as del_box:
+                            del_pick = gr.CheckboxGroup([], label="지울 작업 (여러 개 가능)", elem_id="tt-del-pick")
+                            del_btn = gr.Button("고른 작업 지우기")
+                            del_names = gr.State([])
+                            with gr.Column(visible=False) as del_sure:
+                                del_ask = gr.Markdown()
+                                with gr.Row():
+                                    del_yes = gr.Button("네, 지우기", variant="stop")
+                                    del_no = gr.Button("그만두기")
+                            del_note = gr.Markdown()
+                            gr.Markdown("나눈 트랙, 음표, 내보낸 파일까지 그 작업 폴더가 모두 지워져요. 링크로 받은 원곡 파일은 남아요.", elem_classes="tt-small")
                         with gr.Accordion("이미 나뉜 트랙 파일로 시작하기", open=False):
                             stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들 (WAV·FLAC·MP3 여러 개)")
                             load_btn = gr.Button("이 트랙들로 시작")
@@ -1760,6 +1920,8 @@ def build() -> gr.Blocks:
                 mix_out = gr.Textbox("", show_label=False, elem_id="tt-mix-out", container=False)
                 sheet_ask = gr.Textbox("", show_label=False, elem_id="tt-sheet-ask", container=False)
                 sheet_out = gr.Textbox("", show_label=False, elem_id="tt-sheet-out", container=False)
+                hear_ask = gr.Textbox("", show_label=False, elem_id="tt-hear-ask", container=False)
+                hear_out = gr.Textbox("", show_label=False, elem_id="tt-hear-out", container=False)
                 save_ask = gr.Textbox("", show_label=False, elem_id="tt-save-ask", container=False)
                 save_out = gr.Textbox("", show_label=False, elem_id="tt-save-out", container=False)
                 midi_file = gr.File(show_label=False, file_types=[".mid", ".midi"], type="filepath", elem_id="tt-midi", container=False)
@@ -1881,15 +2043,21 @@ def build() -> gr.Blocks:
 
         kept_fields = [start, end, fade_in, fade_out, semitones, tempo, loud, fmt, rm_clear, stems_too, midi, daw]
 
-        def opens(event):  # 곡이 열리거나 트랙이 바뀐 뒤: 편집 화면으로 가서 파형을 먼저 보여 주고, 노트가 없으면 이어서 만든다
-            event.success(to_edit, None, tabs).then(do_show_score, state, score_box).then(
-                do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box)
+        def opens(event, ready=False):
+            """곡이 열리거나 트랙이 바뀐 뒤 편집 화면으로 간다. ready: 노트까지 만들고 끝나는 일. 아니면 파형을 먼저 보여 주고 이어서 노트를 만든다."""
+            last = event.success(to_edit, None, tabs).then(do_show_score, state, score_box).then(
+                do_restore_export, state, kept_fields + [state], show_progress="hidden")
+            None if ready else last.then(do_auto_score, state, score_box)
 
         # 1. 곡 열기
         url_btn.click(do_fetch, [url], [src, src_info])
-        opens(sep_btn.click(do_separate, [src, device, way], plan_outputs))
-        opens(reopen_btn.click(do_reopen, [recent, src], plan_outputs))
-        opens(load_btn.click(do_load, [stem_files, src], plan_outputs))
+        opens(sep_btn.click(do_separate, [src, device, way], plan_outputs), ready=True)
+        opens(reopen_btn.click(do_reopen, [recent, src], plan_outputs), ready=True)
+        opens(load_btn.click(do_load, [stem_files, src], plan_outputs), ready=True)
+        del_box.expand(do_list_jobs, None, del_pick, show_progress="hidden")
+        del_btn.click(do_ask_delete, del_pick, [del_names, del_ask, del_sure])
+        gr.on([del_no.click, del_pick.input], lambda: gr.update(visible=False), None, del_sure, show_progress="hidden")
+        del_yes.click(do_delete_jobs, [state, del_names], [state, status, score_box, panels, del_pick, del_sure, del_note])
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden", api_visibility="private")
         # 2. 편집
         note_ask.change(do_note_cmd, [state, note_ask], score_box)
@@ -1904,6 +2072,7 @@ def build() -> gr.Blocks:
         got_own.then(lambda: None, None, own_file, show_progress="hidden")
         mix_ask.change(do_mix_tracks, [state, mix_ask], mix_out, show_progress="hidden", concurrency_limit=2)
         sheet_ask.change(do_sheet, [state, sheet_ask], sheet_out, show_progress="hidden", concurrency_limit=2)
+        hear_ask.change(do_hear, [state, hear_ask], hear_out, show_progress="hidden", concurrency_limit=2)
         save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
         gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")
         pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
@@ -1931,7 +2100,7 @@ def build() -> gr.Blocks:
         # 3. 추가 기능
         gr.on([demo.load, tabs.change], do_gen_status, None, [gen_status, gen_box], show_progress="hidden")
         gen_btn.click(do_generate, gen_fields, [gen_audio, gen_info])
-        opens(gen_auto.click(do_gen_auto, [gen_audio], [src] + plan_outputs + [tabs]))
+        opens(gen_auto.click(do_gen_auto, [gen_audio], [src] + plan_outputs + [tabs]), ready=True)
         idx_btn.click(do_index, [folder], idx_msg)
         srch_btn.click(do_search, [state, folder, which2, s_start, s_end, top_n], [s_table, s_pick, s_audio])
         rec_btn.click(do_recommend, [state, folder], [s_table, s_pick, s_audio, rec_head, state])
@@ -1942,6 +2111,7 @@ def build() -> gr.Blocks:
 def launch(port: int = 7860, inbrowser: bool = True):
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=effects.warm, daemon=True).start()
+    _empty_trash()  # 지우다 앱이 꺼졌으면 마저 지운다
     pack.keep_small(OUTPUT_ROOT)
     build().queue().launch(server_name="127.0.0.1", server_port=port, inbrowser=inbrowser,
                            allowed_paths=[str(OUTPUT_ROOT)], css=CSS, head=HEAD, favicon_path=str(ICON), pwa=True)
