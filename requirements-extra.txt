@@ -10,3 +10,6 @@ onnxruntime
 einops
 soxr
 rotary-embedding-torch
+# 두 번째 귀(MuScriptor)도 --no-deps로 따로 설치. 가중치는 models/muscriptor/model.safetensors에 직접 둔다(docs/HANDOFF.md)
+mido
+packaging
