@@ -226,6 +226,39 @@ def test_swing():
     assert np.allclose(sorted(S._grid([0, 1], 4, True)), [0, 1 / 3, .5, 5 / 6, 1])
 
 
+def test_keys_follow():
+    """N5 구간마다의 조(keys)가 화음처럼 옮겨지고, 곡 전체의 조(key)는 남은 구간에서 가장 긴 조가 된다. 되돌리면 처음과 같다."""
+    d, st = song("keys")
+    s = S.load_score(st, d)
+    s |= {"key": "C major", "keys": [{"s": 0.0, "e": 8.0, "n": "C major"}, {"s": 8.0, "e": 16.0, "n": "A minor"}]}
+    S._save(s, st, d)
+    s = A.edit_part(st, d, "cut", 0, 6)              # 앞 세 마디를 뺀다: C장조 2초, A단조 8초가 남는다
+    assert s["keys"] == [{"s": 0.0, "e": 2.0, "n": "C major"}, {"s": 2.0, "e": 10.0, "n": "A minor"}] and s["key"] == "A minor"
+    assert S.load_score(st, d)["key"] == "A minor"
+    s = A.edit_part(st, d, "repeat", 0, 2, times=4)  # C장조 마디를 네 번 더: C장조 10초, A단조 8초
+    assert s["keys"] == [{"s": 0.0, "e": 10.0, "n": "C major"}, {"s": 10.0, "e": 18.0, "n": "A minor"}] and s["key"] == "C major"
+    s = A.edit_part(st, d, "move", 16, 18, 0)        # 끝의 A단조 한 마디를 맨 앞으로
+    assert [(k["s"], k["e"], k["n"]) for k in s["keys"]] == [(0.0, 2.0, "A minor"), (2.0, 12.0, "C major"), (12.0, 18.0, "A minor")]
+    assert s["key"] == "C major"
+    s = A.edit_part(st, d, "blank", 2, 4)            # 빈 마디에는 조가 없다
+    assert [(k["s"], k["e"]) for k in s["keys"]] == [(0.0, 2.0), (4.0, 14.0), (14.0, 20.0)] and s["seconds"] == 20
+    for _ in range(4):
+        S.undo(st, d)
+    now = S.load_score(st, d)
+    assert now["key"] == "C major" and now["keys"] == [{"s": 0.0, "e": 8.0, "n": "C major"}, {"s": 8.0, "e": 16.0, "n": "A minor"}]
+    # 조가 없는 예전 노트: 편집해도 key·keys가 생기지 않는다
+    d, st = song("nokeys")
+    s = A.edit_part(st, d, "cut", 0, 2)
+    assert "keys" not in s and "key" not in s and len(s["chords"]) == 7
+    # 남은 구간에 조가 하나도 없으면 둘 다 뺀다(악보가 음으로 조를 어림한다)
+    d, st = song("shortkeys")
+    s = S.load_score(st, d)
+    s |= {"key": "D major", "keys": [{"s": 0.0, "e": 2.0, "n": "D major"}]}
+    S._save(s, st, d)
+    s = A.edit_part(st, d, "cut", 0, 2)
+    assert "keys" not in s and "key" not in s
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()
