@@ -48,6 +48,7 @@
 | 악기 추정 | AST (MIT, AudioSet 527종 소리 분류) + transformers | BSD-3 / Apache-2.0 |
 | 음표 → MIDI | Basic Pitch (Spotify) | Apache-2.0 |
 | 음표 함께 듣기(선택) | MuScriptor large (Kyutai·Mirelo) | 코드 MIT, 모델 CC BY-NC 4.0(비상업) |
+| 노래 음표 | GAME 1.0 medium (OpenVPI) | MIT |
 | 유사 샘플 검색·추천 | CLAP (LAION, 음악용 larger_clap_music) | Apache-2.0 |
 | 링크 받기 | yt-dlp, ffmpeg(imageio-ffmpeg) | Unlicense / LGPL |
 | AI 대화 | Ollama + Qwen3 4B (내 PC에서 실행) | MIT / Apache-2.0 |
