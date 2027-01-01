@@ -125,6 +125,45 @@ def test_values():
             moved = [round(b["s"] - a, 3) for a, b in zip(old, new)]
             assert len(new) == 6 and all(abs(x - 2) < .006 for x in moved) and max(moved) - min(moved) < .002, moved
 
+            # 세기 막대 줄: 트랙 하나를 고르면 나온다. 막대를 끌면 그 음의 세기가 놓은 높이대로 저장되고 다른 음은 그대로다
+            pg.click("[data-a=clear]")
+            pg.click('.tt-heads .tt-nm:text-is("신스")')
+            pg.wait_for_timeout(500)
+            strip = pg.evaluate("""() => { const h = document.querySelector(".tt-vel"); if (!h) return null; h.scrollIntoView({block: "end"}); scrollBy(0, 260); const r = h.getBoundingClientRect(), c = document.querySelector(".tt-roll canvas").getBoundingClientRect(); return [r.bottom, document.querySelector(".tt-space").offsetWidth, c.left]; }""")
+            assert strip, "트랙을 골라도 세기 막대 줄이 없음"
+            at = min((n for n in notes(pg.song) if n["s"] > .2), key=lambda n: n["s"])
+            x, head = strip[2] + at["s"] / 20 * strip[1] + 1, lambda v: strip[0] - 4 - v * 50  # VEL 64, 아래 4, 위 10을 비운다
+            before = notes(pg.song)
+            pg.mouse.move(x, head(at["v"]))
+            assert pg.evaluate("document.querySelector('.tt-roll canvas').style.cursor") == "ns-resize", "막대 머리를 찾지 못함"
+            if shots:
+                pg.screenshot(path=f"{shots}/음값_세기줄.png")
+            pg.mouse.down()
+            pg.mouse.move(x, head(.6), steps=4)
+            pg.mouse.move(x, head(.4), steps=4)
+            pg.mouse.up()
+            end = time.time() + 25
+            while time.time() < end and notes(pg.song) == before:
+                pg.wait_for_timeout(150)
+            changed = [(a, b) for a, b in zip(before, notes(pg.song)) if a != b]
+            assert len(changed) == 1 and abs(changed[0][1]["v"] - .4) < .02 and {**changed[0][1], "v": 0} == {**changed[0][0], "v": 0}, changed
+            pg.wait_for_timeout(1800)
+            pg.focus(".tt-roll")
+            pg.keyboard.press("Control+a")  # 여러 음을 고르고 하나를 끌면 모두 같은 비율로
+            before = notes(pg.song)
+            strip = pg.evaluate("() => { const r = document.querySelector('.tt-vel').getBoundingClientRect(), c = document.querySelector('.tt-roll canvas').getBoundingClientRect(); return [r.bottom, document.querySelector('.tt-space').offsetWidth, c.left]; }")
+            pg.mouse.move(x, head(.4))
+            pg.mouse.down()
+            pg.mouse.move(x, head(.48), steps=4)
+            pg.mouse.up()
+            end = time.time() + 25
+            while time.time() < end and notes(pg.song) == before:
+                pg.wait_for_timeout(150)
+            rate = [b["v"] / a["v"] for a, b in zip(before, notes(pg.song))]
+            assert abs(rate[0] - 1.2) < .05 and max(rate) - min(rate) < .01, rate
+            pg.wait_for_timeout(1800)
+            pg.evaluate("document.querySelector('.tt-top').scrollIntoView({block: 'center'})")
+
             # 오른쪽 클릭: 그 음을 고르고 메뉴가 화면 안에 열린다. 밖을 누르면 닫힌다
             pg.keyboard.press("Escape")
             pick(pg, 0, "right")

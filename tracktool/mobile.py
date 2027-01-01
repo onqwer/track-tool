@@ -103,6 +103,8 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-edit input[data-val=s] { width: 5.6em; }
 .tt-score .tt-edit input[data-val]:focus { outline: 2px solid #f97316; }
 .tt-score .tt-edit input.tt-wrong { border-color: #f87171; background: #450a0a; }
+.tt-score .tt-vel { position: relative; }
+.tt-score .tt-vel::after { content: "세기"; position: absolute; left: 8px; bottom: 24px; font-size: 12px; color: #d1d5db; }
 .tt-score .tt-edit .tt-unit { color: #d1d5db; }
 .tt-score { position: relative; }
 .tt-score .tt-menu { position: absolute; z-index: 40; min-width: 190px; padding: 4px; border: 1px solid #4b5563; border-radius: 8px; background: #1f2937; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }

@@ -101,11 +101,15 @@
       return { t, ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
     let H = HEAD;
-    const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h; }); };
+    const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h + (l.vel || 0); }); };  // vel: 펼친 줄 아래에 붙는 세기 막대 줄의 높이
     lanes.forEach(l => { l.low = l.h; }); stack();
     const picked = new Set();
     const fixed = D.notes.filter(n => n.f).length;
     let hints = false, exFrom = null;  // 예시를 시작한 때
+    // 세기 막대 줄: 음마다 시작하는 곳에 세기만큼 높은 막대. 막대를 위아래로 끌면 그 음(고른 음이면 고른 음 모두)의 세기를 같은 비율로 바꾼다
+    const VEL = 64, LOUD = [6 / 127, 1], velY = (l, v) => l.y + l.h + VEL - 4 - Math.min(Math.max(v, 0), 1) * (VEL - 14);
+    let force = null;  // 끄는 중인 막대 {l, n, v}
+    const loud = (n, k) => Math.min(Math.max(n.v * k, LOUD[0]), LOUD[1]);
     const field = k => document.querySelector(`#tt-ex-${k} textarea, #tt-ex-${k} input`);
     const at = s => { const m = /^\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*$/.exec(s); return m ? (+m[1] || 0) * 60 + +m[2] : NaN; };
     const spans = k => ((field(k) || {}).value || "").split(/[,\n]/).map(p => p.split(/[-~]/).map(at)).filter(p => p.length === 2 && p[1] > p[0]);
@@ -179,6 +183,14 @@
           if (on) { g.strokeStyle = l.c; g.lineWidth = 2; g.strokeRect(x - 1, ny - 1, nw + 2, nh + 2); }
         });
         g.globalAlpha = 1;
+        if (l.vel) {
+          const y0 = l.y + l.h; g.fillStyle = "#0b1120"; g.fillRect(0, y0, w, l.vel); g.fillStyle = "#374151"; g.fillRect(0, y0, w, 1); g.fillRect(0, velY(l, 0.5), w, 1);
+          [false, true].forEach(on => l.ns.forEach(n => {  // 고른 음을 나중에 그려 맨 위에 둔다
+            if (n.s < a - 1 || n.s > b + 1 || picked.has(n.id) !== on) return;
+            const v = force && on ? loud(n, force.v / force.n.v) : n.v, x = n.s * px - x0, y = velY(l, v);
+            g.fillStyle = on ? "#ffffff" : l.c; g.fillRect(x, y, 2, y0 + VEL - 4 - y); g.beginPath(); g.arc(x + 1, y, 4, 0, 7); g.fill();
+          }));
+        }
         ["gain", "pan"].forEach(kind => {
           const mine = curve && curve.l === l && kind === riding, pts = mine ? curve.pts : (auto[l.t] || {})[kind], hot = riding === kind && chosen.has(l.t);
           if (hot) { g.fillStyle = "#ffffff40"; g.fillRect(0, rideY(l, kind, 0), w, 1); }
@@ -557,7 +569,7 @@
     const unfold = () => {
       const on = ids(), one = on.length === 1 && (lanes[on[0]].ns.length || lanes[on[0]].made) ? on[0] : -1;
       let same = true;
-      lanes.forEach((l, i) => { const h = i === one ? Math.max(l.low, 22 + (l.hi - l.lo + 1) * (l.drum ? 14 : small ? 9 : 10)) : l.low; if (h !== l.h) same = false; l.h = h; heads[i].h.style.height = h + "px"; });
+      lanes.forEach((l, i) => { const h = i === one ? Math.max(l.low, 22 + (l.hi - l.lo + 1) * (l.drum ? 14 : small ? 9 : 10)) : l.low; const vel = i === one && l.ns.length ? VEL : 0; if (h !== l.h || vel !== (l.vel || 0)) same = false; l.h = h; l.vel = vel; heads[i].h.style.height = h + vel + "px"; heads[i].h.classList.toggle("tt-vel", !!vel); });
       if (same) return;
       stack(); roll.style.height = H + 16 + "px"; size();
     };
@@ -851,6 +863,8 @@
       dragged = false; down = null;
       const q = e.isPrimary && e.button === 0 && onRide(e);
       if (q) { if (q.i >= 0) { curve = q; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } } return; }
+      const s = e.isPrimary && e.button === 0 && !adding && !boxing && onVel(e);
+      if (s) { force = { ...s, v: s.n.v, y: spot(e)[1] }; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } return; }
       const h = e.isPrimary && e.button === 0 && !adding && !boxing && find(e);
       // 마우스는 음을 바로 끌고, 손가락은 먼저 고른 음만 끈다(화면 넘기기와 섞이지 않게)
       if (h && (e.pointerType === "mouse" || picked.has(h.n.id))) {
@@ -867,6 +881,12 @@
         dragged = true; const lo = curve.i ? curve.pts[curve.i - 1][0] + 0.01 : 0, hi = curve.i + 1 < curve.pts.length ? curve.pts[curve.i + 1][0] - 0.01 : D.seconds;
         curve.pts[curve.i] = [Math.min(Math.max(p[0] / px, lo), hi), rideV(curve.l, riding, p[1])]; $(".tt-ride").textContent = `${fine(curve.pts[curve.i][0])} · ${curve.pts[curve.i][1]}${riding === "gain" ? "dB" : ""}`; draw(); return;
       }
+      if (force) {
+        const p = spot(e); if (!dragged && Math.abs(p[1] - force.y) < 3) return;
+        if (!dragged) { dragged = true; if (!picked.has(force.n.id)) { picked.clear(); picked.add(force.n.id); } }
+        force.v = Math.min(Math.max((force.l.y + force.l.h + VEL - 4 - p[1]) / (VEL - 14), LOUD[0]), LOUD[1]);
+        $(".tt-picked").textContent = `세기 ${Math.round(force.v * 127)}`; $(".tt-pick").hidden = false; draw(); return;
+      }
       if (grab) {
         const p = spot(e);
         if (!dragged && Math.hypot(p[0] - grab.x, p[1] - grab.y) < 5) return;
@@ -876,7 +896,7 @@
         $(".tt-picked").textContent = grab.edge ? `길이 ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초` : `${called(grab.l.t, grab.l.drum ? grab.n.p : Math.min(Math.max(grab.n.p + grab.dy, 0), 127))} · ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초`;
         $(".tt-pick").hidden = false; draw(); return;
       }
-      if (!down) { if (e.pointerType === "mouse") { const h = !adding && find(e), b = h && noteBox(h.l, h.n, 0); cv.style.cursor = !h ? "" : spot(e)[0] > b[0] + b[2] - Math.min(8, b[2] / 3) ? "ew-resize" : "grab"; } return; }
+      if (!down) { if (e.pointerType === "mouse") { const h = !adding && find(e), b = h && noteBox(h.l, h.n, 0); cv.style.cursor = !h ? !adding && !boxing && onVel(e) ? "ns-resize" : "" : spot(e)[0] > b[0] + b[2] - Math.min(8, b[2] / 3) ? "ew-resize" : "grab"; } return; }
       const p = spot(e);
       if (!dragged && Math.hypot(p[0] - down[0], p[1] - down[1]) < 6) return;
       dragged = true; rect = [Math.min(down[0], p[0]), Math.min(down[1], p[1]), Math.max(down[0], p[0]), Math.max(down[1], p[1])]; draw();
@@ -892,10 +912,16 @@
       if (ok && (how.longer || how.later || how.up)) edit(how); 
       tell();
     };
+    const strike = ok => {  // 세기 막대를 놓았다. 누르기만 했으면 그 음을 고른다
+      const q = force; force = null;
+      if (!dragged) { if (ok) { if (picked.has(q.n.id)) picked.delete(q.n.id); else { picked.add(q.n.id); sound(q.n.id); } tell(); dragged = true; } return; }
+      if (ok && Math.abs(q.v - q.n.v) > 0.004) edit({ louder: 20 * Math.log10(q.v / q.n.v) });
+      tell();
+    };
     const settle = ok => { const q = curve; curve = null; if (ok && dragged) putRide(q.l, q.pts); draw(); };
-    cv.addEventListener("pointerup", e => curve ? settle(true) : grab ? put(true, e) : drop(true)); cv.addEventListener("pointercancel", e => curve ? settle(false) : grab ? put(false, e) : drop(false));
+    cv.addEventListener("pointerup", e => force ? strike(true) : curve ? settle(true) : grab ? put(true, e) : drop(true)); cv.addEventListener("pointercancel", e => force ? strike(false) : curve ? settle(false) : grab ? put(false, e) : drop(false));
     // 고른 음 위에서 시작한 손가락은 화면을 넘기지 않는다
-    cv.addEventListener("touchstart", e => { const t = e.touches[0]; if (e.touches.length === 1 && (onRide(t) || {}).i >= 0) return e.preventDefault(); if (e.touches.length === 1 && !boxing && !adding) { const h = find(t); if (h && picked.has(h.n.id)) e.preventDefault(); } }, { passive: false });
+    cv.addEventListener("touchstart", e => { const t = e.touches[0]; if (e.touches.length === 1 && ((onRide(t) || {}).i >= 0 || !boxing && !adding && onVel(t))) return e.preventDefault(); if (e.touches.length === 1 && !boxing && !adding) { const h = find(t); if (h && picked.has(h.n.id)) e.preventDefault(); } }, { passive: false });
     // 재생 바나 위쪽 마디 줄을 끌면 재생 위치가 따라온다. 끌지 않고 누르기만 하면 그 자리를 누른 것과 같다
     [$(".tt-ruler"), $(".tt-line")].forEach(b => {
       let from = null, moved = false, side = 0;
@@ -934,6 +960,13 @@
         if (dx <= pad && dy <= pad && dx + dy < far) { far = dx + dy; best = n; }
       });
       return best ? { n: best, l } : null;
+    }
+    // 세기 막대의 머리 가까이를 눌렀나. 겹친 막대에서는 고른 음이 먼저다
+    function onVel(e) {
+      const [x, cy] = spot(e), l = lanes.find(l => l.vel && cy >= l.y + l.h && cy < l.y + l.h + l.vel), pad = matchMedia("(pointer: coarse)").matches ? 16 : 6;
+      let best = null, far = 1e9;
+      if (l) l.ns.forEach(n => { const d = Math.hypot(n.s * px + 1 - x, velY(l, n.v) - cy) - (picked.has(n.id) ? 2 : 0); if (d <= pad && d < far) { far = d; best = n; } });
+      return best ? { l, n: best } : null;
     }
     function hit(e) {
       const [x, cy] = spot(e), q = onRide(e);
