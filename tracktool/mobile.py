@@ -4,10 +4,44 @@ from pathlib import Path
 ICON = Path(__file__).parent / "assets" / "icon.png"
 JS = [(Path(__file__).parent / "assets" / f).read_text(encoding="utf-8") for f in ("player.js", "staff.js", "score.js")]
 
+# 곡 열기의 최근 작업 목록(app._job_list_html): 줄을 누르면 고르고, 두 번 누르거나 ⋯의 '열기'로 연다. 숨은 칸에 적어 Python에 알린다.
+OPEN_JS = """
+(() => {
+  const box = id => document.querySelector(`#${id} textarea, #${id} input`);
+  const put = (id, v) => { const b = box(id); if (!b) return; b.value = v; b.dispatchEvent(new Event("input", { bubbles: true })); };
+  const pick = (row, go) => {
+    document.querySelectorAll("#tt-joblist .tt-jrow").forEach(r => { r.classList.toggle("tt-on", r === row); r.setAttribute("aria-selected", r === row); });
+    put("tt-job-pick", row.dataset.job);
+    if (go) setTimeout(() => { const b = document.getElementById("tt-reopen"); if (b && !b.disabled) b.click(); }, 80);
+  };
+  const shut = keep => document.querySelectorAll("#tt-joblist details[open]").forEach(d => { if (d !== keep) d.open = false; });
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#tt-joblist")) { shut(null); return; }
+    const row = e.target.closest(".tt-jrow"), act = e.target.closest("[data-jact]");
+    if (act && row) {
+      e.preventDefault(); shut(null);
+      if (act.dataset.jact === "open") pick(row, true);
+      else put("tt-job-del", JSON.stringify({ name: row.dataset.job, n: Date.now() }));
+    } else if (row && !e.target.closest("details")) pick(row, false);
+  });
+  document.addEventListener("toggle", e => { if (e.target.matches?.("#tt-joblist details") && e.target.open) shut(e.target); }, true);
+  document.addEventListener("dblclick", e => { const row = e.target.closest("#tt-joblist .tt-jrow"); if (row && !e.target.closest("details")) pick(row, true); });
+  document.addEventListener("keydown", e => {
+    const row = e.target.closest?.("#tt-joblist .tt-jrow");
+    if (row && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(row, e.key === "Enter"); }
+  });
+  document.addEventListener("input", e => {
+    if (!e.target.matches?.("#tt-joblist .tt-jfind")) return;
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#tt-joblist .tt-jrow").forEach(r => { r.hidden = !!q && !r.textContent.toLowerCase().includes(q); });
+  });
+})();
+"""
+
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
         '<link rel="apple-touch-icon" href="/pwa_icon/192">'
-        + "".join(f"<script>{x}</script>" for x in JS))
+        + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS]))
 
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
@@ -109,7 +143,7 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 .tt-score .tt-picked { color: #f9fafb !important; font-size: 14px; }
 .tt-score .tt-pick .tt-act { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .block:has(.tt-score), .block:has(.tt-score) *:has(> .tt-score) { overflow: visible !important; }
-#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
@@ -121,7 +155,45 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 #tt-jobs .bar i { display: block; height: 100%; border-radius: 3px; background: #f97316; transition: width .5s; }
 #tt-jobs .bar i.wait { width: 100%; opacity: .5; }
 .gradio-container .main.fillable { padding-bottom: 96px !important; }
+/* 1. 곡 열기 (시안 02): 끌어 놓기·링크, 나누는 방법 카드, 최근 작업 목록과 ⋯ 메뉴. 누르는 것은 모두 48px 이상(폴드 48px, 아이패드 44pt) */
+#tt-open .tt-drop { border: 2px dashed var(--border-color-primary) !important; border-radius: 10px; }
+#tt-open .tt-link { align-items: flex-end; }
+#tt-open button, #tt-open input:not([type=radio]):not([type=checkbox]), #tt-open select, #tt-open summary, #tt-open .tt-jrow { min-height: 48px; }
+#tt-open .tt-cards .wrap { display: flex; flex-wrap: wrap; gap: 10px; }
+#tt-open .tt-cards label { flex: 1 1 220px; min-width: 0; align-items: flex-start; padding: 12px 14px; border: 2px solid var(--border-color-primary);
+  border-radius: 10px; white-space: pre-line; line-height: 1.45; cursor: pointer; }
+#tt-open .tt-cards label > span { white-space: pre-line; }
+#tt-open .tt-cards label.selected, #tt-open .tt-cards label:has(input:checked) { border-color: #f97316; background: rgba(249, 115, 22, .12); }
+#tt-open .tt-cards input[type=radio] { width: 22px; height: 22px; margin-top: 2px; flex: none; }
+#tt-open .tt-go { align-items: center; flex-wrap: wrap; }
+#tt-open .tt-go > .block:last-child, #tt-open .tt-go > button { margin-left: auto; }
+#tt-joblist .tt-jhead { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+#tt-joblist .tt-jhead b { font-size: 16px; }
+#tt-joblist .tt-jfind { margin-left: auto; width: min(260px, 50%); padding: 8px 12px; border: 1px solid var(--border-color-primary); border-radius: 8px;
+  background: var(--input-background-fill); color: var(--body-text-color); font-size: 16px; box-sizing: border-box; }
+#tt-joblist .tt-jlist { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow-y: auto; }
+#tt-joblist .tt-jrow { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; border-radius: 8px; cursor: pointer; box-sizing: border-box; }
+#tt-joblist .tt-jrow[hidden] { display: none; }
+#tt-joblist .tt-jrow:hover { background: var(--background-fill-secondary); }
+#tt-joblist .tt-jrow.tt-on { background: rgba(59, 130, 246, .22); }
+#tt-joblist .tt-jrow:focus-visible { outline: 2px solid #f97316; }
+#tt-joblist .tt-jtext { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#tt-joblist .tt-jtext b, #tt-joblist .tt-jtext small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tt-joblist .tt-jtext small { color: var(--body-text-color-subdued); font-size: 13px; }
+#tt-joblist .tt-jmenu { position: relative; flex: none; }
+#tt-joblist .tt-jmenu summary { list-style: none; width: 48px; display: flex; align-items: center; justify-content: center; border-radius: 8px; font-size: 20px; cursor: pointer; }
+#tt-joblist .tt-jmenu summary::-webkit-details-marker { display: none; }
+#tt-joblist .tt-jmenu[open] summary { background: var(--background-fill-secondary); }
+#tt-joblist .tt-jmenu > div { position: absolute; right: 0; top: calc(100% + 2px); z-index: 30; display: flex; flex-direction: column; min-width: 140px; padding: 4px;
+  background: var(--block-background-fill); border: 1px solid var(--border-color-primary); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
+#tt-joblist .tt-jmenu button { text-align: left; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--body-text-color); font-size: 15px; cursor: pointer; }
+#tt-joblist .tt-jmenu button:hover { background: var(--background-fill-secondary); }
+#tt-joblist .tt-jmenu button[data-jact=del] { color: #f87171; }
+#tt-open .label-wrap > .icon { align-self: center; height: auto !important; }  /* 48px로 키운 제목 줄에서 돌아간 화살표가 48px 너비가 되어 잘리지 않게 */
+#tt-open .tt-sure { border: 1px solid #f87171; border-radius: 10px; padding: 10px 12px; }
 @media (max-width: 640px) {
+  #tt-open .tt-cards label { flex-basis: 100%; }
+  #tt-joblist .tt-jfind { width: 50%; }
   .gradio-container .main.fillable { padding: 12px 12px 96px !important; }
   /* 16px보다 작으면 아이폰·아이패드가 입력할 때 화면을 확대한다 */
   .gradio-container input:not([type=range]):not([type=checkbox]), .gradio-container textarea { font-size: 16px !important; }

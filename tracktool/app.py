@@ -280,6 +280,11 @@ def do_fetch(url, progress=gr.Progress()):
 
 
 WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)"]   # 꼼꼼히: 보컬·악기·드럼을 차례로 네 번씩 듣는다. 최고 품질: fission.py
+WAY_CARDS = {  # 나누는 방법 카드의 글. 시간은 잰 값만(docs/HANDOFF.md, RTX 2070 SUPER)
+    WAYS[1]: "빠르게\n한 번 듣고 나눠요\n⏱ 3분 41초 곡에 2분 27초",
+    WAYS[0]: "꼼꼼히 (추천)\n보컬·악기·드럼을 차례로 줄여 가며 다시 들어요\n⏱ 3분 41초 곡에 9분 22초",
+    WAYS[2]: "최고 품질\n보컬·드럼·베이스가 더 깨끗해요. 곡에 따라 다른 트랙이 나빠지기도 해요\n⏱ 곡 길이의 약 9배 · 그래픽카드 필요",
+}
 
 
 def _notes_first(state, progress) -> None:
@@ -1286,6 +1291,54 @@ def do_recent():
     return gr.update(choices=[(_job_label(n), n) for n in jobs], value=jobs[0] if jobs else None)
 
 
+def _job_meta(name: str) -> str:
+    """최근 작업 줄의 작은 글: 트랙 수 · 길이 · 날짜"""
+    d = OUTPUT_ROOT / name
+    wavs = sorted((d / "stems").glob("*.wav"))
+    bits = [f"{len(wavs)}트랙" if wavs else "보관됨"]
+    try:
+        sec = sf.info(str(wavs[0])).duration if wavs else 0
+        if sec:
+            bits.append(f"{int(sec // 60)}:{int(sec % 60):02d}")
+    except (RuntimeError, OSError):
+        pass
+    label = _job_label(name)
+    return " · ".join(bits + ([label.split(" · ", 1)[1]] if " · " in label else []))
+
+
+def _job_list_html(jobs: list[str], picked: str | None) -> str:
+    """최근 작업 목록. 줄을 누르면 고르고, 두 번 누르거나 ⋯의 '열기'로 연다(mobile.py의 OPEN_JS)."""
+    import html
+    if not jobs:
+        return '<p class="tt-small tt-jnone">아직 나눈 곡이 없어요.</p>'
+    rows = []
+    for n in jobs:
+        title = html.escape(_job_label(n).split(" · ")[0])
+        on = " tt-on" if n == picked else ""
+        rows.append(f'<div class="tt-jrow{on}" data-job="{html.escape(n, quote=True)}" tabindex="0" role="option" aria-selected="{str(bool(on)).lower()}">'
+                    f'<div class="tt-jtext"><b>{title}</b><small>{html.escape(_job_meta(n))}</small></div>'
+                    '<details class="tt-jmenu"><summary aria-label="작업 메뉴">⋯</summary><div>'
+                    '<button type="button" data-jact="open">열기</button><button type="button" data-jact="del">지우기</button></div></details></div>')
+    find = '<input class="tt-jfind" type="search" placeholder="찾기" aria-label="최근 작업 찾기">' if len(jobs) > 1 else ""
+    return f'<div class="tt-jhead"><b>최근 작업</b>{find}</div><div class="tt-jlist" role="listbox">{"".join(rows)}</div>'
+
+
+def do_job_list(picked=None):
+    """최근 작업 목록을 새로 그린다 → [목록, 고른 작업]. 고른 것이 없으면 가장 최근 것."""
+    jobs = recent_jobs()
+    picked = picked if picked in jobs else (jobs[0] if jobs else "")
+    return _job_list_html(jobs, picked), picked
+
+
+def do_ask_delete_one(ask):
+    """⋯ 메뉴의 '지우기': 그 작업 하나를 지울지 묻는다(do_ask_delete와 같은 확인 창)"""
+    try:
+        name = json.loads(ask)["name"]
+    except (ValueError, KeyError, TypeError):
+        return gr.skip(), gr.skip(), gr.skip()
+    return do_ask_delete([name])
+
+
 TRASH = "_trash"  # output 안에서 지우는 중인 작업을 잠시 두는 곳
 
 
@@ -1875,46 +1928,47 @@ def build() -> gr.Blocks:
             chat_pending = gr.State({})
 
         with gr.Tabs() as tabs:
-            with gr.Tab("1. 곡 열기", id=0):
-                with gr.Row():
-                    with gr.Column():
-                        gr.Markdown("### 새 곡 나누기")
-                        src = gr.Audio(label="음원 파일", type="filepath", sources=["upload"], buttons=["download"])
-                        with gr.Row(elem_classes="tt-stack"):
-                            url = gr.Textbox(label="또는 링크 (유튜브·사운드클라우드·오디오 주소)", placeholder="https://…", scale=3)
-                            url_btn = gr.Button("링크 불러오기", scale=1)
+            with gr.Tab("1. 곡 열기", id=0, elem_id="tt-open"):
+                with gr.Row(elem_classes="tt-otop"):
+                    with gr.Column(min_width=260):
+                        src = gr.Audio(label="파일을 끌어 놓거나 눌러서 고르기 · WAV·FLAC·MP3·M4A", type="filepath", sources=["upload"],
+                                       buttons=["download"], elem_classes="tt-drop")
+                    with gr.Column(min_width=260):
+                        with gr.Row(elem_classes="tt-link"):
+                            url = gr.Textbox(label="또는 링크 (유튜브·사운드클라우드·오디오 주소)", placeholder="https://…", scale=3, min_width=160)
+                            url_btn = gr.Button("불러오기", scale=1, min_width=96)
                         gr.Markdown(NOTICE, elem_classes="tt-small")
                         src_info = gr.Markdown()
-                        way = gr.Radio(WAYS, value=WAYS[0], label="나누는 방법")
-                        sep_btn = gr.Button("트랙으로 나누기", variant="primary")
-                        gr.Markdown("곡에 든 악기를 찾아 나누고 음표까지 만든 뒤 편집 화면을 엽니다. NVIDIA 그래픽카드(RTX 2070 SUPER)로 3분 41초 곡에 "
-                                    "꼼꼼히는 9분 22초, 빠르게는 2분 27초가 걸렸어요. "
-                                    "**최고 품질**은 새 분리 모델로 보컬·드럼·베이스를 훨씬 깨끗하게 찾지만 곡 길이의 9배쯤(4분 15초 곡에 39분) 걸리고, "
-                                    "정답 있는 6곡으로 재 보니 보컬은 모두 나아졌지만 2곡은 베이스 같은 다른 트랙이 오히려 나빠졌어요. "
-                                    "그래픽카드가 없으면 최고 품질은 고를 수 없고 늘 빠르게 나누며, 곡 길이의 몇 배가 걸려요."
-                                    + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**")
-                                    + ("" if has_weights() else " 최고 품질을 처음 고르면 모델 4.1GB를 더 받습니다."), elem_classes="tt-small")
-                        with gr.Accordion("고급", open=False):
-                            device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
-                                                 value="auto", label="연산 장치")
-                    with gr.Column():
-                        gr.Markdown("### 이어서 하기")
-                        recent = gr.Dropdown([], label="최근 작업")
-                        reopen_btn = gr.Button("열기", variant="primary")
-                        with gr.Accordion("저장된 작업 지우기", open=False) as del_box:
-                            del_pick = gr.CheckboxGroup([], label="지울 작업 (여러 개 가능)", elem_id="tt-del-pick")
-                            del_btn = gr.Button("고른 작업 지우기")
-                            del_names = gr.State([])
-                            with gr.Column(visible=False) as del_sure:
-                                del_ask = gr.Markdown()
-                                with gr.Row():
-                                    del_yes = gr.Button("네, 지우기", variant="stop")
-                                    del_no = gr.Button("그만두기")
-                            del_note = gr.Markdown()
-                            gr.Markdown("나눈 트랙, 음표, 내보낸 파일까지 그 작업 폴더가 모두 지워져요. 링크로 받은 원곡 파일은 남아요.", elem_classes="tt-small")
-                        with gr.Accordion("이미 나뉜 트랙 파일로 시작하기", open=False):
-                            stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들 (WAV·FLAC·MP3 여러 개)")
-                            load_btn = gr.Button("이 트랙들로 시작")
+                way = gr.Radio([(WAY_CARDS[w], w) for w in (WAYS[1], WAYS[0], WAYS[2])], value=WAYS[0], label="나누는 방법", elem_classes="tt-cards")
+                with gr.Row(elem_classes="tt-go"):
+                    gr.Markdown("시간은 NVIDIA 그래픽카드(RTX 2070 SUPER)에서 잰 값이에요. 그래픽카드가 없으면 최고 품질은 고를 수 없고 늘 빠르게 나누며, 곡 길이의 몇 배가 걸려요."
+                                + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**")
+                                + ("" if has_weights() else " 최고 품질을 처음 고르면 모델 4.1GB를 더 받습니다."), elem_classes="tt-small")
+                    sep_btn = gr.Button("트랙으로 나누기", variant="primary", scale=0, min_width=200)
+                jobs_html = gr.HTML(_job_list_html([], None), elem_id="tt-joblist")
+                job_pick = gr.Textbox("", show_label=False, elem_id="tt-job-pick", container=False)
+                job_del = gr.Textbox("", show_label=False, elem_id="tt-job-del", container=False)
+                recent = gr.Dropdown([], label="최근 작업", elem_id="tt-recent")
+                with gr.Row(elem_classes="tt-go"):
+                    gr.Markdown("줄을 두 번 누르거나 ⋯에서 열 수도 있어요.", elem_classes="tt-small")
+                    reopen_btn = gr.Button("열기", variant="primary", scale=0, min_width=160, elem_id="tt-reopen")
+                del_names = gr.State([])
+                with gr.Column(visible=False, elem_classes="tt-sure") as del_sure:
+                    del_ask = gr.Markdown()
+                    with gr.Row():
+                        del_yes = gr.Button("네, 지우기", variant="stop")
+                        del_no = gr.Button("그만두기")
+                    gr.Markdown("나눈 트랙, 음표, 내보낸 파일까지 그 작업 폴더가 모두 지워져요. 링크로 받은 원곡 파일은 남아요.", elem_classes="tt-small")
+                del_note = gr.Markdown()
+                with gr.Accordion("여러 작업 한꺼번에 지우기", open=False) as del_box:
+                    del_pick = gr.CheckboxGroup([], label="지울 작업 (여러 개 가능)", elem_id="tt-del-pick")
+                    del_btn = gr.Button("고른 작업 지우기")
+                with gr.Accordion("이미 나뉜 트랙 파일로 시작하기", open=False):
+                    stem_files = gr.File(file_count="multiple", file_types=["audio"], label="트랙 파일들 (WAV·FLAC·MP3 여러 개)")
+                    load_btn = gr.Button("이 트랙들로 시작")
+                with gr.Accordion("고급", open=False):
+                    device = gr.Dropdown([("자동 (추천)", "auto"), ("CPU (느림)", "cpu"), ("NVIDIA 그래픽카드", "cuda")],
+                                         value="auto", label="연산 장치")
 
             with gr.Tab("2. 편집", id=1):
                 score_box = gr.HTML(EMPTY)
@@ -2056,12 +2110,15 @@ def build() -> gr.Blocks:
         # 1. 곡 열기
         url_btn.click(do_fetch, [url], [src, src_info])
         opens(sep_btn.click(do_separate, [src, device, way], plan_outputs), ready=True)
-        opens(reopen_btn.click(do_reopen, [recent, src], plan_outputs), ready=True)
+        opens(reopen_btn.click(do_reopen, [job_pick, src], plan_outputs), ready=True)
+        recent.change(do_job_list, job_pick, [jobs_html, job_pick], show_progress="hidden")
+        job_del.change(do_ask_delete_one, job_del, [del_names, del_ask, del_sure], show_progress="hidden")
         opens(load_btn.click(do_load, [stem_files, src], plan_outputs), ready=True)
         del_box.expand(do_list_jobs, None, del_pick, show_progress="hidden")
         del_btn.click(do_ask_delete, del_pick, [del_names, del_ask, del_sure])
         gr.on([del_no.click, del_pick.input], lambda: gr.update(visible=False), None, del_sure, show_progress="hidden")
-        del_yes.click(do_delete_jobs, [state, del_names], [state, status, score_box, panels, del_pick, del_sure, del_note])
+        del_yes.click(do_delete_jobs, [state, del_names], [state, status, score_box, panels, del_pick, del_sure, del_note]).then(
+            do_job_list, job_pick, [jobs_html, job_pick], show_progress="hidden")
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden", api_visibility="private")
         # 2. 편집
         note_ask.change(do_note_cmd, [state, note_ask], score_box)
