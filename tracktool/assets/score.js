@@ -2,6 +2,19 @@
 (() => {
   const COLORS = ["#f97316", "#38bdf8", "#a3e635", "#f472b6", "#facc15", "#a78bfa", "#34d399", "#fb7185", "#60a5fa", "#fbbf24",
     "#4ade80", "#e879f9", "#2dd4bf", "#fca5a5", "#93c5fd", "#d9f99d"];
+  // EQ가 주파수 f를 몇 dB 바꾸는가. 소리를 만드는 effects.py의 biquad()·sections()와 같은 공식이다(맞는지는 tests/test_fx_panel.py가 견준다)
+  const eqDb = window.ttEqDb = (fx, f, sr = 44100) => {
+    const w = 2 * Math.PI * f / sr, one = (kind, at, gain, q) => {
+      const v = 2 * Math.PI * Math.min(at, sr * 0.45) / sr, A = 10 ** (gain / 40), c = Math.cos(v), al = Math.sin(v) / (2 * q), r = 2 * Math.sqrt(A) * al;
+      const [b, a] = kind === "peak" ? [[1 + al * A, -2 * c, 1 - al * A], [1 + al / A, -2 * c, 1 - al / A]]
+        : kind === "low" ? [[A * (A + 1 - (A - 1) * c + r), 2 * A * (A - 1 - (A + 1) * c), A * (A + 1 - (A - 1) * c - r)], [A + 1 + (A - 1) * c + r, -2 * (A - 1 + (A + 1) * c), A + 1 + (A - 1) * c - r]]
+        : kind === "high" ? [[A * (A + 1 + (A - 1) * c + r), -2 * A * (A - 1 + (A + 1) * c), A * (A + 1 + (A - 1) * c - r)], [A + 1 - (A - 1) * c + r, 2 * (A - 1 - (A + 1) * c), A + 1 - (A - 1) * c - r]]
+        : [[(1 + c) / 2, -(1 + c), (1 + c) / 2], [1 + al, -2 * c, 1 - al]];
+      const size = k => Math.hypot(k[0] + k[1] * Math.cos(w) + k[2] * Math.cos(2 * w), k[1] * Math.sin(w) + k[2] * Math.sin(2 * w));
+      return 20 * Math.log10(Math.max(size(b) / size(a), 1e-9));
+    }, S = 0.7071;
+    return (fx.cut ? one("cut", fx.cut, 0, S) : 0) + (fx.low ? one("low", 120, fx.low, S) : 0) + (fx.mid ? one("peak", fx.midf || 1000, fx.mid, 1) : 0) + (fx.high ? one("high", 8000, fx.high, S) : 0);
+  };
   const HEAD = 46, NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const clock = t => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
   const HITS = { 36: "킥", 38: "스네어", 42: "하이햇", 45: "탐", 49: "심벌" };
@@ -30,7 +43,7 @@
       <div class="tt-adjust"><b></b><label>볼륨 <input type="range" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨"><input
         type="number" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨 숫자"> dB</label><label>좌우 <input type="range" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우"><input
         type="number" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우 숫자"></label><label class="tt-voice">소리 <select data-k="voice" aria-label="소리"></select></label><span class="tt-hits" hidden title="찾은 타격만 바뀝니다. 심벌과 못 찾은 약한 타격은 원래 소리로 남습니다">타격 소리 <label>모두 <select data-hit="all"></select></label><label>킥 <select data-hit="36"></select></label><label>스네어 <select data-hit="38"></select></label><label>하이햇 <select data-hit="42"></select></label><label>탐 <select data-hit="45"></select></label></span><button data-a="own" title="한 음이나 한 번 친 소리(20초까지)를 넣어 악기나 드럼 타격으로 씁니다">내 소리 넣기</button><span class="tt-own"><label class="tt-name">이름 <input type="text" maxlength="40" data-name aria-label="트랙 이름"></label><input type="color" data-color aria-label="트랙 색" title="트랙 색"><button data-a="trackup" aria-label="트랙을 위로" title="트랙을 위로">▲</button><button data-a="trackdown" aria-label="트랙을 아래로" title="트랙을 아래로">▼</button><button data-a="copy">복제</button><button data-a="drop">트랙 지우기</button><button data-a="zero">처음 값으로</button><button data-a="merge" title="한 악기가 두 트랙으로 갈라졌을 때 하나로 더합니다">고른 트랙 합치기</button></span><small class="tt-cover"></small>
-        <details class="tt-fx"><summary></summary><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
+        <details class="tt-fx"><summary></summary><div class="tt-slots" role="group" aria-label="효과"></div><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
       <div class="tt-tools"><button data-a="box" aria-pressed="false">⬚ 끌어서 고르기</button><button data-a="fixed">옮긴 음표 고르기</button><button
         data-a="undo">↶ 되돌리기</button><button data-a="redo">↷ 다시 하기</button><button data-a="add" aria-pressed="false">＋ 음 넣기</button><button data-a="newtrack" title="음표를 직접 넣어 악기로 연주하는 빈 트랙">＋ 새 악기 트랙</button><span class="tt-hint"></span></div>
       <details class="tt-more tt-sheet"><summary>오선 악보 — 고른 트랙만, 고르지 않으면 모든 트랙</summary><p class="tt-hint" role="status"></p><div></div></details>
@@ -473,20 +486,55 @@
       ["메아리 (딜레이)", [["echo", "크기", 0, 0, 1, 0.05, ""], ["time", "간격", 0.35, 0.03, 2, 0.01, "초"], ["back", "되풀이", 0.35, 0, 0.9, 0.05, ""]]],
       ["울림 (리버브)", [["verb", "크기", 0, 0, 1, 0.05, ""], ["tail", "길이", 1.6, 0.2, 6, 0.1, "초"]]]];
     const plain = Object.fromEntries(FX.flatMap(([, ks]) => ks.map(k => [k[0], k[2]])));
-    FX.forEach(([name, ks]) => {
+    const LIVE = ["cut", "low", "mid", "high", "thr", "make", "echo", "verb"], lit = (t, ks) => ks.some(k => LIVE.includes(k[0]) && fx[t][k[0]]);
+    let slot = before.slot || 0;  // 손잡이를 펴 둔 효과
+    const setFx = put => { ids().forEach(i => { const f = fx[conf.tracks[i]]; Object.entries(put).forEach(([k, v]) => { if (v === plain[k]) delete f[k]; else f[k] = v; }); }); showFx(ids()); refresh(); };
+    const eq = document.createElement("canvas"); eq.className = "tt-eq"; eq.tabIndex = -1; eq.setAttribute("aria-label", "EQ 곡선. 아래 손잡이로도 바꿀 수 있어요");
+    const EQ_H = 170, EQ_DB = 18, eqX = f => Math.log(f / 20) / Math.log(1000) * eq.clientWidth, eqF = x => 20 * 1000 ** (x / eq.clientWidth), eqY = d => EQ_H / 2 - d / EQ_DB * (EQ_H / 2 - 8);
+    const eqDots = f => [["cut", f.cut || 20, 0, "자르기"], ["low", 120, f.low || 0, "저음"], ["mid", f.midf || 1000, f.mid || 0, "가운데"], ["high", 8000, f.high || 0, "고음"]];
+    const drawEq = () => {
+      const t = conf.tracks[ids()[0]], w = eq.clientWidth; if (!t || !w) return;
+      const r = window.devicePixelRatio || 1, q = eq.getContext("2d"), f = fx[t]; eq.width = w * r; eq.height = EQ_H * r; q.setTransform(r, 0, 0, r, 0, 0);
+      q.fillStyle = "#111827"; q.fillRect(0, 0, w, EQ_H); q.font = "10px sans-serif";
+      [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach(v => { q.fillStyle = "#1f2937"; q.fillRect(eqX(v), 0, 1, EQ_H); q.fillStyle = "#9ca3af"; q.fillText(v < 1000 ? v : v / 1000 + "k", eqX(v) + 3, EQ_H - 4); });
+      [-12, 0, 12].forEach(d => { q.fillStyle = d ? "#1f2937" : "#4b5563"; q.fillRect(0, eqY(d), w, 1); q.fillStyle = "#9ca3af"; q.fillText((d > 0 ? "+" : "") + d, 3, eqY(d) - 3); });
+      q.strokeStyle = "#f97316"; q.lineWidth = 2; q.beginPath(); for (let x = 0; x <= w; x += 2) q.lineTo(x, eqY(Math.max(Math.min(eqDb(f, eqF(x)), EQ_DB + 2), -EQ_DB - 2))); q.stroke();
+      eqDots(f).forEach(([k, at, d, n]) => { const on = !!f[k]; q.beginPath(); q.arc(Math.max(eqX(at), 8), eqY(d), 7, 0, 7); q.fillStyle = on ? "#f97316" : "#374151"; q.fill(); q.strokeStyle = "#f9fafb"; q.lineWidth = 1.5; q.stroke(); q.fillStyle = "#f9fafb"; q.fillText(n, Math.max(eqX(at), 8) + 10, eqY(d) + (k === "cut" ? 18 : -8)); });
+    };
+    const eqSpot = e => { const r = eq.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const eqFind = e => { const [x, y] = eqSpot(e), t = conf.tracks[ids()[0]], pad = matchMedia("(pointer: coarse)").matches ? 28 : 14; let best = null, far = pad; if (t) eqDots(fx[t]).forEach(([k, at, d]) => { const g = Math.hypot(Math.max(eqX(at), 8) - x, eqY(d) - y); if (g < far) { far = g; best = k; } }); return best; };
+    let pull = null;
+    eq.addEventListener("pointerdown", e => { pull = e.isPrimary && !e.button ? eqFind(e) : null; if (pull) { e.preventDefault(); try { eq.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } } });
+    eq.addEventListener("pointermove", e => {
+      if (!pull) { eq.style.cursor = eqFind(e) ? "grab" : ""; return; }
+      const [x, y] = eqSpot(e), d = Math.min(Math.max(Math.round((EQ_H / 2 - y) / (EQ_H / 2 - 8) * EQ_DB * 2) / 2, -15), 15), at = eqF(Math.min(Math.max(x, 0), eq.clientWidth));
+      setFx(pull === "cut" ? { cut: at < 25 ? 0 : Math.min(Math.round(at / 10) * 10, 400) } : pull === "mid" ? { mid: d, midf: Math.min(Math.max(Math.round(at / 50) * 50, 200), 6000) } : { [pull]: d });
+    });
+    ["pointerup", "pointercancel"].forEach(k => eq.addEventListener(k, () => { pull = null; }));
+    eq.addEventListener("touchstart", e => { if (e.touches.length === 1 && eqFind(e.touches[0])) e.preventDefault(); }, { passive: false });  // 점을 잡은 손가락은 화면을 넘기지 않는다
+    new ResizeObserver(drawEq).observe(eq);
+    FX.forEach(([name, ks], at) => {
+      const s = document.createElement("button"); s.onclick = () => { slot = at; showFx(ids()); keep(); }; $(".tt-slots").append(s);
       const box = document.createElement("div"); box.className = "tt-bar"; const b = document.createElement("b"); b.textContent = name; box.append(b);
       ks.forEach(([k, label, , lo, hi, step, unit]) => {
         const l = document.createElement("label"), r = document.createElement("input"), o = document.createElement("output"); l.append(label + " ", r, o);
         Object.assign(r, { type: "range", min: lo, max: hi, step }); r.dataset.f = k; r.dataset.u = unit; r.setAttribute("aria-label", name + " " + label);
-        r.oninput = () => { ids().forEach(i => { const f = fx[conf.tracks[i]]; if (+r.value === plain[k]) delete f[k]; else f[k] = +r.value; }); showFx(ids()); refresh(); }; box.append(l);
+        r.oninput = () => setFx({ [k]: +r.value }); box.append(l);
       });
       if (name.startsWith("메아리")) { const b = document.createElement("button"); b.textContent = "반 박에 맞추기"; b.onclick = () => { const g = D.beats.slice(1).map((t, i) => t - D.beats[i]).sort((x, y) => x - y)[D.beats.length >> 1]; if (g) { const r = $('[data-f="time"]'); r.value = (g / 2).toFixed(2); r.oninput(); } }; box.append(b); }
+      const off = document.createElement("button"); off.textContent = "이 효과 끄기"; off.dataset.off = at; off.onclick = () => setFx(Object.fromEntries(ks.map(k => [k[0], plain[k[0]]]))); box.append(off);
+      if (!at) $(".tt-knobs2").append(eq);
       $(".tt-knobs2").append(box);
     });
     const showFx = on => {
       const t = conf.tracks[on[0]]; if (t === undefined) return;
       root.querySelectorAll("[data-f]").forEach(r => { const v = fx[t][r.dataset.f] ?? plain[r.dataset.f]; r.value = v; r.nextSibling.textContent = " " + (r.dataset.f === "thr" && !v || r.dataset.f === "cut" && !v ? "꺼짐" : v + r.dataset.u); });
-      const used = FX.filter(([, ks]) => ks.some(k => ["cut", "low", "mid", "high", "thr", "make", "echo", "verb"].includes(k[0]) && fx[t][k[0]])).map(([n]) => n.split(" ")[0]);
+      const used = FX.filter(([, ks]) => lit(t, ks)).map(([n]) => n.split(" ")[0]);
+      FX.forEach(([name, ks], i) => {
+        const b = $(".tt-slots").children[i], mine = lit(t, ks); b.textContent = (mine ? "● " : "○ ") + name; b.setAttribute("aria-pressed", i === slot); b.classList.toggle("tt-lit", mine);
+        b.title = mine ? "켜져 있어요. 누르면 손잡이가 나와요" : "누르면 손잡이가 나와요"; const box = root.querySelectorAll(".tt-knobs2 > .tt-bar")[i]; box.hidden = i !== slot; box.querySelector("[data-off]").disabled = !Object.keys(fx[t]).some(k => ks.some(x => x[0] === k));
+      });
+      eq.hidden = slot !== 0; drawEq();
       $(".tt-fx summary").textContent = "효과·자동화" + (used.length ? " — " + used.join(", ") + " 켜짐" : "") + (auto[t] ? " · 자동화 있음" : "");
       ["rgain", "rpan"].forEach(a => { $(`[data-a="${a}"]`).setAttribute("aria-pressed", riding === a.slice(1)); $(`[data-a="${a}"]`).disabled = on.length !== 1 || !conf.rev; });
       $('[data-a="rclear"]').hidden = !(riding && (auto[t] || {})[riding]);
@@ -1038,7 +1086,7 @@
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } else if (picked.size) sound([...picked].pop()); }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, sheet: $(".tt-sheet").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, sheet: $(".tt-sheet").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, slot, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
     if (adding) { adding = false; does.add($('[data-a="add"]')); }
   }
