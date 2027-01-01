@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import threading
+import tempfile
 import time
 import traceback
 from dataclasses import replace
@@ -42,14 +43,15 @@ from .insight import classify, estimate_effects, insight_markdown, metadata
 from .mega import ModelError, free_gpu, has_model
 from .play import PLAY_VERSION, new_voice, play_new, remake, shown
 from .layers import MAX_LAYERS, split_layers
+from .lines import split_lines
 from .pick import PART_KO, pick_sound
 from .arrange import again, edit_part, set_marks, stretch_part
 from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
-                    load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
+from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, renew_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
+                    load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, split_track, tops, tune_notes, undo)
 from .separate import INSIDE, STEM_KO, kind, pick_device, reseparate, separate
 from .voices import ROLE_KO, split_voices
 
@@ -283,7 +285,8 @@ WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)
 def _notes_first(state, progress) -> None:
     """편집 화면을 열기 전에 노트까지 만든다. 저장된 노트가 있으면 바로 끝난다. 음표 기능이 없거나 실패해도 곡은 파형만으로 열린다."""
     try:
-        do_score(state, progress)
+        with _busy(state["dir"]):
+            do_score(state, progress)
     except gr.Error as e:
         gr.Warning(f"음표 없이 파형만 보여 드려요. {getattr(e, 'message', e)}")
 
@@ -386,6 +389,9 @@ def _make_notes(state, progress, again):
             by = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m)).get("chords_by", "")
             if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
                 gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
+        else:
+            progress(0.1, desc="박자를 다시 살펴보는 중")
+            renew_beats(state["stems"], state["dir"])
     except NotesUnavailable as e:
         if not add_hits(state["stems"], state["dir"]):  # 음표 찾기를 설치하지 않은 PC에서는 예전 노트를 그대로 쓴다
             raise gr.Error(str(e))
@@ -496,7 +502,7 @@ def _shape(state) -> dict:
             "auto": (load_score(state["stems"], state["dir"]) or {}).get("auto") or {}}
 
 
-SHEET_VERSION = 2  # 악보 자료의 모양이 바뀌면 올린다
+SHEET_VERSION = 3  # 악보 자료의 모양이 바뀌면 올린다
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
@@ -635,11 +641,11 @@ def do_sheet(state, ask):
         sign = f"{SHEET_VERSION}|{score_rev(state['dir'])}|{tracks}|{_names(state)}"
         out = Path(state["dir"]) / "stems" / "listen" / "sheet" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.json"
         if not out.is_file():
-            from .notation import build
-            notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
+            from .notation import build, on_time
+            notes = [n for n in neat(on_time(score))["notes"] if n["t"] in tracks]
             if not notes:
                 return fail("고른 트랙에 음표가 없어요.")
-            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"))
+            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), easy=True)
             names = _names(state)
             for p in sheet["parts"]:
                 p["name"] = _short(p["track"], names)
@@ -1104,7 +1110,8 @@ def _file(state, name) -> str:
     return _sources(state, [name])[name] if name in _made(state) else state["stems"][name]
 
 
-CUT_WAYS = ["비슷한 소리끼리", "음 높낮이·길이로 (저음·멜로디·분산화음·화음)", "예시를 들려주고 그 소리만 뽑기", "AI로 다시 분리하기 (안에 든 악기 찾기)"]
+CUT_WAYS = ["비슷한 소리끼리", "음 높낮이·길이로 (저음·멜로디·분산화음·화음)", "예시를 들려주고 그 소리만 뽑기", "AI로 다시 분리하기 (안에 든 악기 찾기)",
+            "선율(악기)별로"]
 CUT_HELP = {
     CUT_WAYS[0]: "좌우 위치·음색·연주 모양이 비슷한 소리끼리 묶어요. 신디 여러 개가 한 트랙에 뭉쳐 있을 때 써 보세요.",
     CUT_WAYS[1]: "음표를 읽어 저음·멜로디·분산화음·화음으로 나눠요. 악기를 가려내는 것이 아니라서 신디 하나가 여러 조각이 될 수 있어요.",
@@ -1112,6 +1119,8 @@ CUT_HELP = {
                  "'예시 시작' → '여기까지 뽑을 소리'를 누르면 아래 칸이 채워져요.",
     CUT_WAYS[3]: "고른 트랙만 분리 모델이 다시 듣고, 안에 섞여 있는 다른 악기를 찾아 따로 둬요. 그래픽카드로 4분 곡에 2~3분쯤 걸려요. "
                  "곡에 따라 나아지기도 나빠지기도 하니 들어 보고, 별로면 '나뉜 조각 합치기'로 되돌리세요.",
+    CUT_WAYS[4]: "음마다 음색·좌우 위치·흐름을 견줘 같은 악기가 친 음끼리 묶고, 선율마다 트랙을 따로 만들어요. 몇 갈래인지는 스스로 찾아요. "
+                 "신디 여러 개가 다른 선율을 겹쳐 연주할 때 써 보세요. 노트가 있으면 음표도 함께 나뉘고, 되돌리기를 할 수 있어요.",
 }
 
 
@@ -1138,6 +1147,8 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         unload_model()
     say = lambda f, m: progress(f, desc=m)  # noqa: E731
     src, out = state["stems"][name], Path(state["dir"]) / "stems"
+    if way == CUT_WAYS[4]:
+        return _cut_lines(state, name, dev, say)
     if way == CUT_WAYS[1]:
         bpm, _ = _song_info(state)
         parts = split_voices(src, out, 60 / bpm if bpm else 0.5, dev, say)
@@ -1159,6 +1170,29 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
     state["stems"] = stems
     session.hand_over(state["dir"], {k: name for k in parts})
     return _after_load(state) + _plan_updates(state, next(iter(parts)))
+
+
+def _cut_lines(state, name, dev, say):
+    """선율마다 나눈다. 노트가 있으면 음표도 제 선율을 따라간다."""
+    stems, here, room = state["stems"], state["dir"], MAX_TRACKS - len(state["stems"]) + 1
+    score = load_score(stems, here)
+    notes = [(n["s"], n["e"], n["p"]) for n in score["notes"] if n["t"] == name] if score and not is_drum(name) else None
+    with tempfile.TemporaryDirectory(dir=here) as tmp:  # 같은 디스크에 두어야 제자리로 옮길 수 있다
+        parts, owner = split_lines(stems[name], tmp, notes or None, min(room, 8), dev, say)
+        new = {}
+        for k, p in parts.items():  # 되돌리기로 살아날 수 있는 이름은 피한다
+            i = 1
+            while (c := f"{name}-{i}") in {*stems, *new, *_taken(state)}:
+                i += 1
+            new[c] = str(p)
+        if notes:
+            split_track(stems, here, name, new, owner)
+        else:
+            out = {k: str(shutil.move(p, Path(stems[name]).parent / f"{k}.wav")) for k, p in new.items()}
+            _retire([stems[name]], out.values())
+            state["stems"] = {a: b for n, p in stems.items() for a, b in (out.items() if n == name else [(n, p)])}
+    session.hand_over(here, {k: name for k in new})
+    return _after_load(state) + _plan_updates(state, next(iter(new)))
 
 
 CUT = r"-(\d+|pick|rest|" + "|".join(map(re.escape, ROLE_KO)) + "|" + INSIDE[1:] + ")"   # 나눈 조각 이름의 꼬리
@@ -1526,10 +1560,10 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
     if midi and notes:
         paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
         if len(score.get("beats") or []) > 2:
-            from .notation import write_musicxml
-            sheet = neat(score)
+            from .notation import on_time, write_musicxml
+            sheet = neat(on_time(score))
             sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
-            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
+            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", easy=True, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
         paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes, meter=meter,
@@ -1920,8 +1954,8 @@ def build() -> gr.Blocks:
                             plan_md = gr.Markdown()
                         gr.Markdown("### 고른 트랙만 다시 분리하기·더 나누기 (시험 기능)")
                         cut_from = gr.Dropdown([], label="나눌 트랙")
-                        cut_way = gr.Radio([CUT_WAYS[3], *CUT_WAYS[:3]], value=CUT_WAYS[3], label="나누는 방법")
-                        cut_help = gr.Markdown(CUT_HELP[CUT_WAYS[3]])
+                        cut_way = gr.Radio([CUT_WAYS[4], CUT_WAYS[3], *CUT_WAYS[:3]], value=CUT_WAYS[4], label="나누는 방법")
+                        cut_help = gr.Markdown(CUT_HELP[CUT_WAYS[4]])
                         cut_n = gr.Slider(2, MAX_LAYERS, value=3, step=1, label="몇 겹으로", visible=False)
                         with gr.Row(elem_classes="tt-stack", visible=False) as cut_ex:
                             ex_want = gr.Textbox("", label="뽑을 소리 예시 (예: 0:05-0:12)", elem_id="tt-ex-want")
