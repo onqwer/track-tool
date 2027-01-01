@@ -20,7 +20,7 @@ import re
 
 import numpy as np
 
-from .separate import kind as instrument
+from .separate import root
 
 COPY = re.compile(r"-copy\d+$")
 UNPITCHED = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "tambourine", "triangle", "timpani", "wind-chimes"}
@@ -250,7 +250,7 @@ def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength:
 
     def kind(tr):
         name = COPY.sub("", tr)
-        return "drum" if instrument(name) in UNPITCHED else "mono" if name in mono else "poly"
+        return "drum" if root(tr) in UNPITCHED else "mono" if name in mono else "poly"
 
     b = np.asarray(beats, float)
     on = np.array([n["s"] for n in out])

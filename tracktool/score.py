@@ -23,7 +23,7 @@ from .beats import REVISION, can_listen, change, find, settle
 from .chords import FLAT, SHARP, TONES, SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
-from .separate import kind
+from .separate import root
 
 VERSION = 3
 EAR = 2               # 음표를 찾는 방식의 판. 2 = 정말 다시 친 순간만(attack.py), 3 = MuScriptor와 함께(notes_ai.py, 쓸 수 있는 PC에서만)
@@ -36,7 +36,6 @@ UNPITCHED = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "ta
 VOICES = {"vocals", "lead-vocal", "back-vocal"}
 LOOP = re.compile(r"loop\d+")   # 넣은 루프 트랙의 이름
 COPY = re.compile(r"-copy\d+$")  # 복제한 트랙 이름의 꼬리
-PIECE = re.compile(r"(-(?:copy\d+|\d+|pick|rest|low|melody|arp|chords))+$")  # 복제했거나 더 나눈 조각 이름의 꼬리(voices.ROLE_KO)
 PEAKS = 20            # 1초에 그릴 파형 점 수
 SAME = 0.06           # 시작이 이 안에 있으면 같은 음(초)
 SURE = dict(onset_threshold=0.6, frame_threshold=0.3, minimum_note_length=80)    # 노트로 보여 줄 음표
@@ -54,7 +53,8 @@ def key_fields(spans: list[dict]) -> dict:
 
 
 def is_drum(track: str) -> bool:
-    return kind(COPY.sub("", track)) in UNPITCHED
+    """드럼·타악기인가. 나눈 조각(drums-1)도 본다."""
+    return root(track) in UNPITCHED
 
 
 def ear() -> int:
@@ -633,7 +633,7 @@ def add_hits(stems, folder) -> dict | None:
 
 def sings(track: str) -> bool:
     """노래 트랙인가. 복제한 것과 더 나눈 조각(vocals-1, lead-vocal-melody)도 노래다."""
-    return kind(PIECE.sub("", kind(track))) in VOICES
+    return root(track) in VOICES
 
 
 def old_ear(stems, folder) -> str:
@@ -642,6 +642,9 @@ def old_ear(stems, folder) -> str:
     score = load_score(stems, folder)
     if score is None:
         return ""
+    from .drums import PART  # 0.37.0까지는 나눈 드럼 조각(drums-1)을 음높이가 있는 악기로 적었다
+    if any(n["p"] not in PART and is_drum(n["t"]) and n["t"] not in score.get("made", []) for n in score["notes"]):
+        return "edited"
     if (score.get("ear") or 0) >= ear():  # 노래 전용 모델(sing.py)을 쓰기 전에 적은 노래
         return "edited" if not score.get("sung") and not sing.off() and any(sings(k) for k in score["tracks"]) else ""
     return "edited" if (score.get("ear") or 0) >= EAR or can_undo(stems, folder) or can_redo(stems, folder) else "fresh"

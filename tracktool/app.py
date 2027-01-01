@@ -440,6 +440,8 @@ def _make_notes(state, progress, again):
             by = made.get("chords_by", "")
             if made.get("notes_by", "").startswith("기본: "):
                 gr.Warning(f"음표를 두 번째 귀(MuScriptor) 없이 찾았어요. {made['notes_by'][4:]}")
+            if made.get("hits_by"):
+                gr.Warning(f"드럼 타점 모델을 쓰지 못해 타점이 덜 정확하거나 비어 있을 수 있어요. {made['hits_by'][4:]}")
             if made.get("sung_by"):
                 gr.Warning(f"노래의 음표를 기본 방법으로 찾았어요. {made['sung_by'][4:]}")
             if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
@@ -1188,11 +1190,6 @@ def do_cut_way(way):
     return CUT_HELP[way], gr.update(visible=way == CUT_WAYS[0]), gr.update(visible=way == CUT_WAYS[2])
 
 
-def _beaten(name: str) -> bool:
-    """드럼·타악기인가. 나눈 조각(drums-1)도 본다. AI가 안에서 꺼낸 것은 그 악기를 따른다(other-ai-drums는 드럼, drums-ai-piano는 아님)"""
-    return is_drum(re.sub(r"(-(\d+|pick|rest|" + "|".join(ROLE_KO) + "))+$", "", COPY.sub("", name)))
-
-
 @job("트랙 더 나누기")
 @alone
 def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress()):
@@ -1204,7 +1201,7 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         raise gr.Error("나눌 트랙을 골라 주세요.")
     if name in _made(state):
         raise gr.Error("새 악기 트랙은 음표로 연주하는 트랙이라 나눌 소리가 없어요.")
-    if _beaten(name) and way in (CUT_WAYS[1], CUT_WAYS[4]):
+    if is_drum(name) and way in (CUT_WAYS[1], CUT_WAYS[4]):
         raise gr.Error(f"드럼과 타악기에는 음높이가 없어 이 방법으로 나눌 수 없어요. '{CUT_WAYS[0]}'나 '{CUT_WAYS[2]}'로 나눠 보세요.")
     pieces = {CUT_WAYS[0]: int(count), CUT_WAYS[1]: len(ROLE_KO), CUT_WAYS[3]: 2}.get(way, 2)
     if len(state["stems"]) - 1 + pieces > MAX_TRACKS:

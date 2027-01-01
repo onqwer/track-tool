@@ -101,9 +101,9 @@ def test_cut_without_score():
 def test_which_pieces_are_drums():
     """나눈 조각의 번호·성부 꼬리는 떼고, AI가 안에서 꺼낸 악기(-ai-이름)는 그 악기로 본다."""
     for name in ("drums", "kick-1", "snare-low", "drums-1-2", "drums-rest", "other-ai-drums", "other-ai-drums-1", "vocals-ai-percussion", "drums-copy1", "drums-1-copy1"):
-        assert app._beaten(name), name
+        assert app.is_drum(name), name
     for name in ("synth", "synth-1", "other", "other-rest", "drums-ai-piano", "drums-ai-piano-1", "bass-low"):
-        assert not app._beaten(name), name
+        assert not app.is_drum(name), name
 
 
 def test_drums_have_no_lines():

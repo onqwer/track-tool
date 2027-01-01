@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .separate import kind as instrument
+from .separate import kind as instrument, root
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -80,7 +80,7 @@ def write_notes(tracks: dict[str, list], out_dir: str | os.PathLike, bpm: float 
         num = int(kind[3 if kind[0] == "k" else 2:]) if re.fullmatch(r"(gm|kit)\d+", kind) else PROGRAMS.get(re.sub(r"-.*", "", instrument(name)), PROGRAMS.get(instrument(name), 0))
         label = (names or {}).get(name, name)
         ins = pretty_midi.Instrument(program=num, name=label.encode("utf-8").decode("latin-1"),  # MIDI 라이브러리가 한글을 바로 못 쓴다
-                                     is_drum=kind.startswith(("kit", "hits:")) or not kind and instrument(re.sub(r"-copy\d+$", "", name)) in ("drums", "kick", "snare", "hh", "toms", "percussion"))
+                                     is_drum=kind.startswith(("kit", "hits:")) or not kind and root(name) in ("drums", "kick", "snare", "hh", "toms", "percussion"))
         for s, e, p, v in sorted(notes):
             ins.notes.append(pretty_midi.Note(int(np.clip(round(v * 127), 1, 127)), int(p), float(s), float(max(e, s + 0.01))))
             rows.append([label, f"{s:.3f}", f"{e:.3f}", midi_name(p), p, f"{v:.2f}"])

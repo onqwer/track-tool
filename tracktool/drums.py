@@ -68,11 +68,10 @@ def _readable(p: Path) -> bool:
 def _raw(stems, track: str) -> dict[str, Path]:
     """track 안에 든 타악기들의 원자료 {이름: 경로}. 따로 둔 킥은 '드럼'에 들어 있지 않다."""
     from .score import COPY
-    from .separate import kind
-    name = COPY.sub("", track)  # 복제한 드럼도 같은 드럼이다
-    if kind(name) in PITCH:
-        return {kind(name): Path(stems[track])}
-    if name != "drums":
+    from .separate import root
+    if root(track) in PITCH:
+        return {root(track): Path(stems[track])}
+    if COPY.sub("", track) != "drums":  # 복제한 드럼은 같은 드럼이지만, 나눈 조각의 원자료는 따로 없다
         return {}
     from .separate import HITS_DIR
     folder, out = Path(stems[track]).parent / "raw", {}
@@ -180,23 +179,23 @@ def _to_notes(track: str, hits: dict[str, list[tuple[float, float]]]) -> list[di
 def hits_in(stems, score: dict | None = None, why: list | None = None) -> list[dict]:
     """모든 드럼 트랙의 타점을 음표 자료로. score에 구간 편집이 있으면 원자료도 같은 자리로 옮겨 본다.
 
-    '드럼' 트랙은 ADTOF로 찾는다. 따로 꺼낸 킥·스네어·하이햇·탐 트랙이 있으면 그 갈래는 드럼 트랙에 들어 있지 않으므로
+    '드럼' 트랙과 거기서 나눈 조각(drums-1), 다른 트랙 속에서 나온 드럼(other-ai-drums)은 ADTOF로 찾는다. 따로 꺼낸 킥·스네어·하이햇·탐 트랙이 있으면 그 갈래는 드럼 트랙에 들어 있지 않으므로
     드럼 트랙에서 찾은 것은 버리고 그 트랙에서 예전 방법으로 찾는다. 모델을 쓰지 못하면 까닭을 why에 넣고 예전 방법으로 찾는다."""
     from . import adtof
     from .arrange import render, runs_of
     from .score import COPY
-    from .separate import HITS_DIR
+    from .separate import HITS_DIR, root
     notes = []
     for track in stems:
         parts = _raw(stems, track)
         runs = runs_of(score or {}, track)
-        if COPY.sub("", track) == "drums":
+        if root(track) == "drums":
             try:
                 x, sr = _mono(Path(stems[track]), runs)
                 raws = {k: _mono(p, runs)[0] for k, p in parts.items()}
-                src = _hh_source(stems, track, parts)
+                src = _hh_source(stems, track, parts) if COPY.sub("", track) == "drums" else None
                 hh = src if src is None or src is False else raws["hh"] if src == parts.get("hh") else _mono(src, runs)[0]
-                want = [k for k in adtof.NAMES if k not in stems]  # 따로 꺼낸 갈래는 드럼 트랙에 없다
+                want = [k for k in adtof.NAMES if "-ai-drums" in track or k not in stems]  # 따로 꺼낸 갈래는 드럼 트랙에 없다. 다른 트랙 속에서 나온 드럼에는 있을 수 있다
                 notes += _to_notes(track, model_hits(x, sr, raws, hh, want=want))
                 continue
             except adtof.Unavailable as e:

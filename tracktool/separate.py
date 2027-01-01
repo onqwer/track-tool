@@ -35,6 +35,7 @@ STEM_KO = {
 # 모델의 strings는 기타·우쿨렐레까지 합친 묶음이라 다른 트랙과 늘 겹친다. 쓰지 않는다.
 SKIP = {"strings"}
 INSIDE = "-ai-(?:" + "|".join(sorted(map(re.escape, [*STEM_KO, "rest"]), key=len, reverse=True)) + ")"   # 다시 분리해 나온 트랙 이름의 꼬리 (other-ai-piano)
+PIECE = re.compile(r"(-(?:copy\d+|\d+|pick|rest|low|melody|arp|chords))+$")  # 복제했거나 더 나눈 조각 이름의 꼬리(score.COPY, voices.ROLE_KO)
 RENAME = {"vocal": "vocals"}
 
 CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
@@ -59,6 +60,11 @@ def kind(track: str) -> str:
         return track
     name = m[2][len("-ai-"):]
     return (kind(m[1]) if name == "rest" else name) + m[3]
+
+
+def root(track: str) -> str:
+    """복제하거나 더 나눈 조각까지 거슬러 올라간 악기: drums-1 → drums, other-ai-kick-2 → kick, vocals-melody-copy1 → vocals."""
+    return PIECE.sub("", kind(track))
 
 
 def pick_device(device: str = "auto") -> str:

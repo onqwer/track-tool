@@ -111,7 +111,7 @@
       while (hi - lo < 14) { hi++; lo--; }
       const drum = conf.drums.includes(t);
       if (drum) { lo = 35; hi = 50; }  // 심벌(49)까지
-      return { t, ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
+      return { t, ns: drum ? ns.filter(n => n.p >= lo && n.p <= hi) : ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
     let H = HEAD;
     const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h + (l.vel || 0); }); };  // vel: 펼친 줄 아래에 붙는 세기 막대 줄의 높이
