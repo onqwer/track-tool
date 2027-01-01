@@ -42,7 +42,7 @@ def test_tempo():
     """9-1 두 배·절반을 고친 뒤 박 오차 20ms 이하."""
     for i, (bpm, meter) in enumerate(((60, 4), (76, 4), (97, 3), (118, 4), (145, 4), (187, 4))):
         y, T = band(bpm, meter, first=.2 + .07 * i, seed=i)
-        b, step = B.find(y), 60 / bpm
+        b, step = B.find(y)[0], 60 / bpm
         ratio = step / np.median(np.diff(b))
         bar, turns = 0, []
         for _ in range(2):

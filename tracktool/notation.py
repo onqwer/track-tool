@@ -31,6 +31,7 @@ KEYS = {"keys", "piano", "digital-piano", "organ", "harpsichord", "harp"}
 GUITARS = {"guitar", "acoustic-guitar", "electric-guitar", "dobro"}
 BASSES = {"bass", "double-bass"}
 DRUMS = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "tambourine", "triangle"}
+WIDE = 0.1  # 음의 이만큼이 낮은음자리, 이만큼이 높은음자리면 두 단
 LOW = {"cello", "trombone", "bassoon", "tuba", "timpani"}
 
 # GM 드럼 번호 → (적는 음, 옥타브, 머리 모양, 손/발: 1=손 위로, 2=발 아래로, 이름)
@@ -87,6 +88,12 @@ def split_value(n: int) -> tuple:
 
 def kind_of(track: str, pitches=()) -> str:
     base = COPY.sub("", str(track))
+    known = DRUMS | KEYS | GUITARS | BASSES | LOW
+    if base not in known:  # other-ai-piano → piano, piano-pick → piano
+        m = re.fullmatch(r".+-ai-(?!rest)(.+)", base)
+        base = m[1] if m else base
+        while base not in known and "-" in base:
+            base = base.rsplit("-", 1)[0]
     if base in DRUMS:
         return "drums"
     if base in KEYS:
@@ -97,7 +104,10 @@ def kind_of(track: str, pitches=()) -> str:
         return "bass"
     if base in LOW:
         return "low"
-    if len(pitches) and float(np.median(pitches)) < 55:
+    p = np.asarray(pitches, float)
+    if "vocal" not in base and len(p) and (p < 53).mean() >= WIDE and (p >= 64).mean() >= WIDE:
+        return "keys"   # 낮은음과 높은음을 두루 쓰는 신스 따위는 두 단에 적어야 덧줄이 쌓이지 않는다
+    if len(p) and float(np.median(p)) < 55:
         return "low"
     return "treble"
 
@@ -195,12 +205,20 @@ def _on(x, n) -> bool:
     return abs(x * n - round(x * n)) < 1e-3
 
 
-def beat_grids(pos) -> dict:
+def _sixth(pos) -> bool:
+    """드럼이 박을 여섯으로 나눈 자리(1/6, 5/6)를 쓰는가: 16분도 셋잇단도 아닌 타점의 절반 이상이 그 자리에 또렷하다."""
+    x = np.asarray(pos, float)
+    e = {n: np.abs(x * n - np.round(x * n)) / n for n in (3, 4, 6)}
+    off = (e[4] > 0.04) & (e[3] > 0.04)
+    return off.sum() >= 8 and (e[6][off] < 0.02).mean() > 0.5
+
+
+def beat_grids(pos, sixth: bool = False) -> dict:
     """박마다 몇 칸으로 나눌지: {박 번호: 3 또는 4}. 없는 박은 4.
     pos: [(자리(박 번호, 소수), 확정 여부)]. 확정된 자리(tidy가 준 q)는 그 자리가 셋잇단(1/3)인지 16분(1/4)인지가 표가 되고,
     확정되지 않은 자리는 셋잇단 자리에 또렷이 가까울 때만(pick_grid와 같은 기준) 표가 된다. 셋잇단 표가 있는 박만 3,
-    16분 표도 함께 있으면 둘 다(12: 셋잇단 자리와 16분 자리)."""
-    votes = {}
+    16분 표도 함께 있으면 둘 다(12: 셋잇단 자리와 16분 자리). sixth면 1/6·5/6 자리가 있는 박은 6(16분과 함께면 24)."""
+    votes, six = {}, set()
     for x, sure in pos:
         k = int(np.floor(x + 1 / 24))
         if sure:
@@ -209,10 +227,13 @@ def beat_grids(pos) -> dict:
             e4 = abs(x * 4 - round(x * 4)) / 4
             e3 = abs(x * 3 - round(x * 3)) / 3
             t3, t4 = e4 > 0.04 and e3 < 0.02, e3 > 0.04 and e4 < 0.02
+        if sixth and abs(x * 6 - round(x * 6)) / 6 < 0.02 and min(abs(x * n - round(x * n)) / n for n in (3, 4)) > 0.04:
+            six.add(k)
         if t3 or t4:
             v = votes.setdefault(k, [0, 0])
             v[0 if t3 else 1] += 2 if sure else 1
-    return {k: (12 if b else 3) for k, (a, b) in votes.items() if a}
+    got = {k: (12 if b else 3) for k, (a, b) in votes.items() if a}
+    return got | {k: (24 if votes.get(k, [0, 0])[1] else 6) for k in six}
 
 
 def _snap(x, grids, rest=4):
@@ -220,14 +241,15 @@ def _snap(x, grids, rest=4):
     표가 없는 박은 rest."""
     k = int(np.floor(x + 1 / 24))
     g = grids.get(k, rest)
-    if g == 12:
-        return min((k + round((x - k) * n) / n for n in (3, 4)), key=lambda y: abs(y - x))
+    if g in (12, 24):
+        return min((k + round((x - k) * n) / n for n in ((3, 4) if g == 12 else (6, 4))), key=lambda y: abs(y - x))
     return k + round((x - k) * g) / g
 
 
 def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, grid: int | str = "auto",
-          title: str = "Track Tool") -> dict:
-    """음표 → 악보 자료. 길이·자리는 모두 DIV(4분음표=24) 칸, 첫 마디 첫 박이 0."""
+          title: str = "Track Tool", easy: bool = False) -> dict:
+    """음표 → 악보 자료. 길이·자리는 모두 DIV(4분음표=24) 칸, 첫 마디 첫 박이 0.
+    easy면 사람이 적는 악보처럼 다듬는다(_plain): 뽑힌 길이를 그대로 옮기면 짧은 쉼표와 갈라진 성부가 쌓여 읽을 수 없다."""
     meter = int(meter or 4)
     notes = [n for n in notes if n.get("e", 0) > n.get("s", 0) - 1e-9]
     order = list(tracks or [])
@@ -254,7 +276,8 @@ def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, gri
         start, end = np.zeros(len(notes), int), np.zeros(len(notes), int)
         for t in order:
             idx = [i for i, n in enumerate(notes) if n["t"] == t]
-            grids = beat_grids([(s_pos[i], sure[i]) for i in idx] + [(e_pos[i], True) for i in idx if sure_end[i]])
+            grids = beat_grids([(s_pos[i], sure[i]) for i in idx] + [(e_pos[i], True) for i in idx if sure_end[i]],
+                               kind_of(t) == "drums" and _sixth([s_pos[i] for i in idx]))
             if grids:
                 g = 12
             for i in idx:
@@ -278,10 +301,12 @@ def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, gri
         idx = [i for i, n in enumerate(notes) if n["t"] == t]
         kind = kind_of(t, [notes[i]["p"] for i in idx])
         items = [(int(notes[i]["p"]), int(start[i]), int(end[i] - start[i]), float(notes[i].get("v", 0.8))) for i in idx]
-        if kind == "drums":
+        if easy:
+            items = _plain(items, kind, one="vocal" in str(t))
+        elif kind == "drums":
             items = _drum_lengths(items, unit, meter * DIV)
         parts.append({"id": f"P{ti + 1}", "track": t, "name": part_name(t), "kind": kind,
-                      "notes": _voices(items, kind)})
+                      "notes": _voices(items, kind, easy)})
     m_len = meter * DIV
     last = max([n["start"] + n["dur"] for p in parts for n in p["notes"]] or [m_len])
     return {"title": title, "divisions": DIV, "meter": meter, "measure": m_len, "measures": max(1, -(-last // m_len)),
@@ -300,7 +325,53 @@ def _drum_lengths(items, unit, m_len):
     return out
 
 
-def _voices(items, kind):
+def _plain(items, kind, one=False):
+    """읽기 쉬운 음 길이로. 시작 자리와 높이는 바꾸지 않는다(같은 자리의 같은 음은 하나로).
+
+    드럼: 손과 발을 한 성부에, 길이는 다음 타점이나 박 끝까지.
+    다른 악기: 한 단에 성부는 둘까지. 함께 시작한 음은 길이를 맞춰 화음으로, 다음 음까지 살짝 겹치면 거기서 끊고, 한 박 넘게 이어지는
+    음만 둘째 성부로 보낸다. 음 사이의 짧은 틈은 쉼표로 적지 않고 잇는다. one(보컬)과 베이스는 늘 한 성부."""
+    hit = {}
+    for p, s, d, v in items:
+        staff = 2 if kind == "keys" and p < 60 else 1
+        old = hit.setdefault(staff, {}).setdefault(s, {}).get(p)
+        hit[staff][s][p] = (max(d, old[0]), max(v, old[1])) if old else (d, v)
+    out = []
+    for at in hit.values():
+        starts = sorted(at)
+        if kind == "drums":
+            for s, n in zip(starts, starts[1:] + [1 << 30]):
+                d = min(n, (s // DIV + 1) * DIV) - s
+                out += [(p, s, d, v) for p, (_, v) in at[s].items()]
+            continue
+        first, busy = [], 0    # 첫 성부의 [시작, {음: (길이, 세기)}], 둘째 성부가 비는 칸
+        for s, n in zip(starts, starts[1:] + [1 << 30]):
+            held = {p: x for p, x in at[s].items() if s + x[0] - n >= DIV}
+            if held and busy <= s and not one and kind != "bass":
+                d = max(x[0] for x in held.values())
+                busy = s + d
+                out += [(p, s, d, v) for p, (_, v) in held.items()]
+                rest = {p: x for p, x in at[s].items() if p not in held}
+            else:
+                rest = at[s]
+            if rest:
+                first.append((s, rest))
+        for (s, ps), n in zip(first, [x[0] for x in first[1:]] + [1 << 30]):
+            d = min(max(x[0] for x in ps.values()), n - s)
+            gap = n - s - d
+            if gap <= DIV // 4 or gap <= DIV // 2 and d >= gap:
+                d = n - s
+            else:
+                for cell in (DIV, DIV // 2):   # 쉼표가 박이나 반 박에서 시작하게
+                    more = -(s + d) % cell
+                    if more <= DIV // 4 and more <= gap:
+                        d += more
+                        break
+            out += [(p, s, d, v) for p, (_, v) in ps.items()]
+    return sorted(out, key=lambda x: (x[1], x[0]))
+
+
+def _voices(items, kind, easy=False):
     """같은 자리·같은 길이 음은 화음, 겹치는 음은 다른 성부. 성부 번호는 단 1: 1~4…, 단 2: 5~."""
     groups = {}
     for p, s, d, v in items:
@@ -308,7 +379,7 @@ def _voices(items, kind):
             staff = 1 if p >= 60 else 2
         else:
             staff = 1
-        limb = GM_DRUMS.get(p, OTHER_DRUM)[3] if kind == "drums" else 0
+        limb = 1 if kind == "drums" and easy else GM_DRUMS.get(p, OTHER_DRUM)[3] if kind == "drums" else 0
         groups.setdefault((staff, limb, s, d), {}).setdefault(p, v)
     placed = []
     free = {}  # (staff, limb) → [성부마다 비는 칸]
@@ -539,10 +610,10 @@ def _write_events(me, ev, part, kind, shift, fifths, staves, staff, voice):
                     _sub(no, "tied", type="start")
 
 
-def score_to_musicxml(score: dict, key=None, grid="auto", title="Track Tool") -> str:
+def score_to_musicxml(score: dict, key=None, grid="auto", title="Track Tool", easy=False) -> str:
     """score.load_score()의 자료를 그대로 받아 MusicXML 문자열로."""
     model = build(score.get("notes", []), score.get("beats", []), score.get("bar", 0) or 0, score.get("meter") or 4,
-                  score.get("tracks"), key=key if key is not None else score.get("key"), grid=grid, title=title)
+                  score.get("tracks"), key=key if key is not None else score.get("key"), grid=grid, title=title, easy=easy)
     return to_musicxml(model)
 
 

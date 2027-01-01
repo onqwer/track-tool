@@ -350,9 +350,9 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
 
     report(0.12, "박자와 화음 찾는 중")
     y = sum(mono.values()) if mono else np.zeros(int(seconds * SR), np.float32)
-    beats = []
+    beats, first, beats_by = [], None, ""
     if np.abs(y).max() > 1e-3 and seconds > 3:
-        beats = find(y)
+        beats, first, beats_by = find(y)
     tones = [k for k in mono if not is_drum(k) and kind(COPY.sub("", k)) not in VOICES]
     chords, by, spans = [], "SheetSage2", []
     if tones and np.abs(mix).max() > 1e-3:
@@ -368,7 +368,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         edges = beats + [min(beats[-1] + step, seconds)]
         harmony = sum(mono[k] for k in tones)
         chords = find_chords(harmony, mono.get("bass", harmony), edges)
-    offset = bar_offset(chords, beats) if chords else 0
+    offset = first if first is not None else bar_offset(chords, beats) if chords else 0
 
     def notes_in(path, y):
         """(보여 줄 음표, 넉넉히 뽑은 후보, 모델이 낸 값)"""
@@ -408,7 +408,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     report(0.96, "드럼 타점 찾는 중")
     from .drums import hits_in
     notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried) + carried["notes"]
-    score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "tracks": list(stems),
+    score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "beats_by": beats_by, "tracks": list(stems),
                   "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다. 새 노트를 무사히 쓴 다음에 지운다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
@@ -773,6 +773,22 @@ def edit_beats(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, h
         score.pop("found")
         score["meter"] = first.get("meter") or 4
     return _save(score, stems, folder, {})
+
+
+def renew_beats(stems: dict[str, str | os.PathLike], folder: str | os.PathLike) -> bool:
+    """박을 예전 방법으로 찾은 작업이면 박만 새로 찾는다. 음표·화음·소리는 그대로다. 사람이 고친 박은 건드리지 않는다."""
+    score = load_score(stems, folder)
+    if not score or score.get("beats_by") == "BeatThis" or "found" in score or not score.get("beats"):
+        return False
+    import librosa
+    audio, sr = _all({k: p for k, p in stems.items() if k not in score.get("made", [])})
+    if not audio:
+        return False
+    beats, first, by = find(librosa.resample(sum(audio.values()).mean(0), orig_sr=sr, target_sr=SR))
+    if by != "BeatThis" or len(beats) < 4 or first is None:
+        return False
+    _save(score | {"beats": [round(b, 3) for b in beats], "bar": first, "meter": 4, "fine": 1, "beats_by": by}, stems, folder)
+    return True
 
 
 def parse_chord(name: str) -> tuple[int, str]:

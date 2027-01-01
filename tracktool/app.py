@@ -48,7 +48,7 @@ from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
+from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, renew_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
                     load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, tops, tune_notes, undo)
 from .separate import INSIDE, STEM_KO, kind, pick_device, reseparate, separate
 from .voices import ROLE_KO, split_voices
@@ -283,7 +283,8 @@ WAYS = ["꼼꼼히 (추천)", "빠르게", "최고 품질 (아주 오래 걸림)
 def _notes_first(state, progress) -> None:
     """편집 화면을 열기 전에 노트까지 만든다. 저장된 노트가 있으면 바로 끝난다. 음표 기능이 없거나 실패해도 곡은 파형만으로 열린다."""
     try:
-        do_score(state, progress)
+        with _busy(state["dir"]):
+            do_score(state, progress)
     except gr.Error as e:
         gr.Warning(f"음표 없이 파형만 보여 드려요. {getattr(e, 'message', e)}")
 
@@ -386,6 +387,9 @@ def _make_notes(state, progress, again):
             by = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m)).get("chords_by", "")
             if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
                 gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
+        else:
+            progress(0.1, desc="박자를 다시 살펴보는 중")
+            renew_beats(state["stems"], state["dir"])
     except NotesUnavailable as e:
         if not add_hits(state["stems"], state["dir"]):  # 음표 찾기를 설치하지 않은 PC에서는 예전 노트를 그대로 쓴다
             raise gr.Error(str(e))
@@ -496,7 +500,7 @@ def _shape(state) -> dict:
             "auto": (load_score(state["stems"], state["dir"]) or {}).get("auto") or {}}
 
 
-SHEET_VERSION = 2  # 악보 자료의 모양이 바뀌면 올린다
+SHEET_VERSION = 3  # 악보 자료의 모양이 바뀌면 올린다
 _meters: dict[str, dict] = {}  # 섞은 파일마다 잰 최고점
 
 
@@ -639,7 +643,7 @@ def do_sheet(state, ask):
             notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
             if not notes:
                 return fail("고른 트랙에 음표가 없어요.")
-            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"))
+            sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), easy=True)
             names = _names(state)
             for p in sheet["parts"]:
                 p["name"] = _short(p["track"], names)
@@ -1529,7 +1533,7 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
             from .notation import write_musicxml
             sheet = neat(score)
             sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
-            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
+            paths.append(str(write_musicxml(sheet, out / "악보.musicxml", easy=True, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:
         progress(0.9, desc="DAWproject 만드는 중")
         paths.append(str(export_dawproject(sess, out / "TrackTool.dawproject", opt, bpm=bpm, notes=notes, meter=meter,
