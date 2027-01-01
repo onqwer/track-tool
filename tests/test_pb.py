@@ -142,6 +142,26 @@ def test_same_params_again():
     print(f"통과 test_same_params_again: gain 0.25 세 번 {' '.join(f'{g:.2f}' for g in got)}, 다음 기본 연주 {last:.2f}")
 
 
+def test_after_bad_params():
+    """params를 넣다가 오류가 난 연주 바로 다음에도 설정이 먹는다(새 PC: 오류 전에 들어간 볼륨이 남아 다음 연주에서 한 번 안 먹었음)."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            bundle, _ = _bundle(d)
+            play = lambda p: np.abs(pb.render_vst([(0.1, 0.5, 69, 1.0)], 1.0, SR, bundle, params=p, loader="fake_vst:load")).max()  # noqa: E731
+            first = play(None)
+            try:
+                play({"gain": 0.25, "octave": 99})
+            except Exception as e:  # noqa: BLE001
+                assert "range" in str(e), e
+            else:
+                raise AssertionError("범위 밖인데 지나감")
+            got, last = play({"gain": 0.25}), play(None)
+    finally:
+        pb.close()
+    assert abs(first - 1.0) < 0.02 and abs(got - 0.25) < 0.02 and abs(last - 1.0) < 0.02, (first, got, last)
+    print(f"통과 test_after_bad_params: 오류 뒤 gain 0.25 → {got:.2f}, 다음 기본 연주 {last:.2f}")
+
+
 def test_velocity_through_host():
     """세기가 따로 띄운 프로세스를 거쳐 악기까지 그대로 가는지(새 PC의 Surge XT는 세기 0.2·0.5·0.9가 모두 -23dB였다)."""
     try:

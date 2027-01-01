@@ -46,6 +46,15 @@ class FakeInstrument:
             self._seen = self._sound = float(v)
 
     @property
+    def octave(self):
+        return 0.0
+
+    @octave.setter
+    def octave(self, v):  # pedalboard처럼 범위를 벗어난 값은 오류를 낸다
+        if not -3 <= v <= 3:
+            raise ValueError(f"Value {v} is out of range")
+
+    @property
     def raw_state(self):
         return f"gain={self._sound!r}".encode()
 

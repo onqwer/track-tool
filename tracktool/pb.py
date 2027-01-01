@@ -89,9 +89,9 @@ class Player:
         first_raw = self._first_raw.get(path, {})
         for k in self._changed.pop(path, set()):
             _set_raw(plug, k, first_raw.get(k))
+        self._changed[path] = set(params or {})  # 넣다가 오류가 나도 이미 들어간 것을 다음에 되돌리게 먼저 적는다
         for k, v in (params or {}).items():
             setattr(plug, k, v)
-        self._changed[path] = set(params or {})
         return play(plug, notes, seconds, sr)
 
 
