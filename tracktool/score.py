@@ -45,6 +45,13 @@ NFFT, HOP = 4096, 1024
 EASY = {"7": "", "maj7": "", "m7": "m", "6": "", "m6": "m", "m7b5": "dim", "dim7": "dim", "7sus4": "sus4"}
 
 
+def key_fields(spans: list[dict]) -> dict:
+    """화음 모델이 낸 조 → score.json에 넣을 값. 곡 전체의 조(key)는 시간의 합이 가장 긴 조, 구간마다의 조(keys)는 시각과 함께.
+    조가 없으면 아무것도 넣지 않는다(그러면 악보가 지금처럼 음 분포로 조를 어림한다)."""
+    main = chord_ai.main_key(spans)
+    return {"key": main, "keys": spans} if main else {}
+
+
 def is_drum(track: str) -> bool:
     return kind(COPY.sub("", track)) in UNPITCHED
 
@@ -347,11 +354,12 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     if np.abs(y).max() > 1e-3 and seconds > 3:
         beats = find(y)
     tones = [k for k in mono if not is_drum(k) and kind(COPY.sub("", k)) not in VOICES]
-    chords, by = [], "SheetSage2"
+    chords, by, spans = [], "SheetSage2", []
     if tones and np.abs(mix).max() > 1e-3:
         report(0.13, "화음 모델 불러오는 중 (처음 한 번은 2.8GB를 받아 오래 걸려요)")
         try:  # 모델은 나누지 않은 곡으로 재서 골랐으므로 여기서도 곡 전체를 듣는다
-            chords = chord_ai.find(mix.mean(0), sr, lambda f: report(0.13 + 0.07 * f, "화음 듣는 중"))
+            got = chord_ai.hear(mix.mean(0), sr, lambda f: report(0.13 + 0.07 * f, "화음 듣는 중"))
+            chords, spans = got["chords"], got["keys"]
         except chord_ai.ChordsUnavailable as e:
             by = f"기본: {e}"
             report(0.13, f"{e} 기본 방법으로 화음을 찾는 중")
@@ -401,7 +409,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     from .drums import hits_in
     notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried) + carried["notes"]
     score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": EAR, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다. 새 노트를 무사히 쓴 다음에 지운다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
