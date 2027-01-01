@@ -29,7 +29,7 @@ def app(wav):
     import librosa
     from tracktool import beats, chords
     y = librosa.load(wav, sr=22050, mono=True)[0]
-    b = beats.find(y)
+    b = beats.find(y)[0]
     c = chords.find_chords(y, y, b)
     first = chords.bar_offset(c, b)
     return b, b[first::4], [(x["start"], x["end"], f"{chords.SHARP[x['root']]}:{HARTE[x['shape']]}") for x in c]
