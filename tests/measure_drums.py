@@ -1,6 +1,9 @@
 """드럼 타점 채점: 앱(tracktool/drums.py의 find_hits)이 나눈 드럼 소리에서 타점을 얼마나 맞게 찾는지 악기마다 잰다(N1).
 
 python tests/measure_drums.py 나눈소리폴더 정답폴더 [--each] [--json 결과.json]
+python tests/measure_drums.py --hits 타점폴더 정답폴더 [--each] [--json 결과.json]
+- --hits: 소리 대신 다른 방법(tests/run_adtof.py 등)이 찾은 타점을 잰다. 타점폴더에 곡마다 "곡 이름.txt", 한 줄은 정답과 같은
+  "시각<탭>이름"(이름은 아래 표의 것). 이때는 심벌·그 밖도 낸 것을 그대로 센다.
 - 나눈소리폴더: 곡마다 하위 폴더 하나. 그 안에 kick·snare·hh·toms 소리(.wav 또는 .flac). 없는 악기는 앱이 아무것도
   내지 않은 것으로 센다(정답은 모두 놓침).
 - 정답폴더: MDB Drums의 annotations 폴더(안에 subclass/가 있으면 그것을, 없으면 class/를 쓴다) 또는 글자 파일이 든 폴더.
@@ -142,22 +145,25 @@ def load_parts(folder) -> tuple[dict, int]:
     return parts, sr
 
 
-def measure(parts_dir, truth_dir, find=None, each=False) -> dict:
-    """곡을 모두 재서 {기준: {묶음: 수}}, 곡 수, 빠진 곡 수를 돌려준다."""
-    if find is None:
+def measure(parts_dir, truth_dir, find=None, each=False, hits=False) -> dict:
+    """곡을 모두 재서 {기준: {묶음: 수}}, 곡 수, 빠진 곡 수를 돌려준다. hits면 parts_dir은 곡마다 타점 글자 파일이 든 폴더."""
+    if find is None and not hits:
         from tracktool.drums import find_hits as find
     counts = {tol: {} for tol in TOLS}
     songs, skipped, unknown = 0, 0, Counter()
     for no, (song, tf) in enumerate(truth_files(truth_dir).items()):
-        folder = Path(parts_dir) / song
-        if not folder.is_dir():
+        folder = Path(parts_dir) / (f"{song}.txt" if hits else song)
+        if not (folder.is_file() if hits else folder.is_dir()):
             skipped += 1
             continue
         ref, odd = read_truth(tf)
         unknown += odd
-        parts, sr = load_parts(folder)
-        got = find(parts, sr) if parts else {}
-        est = {g: [float(h[0]) for h in got.get(g, [])] for g in FOUND}
+        if hits:
+            est, _ = read_truth(folder)
+        else:
+            parts, sr = load_parts(folder)
+            got = find(parts, sr) if parts else {}
+            est = {g: [float(h[0]) for h in got.get(g, [])] for g in FOUND}
         songs += 1
         for tol in TOLS:
             one = count(est, ref, tol)
@@ -172,7 +178,7 @@ def fmt(x) -> str:
     return "-" if x is None else f"{100 * x:.1f}%"
 
 
-def report(result: dict) -> str:
+def report(result: dict, hits=False) -> str:
     lines = [f"곡 {result['songs']}개 (나눈 소리가 없어 뺀 곡 {result['skipped']}개)"]
     if result["unknown"]:
         lines.append("표에 없어 '그 밖'으로 센 이름: " + ", ".join(f"{k} {v}개" for k, v in sorted(result["unknown"].items())))
@@ -181,7 +187,7 @@ def report(result: dict) -> str:
         lines.append("| 악기 | 맞은 비율(P) | 찾은 비율(R) | F1 | 놓침 | 헛것 | 정답 수 | 낸 수 |")
         lines.append("|---|---|---|---|---|---|---|---|")
         for g, r in by.items():
-            note = "" if g in FOUND or g == "all" else " (앱이 찾지 않음)"
+            note = "" if hits or g in FOUND or g == "all" else " (앱이 찾지 않음)"
             lines.append(f"| {NAMES[g]}{note} | {fmt(r['P'])} | {fmt(r['R'])} | {fmt(r['F1'])} | {r['miss']} | {r['extra']} | {r['ref']} | {r['est']} |")
     return "\n".join(lines)
 
@@ -192,9 +198,10 @@ def main(argv=None):
     ap.add_argument("truth")
     ap.add_argument("--each", action="store_true", help="곡마다(번호로) 찍기")
     ap.add_argument("--json", help="결과를 이 파일에 쓰기")
+    ap.add_argument("--hits", action="store_true", help="첫 폴더가 소리가 아니라 곡마다 타점 글자 파일이 든 폴더")
     a = ap.parse_args(argv)
-    result = measure(a.parts, a.truth, each=a.each)
-    print(report(result))
+    result = measure(a.parts, a.truth, each=a.each, hits=a.hits)
+    print(report(result, hits=a.hits))
     if a.json:
         out = {f"{int(round(t * 1000))}ms": v for t, v in summary(result["counts"]).items()}
         Path(a.json).write_text(json.dumps({**out, "songs": result["songs"], "skipped": result["skipped"], "unknown": result["unknown"]},
