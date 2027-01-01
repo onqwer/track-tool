@@ -25,6 +25,16 @@ class _Tracked:
         return self.inner(frac, desc=desc, **kw)
 
 
+class Step(_Tracked):
+    """한 작업의 한 단계. 무엇을 하는 중인지 앞에 붙여 알린다."""
+
+    def __init__(self, outer, head):
+        self.outer, self.head = outer, head
+
+    def __call__(self, frac, desc=None, **kw):
+        return self.outer(frac, desc=" · ".join(filter(None, (self.head, desc))), **kw)
+
+
 def job(title: str):
     """화면 동작 함수에 붙인다. 다른 작업 안에서 불리면(진행률을 넘겨받으면) 따로 세지 않는다."""
     def deco(fn):
