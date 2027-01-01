@@ -1,6 +1,7 @@
 """음표 분석(실제 Basic Pitch 모델), 유사 샘플 검색·추천(학습 안 된 작은 CLAP 모델로 코드 경로),
 DAWproject 내보내기 구조 점검 테스트.   python tests/test_extras.py"""
 import json
+import os
 import sys
 import atexit
 import shutil
@@ -10,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+
+os.environ["TRACKTOOL_BASIC_CHORDS"] = "1"  # 화음 모델은 test_chord_ai가 본다
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

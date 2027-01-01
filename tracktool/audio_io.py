@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import re
+import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +84,16 @@ def save_audio(audio: np.ndarray, sr: int, path: str | os.PathLike, fmt: str = "
     return path
 
 
+def _move(a, b) -> None:
+    for i in range(20):
+        try:
+            return os.replace(a, b)
+        except PermissionError:  # 백신이나 다른 화면이 잠깐 읽는 중이면 기다린다(1초)
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
 def swap_files(moves: list[tuple]) -> None:
     """(지금 자리, 새 자리) 순서로 옮긴다. 하나라도 실패하면 모두 제자리로 돌린다.
 
@@ -89,11 +101,14 @@ def swap_files(moves: list[tuple]) -> None:
     done = []
     try:
         for a, b in moves:
-            os.replace(a, b)
+            _move(a, b)
             done.append((a, b))
     except BaseException:
         for a, b in reversed(done):
-            os.replace(b, a)
+            try:
+                _move(b, a)
+            except OSError:  # 하나를 못 돌려도 나머지는 돌린다
+                traceback.print_exc()
         raise
 
 

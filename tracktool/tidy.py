@@ -20,6 +20,8 @@ import re
 
 import numpy as np
 
+from .separate import kind as instrument
+
 COPY = re.compile(r"-copy\d+$")
 UNPITCHED = {"drums", "kick", "snare", "hh", "toms", "percussion", "congas", "tambourine", "triangle", "timpani", "wind-chimes"}
 MONO = {"bass", "lead-vocal"}   # 한 번에 한 음만 나는 트랙
@@ -37,6 +39,10 @@ SHRINK = 2.0            # 박을 옮길 때 음 몇 개만큼 0 쪽으로 당길
 LEGATO = (0.45, 1.25)   # 뽑힌 길이/다음 음까지의 틈이 이 안이면 이어 친 음
 FILL = 0.85             # 뽑힌 길이는 보통 실제 길이의 이만큼(음 끝은 일찍 끊겨 잡힌다)
 MINLEN = 0.03           # 한 음씩 트랙에서 이보다 가까이 붙은 두 음은 자르지 않고 셈만 한다(초)
+BEAT_PEN = 3.0          # 16분 마디 안 한 박을 셋잇단으로 바꾸는 벌점(박 하나의 음이 셋잇단 자리에 이만큼 더 잘 맞아야 한다)
+CHORD = 0.10            # 시작이 이 안이고 함께 울리면 한 화음(초). 0.21.0의 음표는 화음의 시작이 0.1초쯤 흩어진다
+DOUBT = 0.5             # 16분 마디 안에서 셋잇단 자리까지가 16분 자리까지의 이 몫보다 가까우면 옮기지 않는다
+TOGETHER = 0.6          # ... 함께 울린다 = 겹친 길이가 짧은 음 길이의 이 몫 이상
 
 
 class _Beats:
@@ -119,10 +125,19 @@ class _Grid:
         last = int(np.floor((max(u.max(), len(beats)) - bar) / self.meter)) + 2 if len(u) else len(beats) // self.meter + 2
         self.nbars = last - self.first
         self.feel = _feels(onsets, self.B, bar, self.meter, self.nbars, self.first) if len(u) else [("16", 2 / 3)] * self.nbars
+        self.beat3: set[int] = set()
+
+    def for_track(self, onsets) -> "_Grid":
+        """같은 박·마디 종류에, 이 트랙이 16분 마디 안에서 셋잇단으로 친 박만 더한 격자."""
+        import copy
+        g = copy.copy(self)
+        g.beat3 = _beat_triplets(np.asarray(onsets, float), self.B, self) if len(onsets) else set()
+        return g
 
     def feel_at(self, u: float) -> tuple[str, float]:
         i = int(np.floor((u - self.bar) / self.meter)) - self.first
-        return self.feel[min(max(i, 0), self.nbars - 1)]
+        fe = self.feel[min(max(i, 0), self.nbars - 1)]
+        return ("3", fe[1]) if fe[0] == "16" and int(np.floor(u)) in self.beat3 else fe
 
     def snap(self, t: float) -> tuple[float, float, float, float]:
         """→ (자리 시각, 자리 박 번호, 어긋남 초, 이웃 자리까지 간격의 절반 초)"""
@@ -148,6 +163,18 @@ class _Grid:
         half = min(abs(float(self.B.time(x)) - tq) for x in nb) / 2
         return tq, q, abs(t - tq), half
 
+    def doubt(self, t: float) -> bool:
+        """16분 마디 안에서 셋잇단 자리에 훨씬 가까운 음: 한 음만으로는 어느 쪽인지 모르니 옮기지 않는다."""
+        u = float(self.B.pos(t))
+        fe, _ = self.feel_at(u)
+        if fe != "16":
+            return False
+        f = u - np.floor(u)
+        d16 = np.abs(f - _places("16", 0)).min()
+        d3 = np.abs(f - _places("3", 0)).min()
+        blen = float(self.B.time(np.floor(u) + 1) - self.B.time(np.floor(u)))
+        return d3 < DOUBT * d16 and d16 * blen > SIGMA
+
     def slots_after(self, q: float, upto: float) -> np.ndarray:
         """박 번호 q 뒤의 자리들(박 번호), upto 박까지."""
         out = []
@@ -158,6 +185,25 @@ class _Grid:
             b += 1
         out = np.array(out)
         return out[(out > q + 1e-6) & (out <= upto + 1e-6)]
+
+
+def _beat_triplets(onsets: np.ndarray, B: _Beats, G) -> set[int]:
+    """16분으로 가린 마디 안에서 셋잇단으로 친 박(박 번호). 박 하나의 음들이 셋잇단 자리에 BEAT_PEN 넘게 더 잘 맞고,
+    박 위가 아닌 음이 둘 이상일 때만."""
+    u = B.pos(onsets)
+    blen = np.interp(np.floor(u), np.arange(-B.k, len(B.t) - B.k - 1), np.diff(B.t))
+    out = set()
+    for b in np.unique(np.floor(u)).astype(int):
+        i = int(np.floor((b + .01 - G.bar) / G.meter)) - G.first
+        if G.feel[min(max(i, 0), G.nbars - 1)][0] != "16":
+            continue
+        m = np.floor(u) == b
+        f, bl = u[m] - b, blen[m]
+        if (np.minimum(f, 1 - f) * bl > SIGMA * 1.5).sum() < 2:
+            continue
+        if _cost(f, bl, "3", 2 / 3) + BEAT_PEN < _cost(f, bl, "16", 2 / 3):
+            out.add(int(b))
+    return out
 
 
 def _sure(d: float, half: float) -> bool:
@@ -181,6 +227,14 @@ def _refine(beats: np.ndarray, G: _Grid, onsets: np.ndarray) -> np.ndarray:
     return beats + num / (den + SHRINK)
 
 
+def _chord(out, raw_s, raw_len, g, i) -> bool:
+    """i가 화음 g에 들어가는가: g의 첫 음에서 CHORD 안에 시작하고, 음높이가 다르며, g의 모든 음과 함께 울린다."""
+    if raw_s[i] - raw_s[g[0]] > CHORD or out[i]["p"] in {out[j]["p"] for j in g}:
+        return False
+    a, e = raw_s[i], raw_s[i] + raw_len[i]
+    return all(min(e, raw_s[j] + raw_len[j]) - max(a, raw_s[j]) >= TOGETHER * min(raw_len[i], raw_len[j]) for j in g)
+
+
 def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength: float = 1.0, mono=MONO, join: bool = True) -> dict:
     """음표 목록을 정리한다. 넘겨받은 목록은 바꾸지 않는다. join이 거짓이면 끊긴 음을 잇지 않는다(이미 소리를 보고 이은 음표, attack.py).
 
@@ -188,14 +242,15 @@ def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength:
        "beats": 음표로 고친 박 시각, "feel": 마디마다 {"bar", "start", "grid": "16"|"3"|"swing", "swing"},
        "stats": {"moved", "left"(확신이 없어 둔 음), "joined", "trimmed", "gathered", "clash"(한 음씩 트랙에서 MINLEN 안에 붙은 두 음, 그대로 둠)}}"""
     strength = min(max(float(strength), 0.0), 1.0)
-    out = [dict(n) for n in notes]
+    out = [dict(n) for n in notes if np.isfinite([n["s"], n["e"]]).all()]  # 시각이 숫자가 아닌 음은 놓을 자리가 없다
+    beats = [b for b in beats if np.isfinite(b)]
     stats = dict(moved=0, left=0, joined=0, trimmed=0, gathered=0, clash=0)
     if strength == 0 or len(beats) < 2 or not out:
         return {"notes": out, "beats": list(beats), "feel": [], "stats": stats}
 
     def kind(tr):
         name = COPY.sub("", tr)
-        return "drum" if name in UNPITCHED else "mono" if name in mono else "poly"
+        return "drum" if instrument(name) in UNPITCHED else "mono" if name in mono else "poly"
 
     b = np.asarray(beats, float)
     on = np.array([n["s"] for n in out])
@@ -234,20 +289,22 @@ def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength:
     for i in keep:
         tracks.setdefault(out[i]["t"], []).append(i)
     placed = {}
+    grids = {tr: (G if kind(tr) == "drum" else G.for_track([raw_s[i] for i in ids])) for tr, ids in tracks.items()}
     for tr, ids in tracks.items():
         ids.sort(key=lambda i: raw_s[i])
+        Gt = grids[tr]
         groups, g = [], [ids[0]]
         for i in ids[1:]:
-            if raw_s[i] - raw_s[g[0]] <= GATHER:
+            if raw_s[i] - raw_s[g[0]] <= GATHER or kind(tr) == "poly" and _chord(out, raw_s, raw_len, g, i):
                 g.append(i)
             else:
                 groups.append(g)
                 g = [i]
         groups.append(g)
         for g in groups:
-            at = float(np.median([raw_s[i] for i in g]))
-            tq, q, d, half = G.snap(at)
-            if not _sure(d, half):
+            at = float(np.median([raw_s[i] for i in g]))   # 흩어진 화음도 가운데. 첫 음 쪽이 낫다면 늦게 잡히는 쪽으로 치우친 것(PC에서 볼 일)
+            tq, q, d, half = Gt.snap(at)
+            if not _sure(d, half) or kind(tr) != "drum" and Gt.doubt(at):
                 stats["left"] += len(g)
                 continue
             if len(g) > 1:
@@ -280,7 +337,7 @@ def tidy_notes(notes: list[dict], beats, bar: int = 0, meter: int = 4, strength:
                     want = gap
             tq = float(G.B.time(q))
             uq_end = float(G.B.pos(tq + want))
-            sl = G.slots_after(q, max(uq_end + 1, q + 1))
+            sl = grids[tr].slots_after(q, max(uq_end + 1, q + 1))
             if not len(sl):
                 out[i]["e"] = round(out[i]["s"] + L, 4)
                 continue

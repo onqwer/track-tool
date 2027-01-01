@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .separate import kind
+
 CEILING = -1.0       # dBTP
 MAX_EQ = 4.0         # 참고 곡 음색으로 옮길 때 한 음역에서 바꾸는 한도(dB) — 안전값
 RELEASE = 0.15       # 리미터가 제 크기로 돌아오는 시간(초)
@@ -119,8 +121,8 @@ def remaster(tracks: dict[str, np.ndarray], sr: int, target: float = -14.0, ref:
     if lufs(before, sr) <= -69:
         raise ValueError("소리가 거의 없어서 리마스터링할 수 없어요.")
     info = {"before": {"lufs": lufs(before, sr), "peak": true_peak(before)}}
-    voice = [k for k in tracks if "vocal" in k]
-    front = [k for k in tracks if k in voice or k in RHYTHM]
+    voice = [k for k in tracks if "vocal" in kind(k)]
+    front = [k for k in tracks if k in voice or kind(k) in RHYTHM]
     tick(0.2, "저음을 정리하는 중")
     f, _, Z = _spec(sum((tracks[k] for k in front), np.zeros_like(before)), sr)
     B = _spec(sum((a for k, a in tracks.items() if k not in front), np.zeros_like(before)), sr)[2]

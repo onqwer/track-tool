@@ -23,10 +23,19 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+`tracktool/fission.py`의 모델 구조는 아래 프로젝트의 코드를 옮긴 것이며 MIT License입니다. 허락 문구는 위와 같습니다.
+
+- Stem Fission — Copyright (c) Meta Platforms, Inc. and affiliates — https://github.com/facebookresearch/stem-fission
+- PupuM2D(소리를 듣는 앞부분의 바탕) — Copyright (c) 2026 PupuM2D contributors — https://github.com/sizigi/PupuM2D
+
 # 따로 받아 쓰는 것 (이 저장소에는 들어 있지 않음)
 
 - MuseScore_General.sf3 (S. Christian Collins 외, MIT) — https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/
+- SheetSage2 (m-a-p, CC BY-NC 4.0, 비상업용, 0.23GB) — https://huggingface.co/m-a-p/SheetSage2 와 그 바탕 모델 MERT-v2-FullSong (m-a-p, CC BY-NC 4.0, 2.53GB) — https://huggingface.co/m-a-p/MERT-v2-FullSong . 화음 찾기(`tracktool/chord_ai.py`). 처음 쓸 때 모델과 그 코드를 `models/sheetsage2`에 받는다
+- Stem Fission v1-Large 가중치 (Meta, MIT, 4.1GB) — https://huggingface.co/facebook/stem-fission . '최고 품질'로 처음 나눌 때 `models`에 받는다
+- torchaudio (BSD-2-Clause) — https://github.com/pytorch/audio
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind
+- Pedalboard (Spotify, GPLv3, 고를 때만) — https://github.com/spotify/pedalboard — `tracktool/pb.py`의 VST3 악기 연주. VST3 악기는 사용자가 따로 받는다
 
 # 배우는 데 쓴 자료 (소리는 이 저장소에 들어 있지 않음)
 

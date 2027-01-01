@@ -9,6 +9,9 @@ FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 # 이름: (음 간격, 조금 불리하게 줄 점수 — 음이 많은 화음이 우연히 이기지 않게)
 SHAPES = {"": ((0, 4, 7), 0.0), "m": ((0, 3, 7), 0.0), "7": ((0, 4, 7, 10), 0.03), "maj7": ((0, 4, 7, 11), 0.03),
           "m7": ((0, 3, 7, 10), 0.03), "dim": ((0, 3, 6), 0.03), "sus4": ((0, 5, 7), 0.04)}
+# 화음 모델(chord_ai.py)만 알아듣는 이름. 아래 find_chords의 틀에는 넣지 않는다
+MORE = {"6": (0, 4, 7, 9), "m6": (0, 3, 7, 9), "m7b5": (0, 3, 6, 10), "dim7": (0, 3, 6, 9), "aug": (0, 4, 8), "sus2": (0, 2, 7), "7sus4": (0, 5, 7, 10)}
+TONES = {k: v[0] for k, v in SHAPES.items()} | MORE
 CHANGE = 0.35      # 화음을 바꿀 때 드는 값. 클수록 덜 바뀐다
 BASS = 0.25        # 베이스 음이 근음과 같을 때 주는 점수
 SR = 22050
@@ -87,6 +90,8 @@ def find_chords(harmony: np.ndarray, bass: np.ndarray | None, beats) -> list[dic
 def bar_offset(chords: list[dict], beats, per_bar: int = 4) -> int:
     """마디 첫 박이 몇 번째 박인지: 화음이 가장 자주 바뀌는 자리로 정한다."""
     beats = np.asarray(beats, dtype=float)
+    if len(beats) < 3:  # 짧은 곡: 화음 모델은 박이 없어도 화음을 내지만 마디를 가릴 근거가 없다
+        return 0
     votes = np.zeros(per_bar)
     for c in chords[1:]:
         votes[int(np.abs(beats - c["start"]).argmin()) % per_bar] += 1
