@@ -829,16 +829,43 @@
       type(n, (n.value.trim() ? n.value.trim() + ", " : "") + fine(exFrom) + "-" + fine(t));
       say((k === "want" ? "뽑을 소리: " : "다른 소리: ") + fine(exFrom) + "-" + fine(t) + " — 아래 '나누기'에서 뽑으세요"); exFrom = null; draw();
     };
-    // 음표 오른쪽 클릭 메뉴. 단추와 같은 동작을 부른다
+    // 오른쪽 클릭 메뉴. 단추와 같은 동작을 부른다
     const menu = $(".tt-menu"), shut = () => { clearTimeout(closing); menu.hidden = true; }; let closing = 0;
-    cv.addEventListener("contextmenu", e => {
-      const h = !adding && !boxing && find(e); if (!h || e.pointerType === "touch") return;
-      e.preventDefault(); if (!picked.has(h.n.id)) { picked.clear(); picked.add(h.n.id); tell(); }
-      const beat = [...picked].every(i => isHit(D.notes[i]));
-      menu.innerHTML = [["note", "듣기"], ["same", "같은 음 모두 고르기"], ["after", "뒤의 음 모두 고르기"], ...(beat ? [] : [["legato", "다음 음까지 늘이기"]]), ...(timed ? [["snap", "박자 맞추기"]] : []), ...([...picked].some(i => D.notes[i].f) ? [["back", "원래 자리로"]] : []), ["erase", "소리 지우기"]]
-        .map(([a, t]) => { const key = SHORTS.find(s => s[2] === does[a] || a === "erase" && s[4] === "Delete"); return `<button role="menuitem" data-a="${a}">${t}${key ? `<small>${key[4]}</small>` : ""}</button>`; }).join("");
+    const openMenu = (e, items) => {  // items: [단추 이름이나 함수, 보일 글]
+      e.preventDefault();
+      menu.replaceChildren(...items.map(([a, t]) => {
+        const b = document.createElement("button"), key = typeof a === "string" && SHORTS.find(s => s[2] === does[a] || a === "erase" && s[4] === "Delete");
+        b.setAttribute("role", "menuitem"); b.append(t); if (key) { const k = document.createElement("small"); k.textContent = key[4]; b.append(k); }
+        if (typeof a === "string") b.dataset.a = a; else b.onclick = a;
+        return b;
+      }));
       clearTimeout(closing); menu.hidden = false; const r = root.getBoundingClientRect(), w = menu.offsetWidth, t = menu.offsetHeight;
       menu.style.left = Math.max(Math.min(e.clientX, innerWidth - w - 4) - r.left, 0) + "px"; menu.style.top = (e.clientY + t > innerHeight - 4 ? e.clientY - t : e.clientY) - r.top + "px"; menu.querySelector("button").focus({ preventScroll: true });
+    };
+    cv.addEventListener("contextmenu", e => {
+      const h = !adding && !boxing && find(e); if (!h || e.pointerType === "touch") return;
+      if (!picked.has(h.n.id)) { picked.clear(); picked.add(h.n.id); tell(); }
+      const beat = [...picked].every(i => isHit(D.notes[i]));
+      openMenu(e, [["note", "듣기"], ["same", "같은 음 모두 고르기"], ["after", "뒤의 음 모두 고르기"], ...(beat ? [] : [["legato", "다음 음까지 늘이기"]]), ...(timed ? [["snap", "박자 맞추기"]] : []), ...([...picked].some(i => D.notes[i].f) ? [["back", "원래 자리로"]] : []), ["erase", "소리 지우기"]]);
+    });
+    // 위쪽 줄의 오른쪽 클릭: 화음 칸, 반복 구간 안, 그 밖의 마디 줄
+    roll.addEventListener("contextmenu", e => {
+      const y = e.clientY - cv.getBoundingClientRect().top, t = (e.clientX - roll.getBoundingClientRect().left + roll.scrollLeft) / px;
+      if (e.defaultPrevented || e.pointerType === "touch" || y < 0 || y >= HEAD || t < 0 || t >= D.seconds || root.classList.contains("tt-busy")) return;
+      const c = y >= 14 && y < 40 && (easy ? D.easy : D.chords).find(c => c.s <= t && t < c.e), m = (D.marks || []).findLastIndex(m => t >= m.s && t < m.s + 60 / px);
+      if (c) {
+        const real = D.chords.filter(x => x.s < c.e - 0.01 && x.e > c.s + 0.01);  // '기본'은 이웃한 화음을 한 칸으로 합쳐 보이기도 한다
+        chord = real.length === 1 ? real[0] : c; showChord(); draw();
+        return openMenu(e, [[() => toFix("[data-root]"), `${c.n} 화음 고치기`], ["cnone", "화음 없음으로"], [() => pickSpan(c.s, c.e), "이 화음 반복해 듣기"]]);
+      }
+      if (loop.on && t >= loop.s && t < loop.e) {
+        const some = where(), to = some ? ` (고른 트랙 ${ids().length}개)` : " (곡 전체)", ok = !some || ids().length;
+        return openMenu(e, [...(ok ? [["pcut", $('[data-a="pcut"]').textContent + to], ["prepeat", "바로 뒤에 한 번 더" + to], ["pcopy", "복사" + to], ["pmove", "오려 두기" + to]] : []), ["span", "이 구간만 내보내기로 정하기"], ["loop", "반복 끄기"]]);
+      }
+      const bars = D.beats.filter((_, i) => ((i - D.bar) % M + M) % M === 0), i = Math.max(bars.findLastIndex(b => b <= t + 0.01), 0);
+      const to = () => { if (loop.on) cycle(false); seek(t); };  // 반복 중에는 구간 밖으로 갈 수 없다
+      openMenu(e, [[() => { to(); if (au.paused) does.play(); }, "여기부터 재생"], ...(bars.length > 1 ? [[() => cycle(true, bars[i], bars[i + 4] || D.seconds), "이 마디부터 네 마디 반복"]] : []),
+        ...(held ? [[() => { to(); does.ppaste(); }, "복사한 구간 여기에 붙이기"]] : []), [() => { to(); does.markadd(); }, "여기에 표시 달기"], ...(m >= 0 ? [[() => { mark = m; does.markdel(); }, `'${D.marks[m].n}' 표시 지우기`]] : [])]);
     });
     menu.addEventListener("click", () => setTimeout(shut)); menu.addEventListener("focusout", e => { if (!menu.hidden && !menu.contains(e.relatedTarget)) closing = setTimeout(shut, 150); });
     menu.addEventListener("keydown", e => { const all = [...menu.children], i = all.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(i + d + all.length) % all.length].focus(); } else if (e.key === "Escape") { shut(); roll.focus({ preventScroll: true }); } });
