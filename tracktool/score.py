@@ -19,7 +19,7 @@ import numpy as np
 
 from . import attack, chord_ai, notes_ai, session
 from .audio_io import load_audio, save_audio, swap_files, tidy, to_stereo
-from .beats import change, find, settle
+from .beats import REVISION, can_listen, change, find, settle
 from .chords import FLAT, SHARP, TONES, SR, bar_offset, chord_name, find_chords
 from .notes import _model, midi_name
 from .owner import Song, fix, gather, judge
@@ -801,12 +801,17 @@ def renew_beats(stems: dict[str, str | os.PathLike], folder: str | os.PathLike) 
     score = load_score(stems, folder)
     if not score or score.get("beats_by") == "BeatThis" or "found" in score or not score.get("beats"):
         return False
+    if score.get("beats_tried") == REVISION or not can_listen():  # 들어도 박을 못 찾은 곡을 열 때마다 다시 듣지 않는다
+        return False
     import librosa
     audio, sr = _all({k: p for k, p in stems.items() if k not in score.get("made", [])})
     if not audio:
         return False
     beats, first, by = find(librosa.resample(sum(audio.values()).mean(0), orig_sr=sr, target_sr=SR))
-    if by != "BeatThis" or len(beats) < 4 or first is None:
+    if by != "BeatThis":  # 메모리가 모자라는 등 이번에만 못 들었을 수 있으니 적지 않는다
+        return False
+    if len(beats) < 4 or first is None:
+        _save(score | {"beats_tried": REVISION}, stems, folder)
         return False
     _save(score | {"beats": [round(b, 3) for b in beats], "bar": first, "meter": 4, "fine": 1, "beats_by": by}, stems, folder)
     return True

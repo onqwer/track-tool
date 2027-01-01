@@ -10,6 +10,7 @@ librosa의 박은 실제 치는 순간보다 약 28ms 늦고 23ms 칸에 묶인�
 from __future__ import annotations
 
 import gc
+import importlib.util
 import os
 
 import numpy as np
@@ -69,6 +70,11 @@ def settle(beats, y: np.ndarray, late: float = LATE) -> np.ndarray:
 
 class BeatsUnavailable(Exception):
     pass
+
+
+def can_listen() -> bool:
+    """박 모델을 불러 볼 만한가. 트랙을 읽기 전에 싸게 물어본다."""
+    return not os.environ.get("TRACKTOOL_BASIC_CHORDS") and not _trouble and importlib.util.find_spec("beat_this") is not None
 
 
 def _load(device: str):

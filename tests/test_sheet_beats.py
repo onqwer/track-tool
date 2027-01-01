@@ -50,9 +50,19 @@ def test_renew():
     old = {"notes": notes, "maybe": [], "peaks": {}, "seconds": 20, "beats": [i * .47 for i in range(40)], "bar": 2, "meter": 4, "chords": [], "easy": [], "tracks": ["bass"], "hits": 1, "ear": S.EAR}
     S._save(dict(old), st, d)
     assert not S.renew_beats(st, d)  # 모델을 못 쓰면 그대로
-    keep = S.find
-    S.find = lambda y: ([0.5 * i for i in range(40)], 1, "BeatThis")
+    keep, read, asked = (S.find, S.can_listen), S._all, []
+    S._all = lambda st: asked.append("읽음") or read(st)
     try:
+        assert not S.renew_beats(st, d) and asked == []  # 모델이 없으면 트랙을 읽지도 않는다
+        S.can_listen = lambda: True
+        S.find = lambda y: ([], None, "기본: 메모리가 모자람")
+        assert not S.renew_beats(st, d) and not S.renew_beats(st, d) and len(asked) == 2  # 잠깐 못 들은 것은 다음에 다시 해 본다
+        S.find = lambda y: ([], None, "BeatThis")
+        assert not S.renew_beats(st, d) and not S.renew_beats(st, d) and len(asked) == 3  # 들었지만 박이 없는 곡은 한 번만
+        s = S.load_score(st, d)
+        assert s["beats"] == old["beats"] and s["bar"] == 2 and s["notes"] == notes
+        S._save(dict(old), st, d)
+        S.find = lambda y: ([0.5 * i for i in range(40)], 1, "BeatThis")
         assert S.renew_beats(st, d)
         s = S.load_score(st, d)
         assert s["beats"][2] == 1.0 and s["bar"] == 1 and s["notes"] == notes
@@ -61,7 +71,7 @@ def test_renew():
         S.edit_beats(st, d, "first", 1.0)
         assert not S.renew_beats(st, d)
     finally:
-        S.find = keep
+        (S.find, S.can_listen), S._all = keep, read
 
 
 def model(notes, **kw):
