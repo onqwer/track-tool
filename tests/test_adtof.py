@@ -132,7 +132,7 @@ def test_hits_in():
 
 
 def test_hh_check():
-    """하이햇 거르기: 하이햇 원자료가 조용한 자리의 하이햇은 버린다. 끄면 남는다. 원자료가 지워졌으면 모두 버린다."""
+    """하이햇 거르기(기본은 끔, 재기용): 켜면 하이햇 원자료가 조용한 자리의 하이햇은 버린다. 끄면 남는다. 무음이라 남기지 않았으면 모두 버린다."""
     parts, times = kit()
     ghost = [0.1, 0.35, 2.6]  # 하이햇이 없는 자리(킥·스네어만 울리거나 아무것도 없는 곳)
     want = {"hh": [float(t) for t in times["hh"]] + ghost, "kick": [0.0]}
@@ -142,13 +142,16 @@ def test_hh_check():
         quiet = dict(parts, hh=np.zeros_like(parts["hh"]))
         quiet["hh"][:] = 0
         d, stems = folder("hh", parts)
+        assert len([n for n in D.hits_in(stems) if n["p"] == 42]) == len(want["hh"])  # 기본: 거르지 않는다
+        os.environ["TRACKTOOL_HH_CHECK"] = "1"
         hh = sorted(n["s"] for n in D.hits_in(stems) if n["p"] == 42)
         assert hh == sorted(round(float(t), 3) for t in times["hh"]), hh  # 정말 친 것은 모두 남고 지어낸 것은 빠진다
-        os.environ["TRACKTOOL_HH_CHECK"] = "0"
+        # PR 43 전에 나눈 작업(raw/hits 폴더가 없음): 들리는 하이햇의 원자료도 지웠으므로 없다고 단정하지 않는다
+        d, stems = folder("hh_old", parts, raw=("kick", "snare", "toms"))
         assert len([n for n in D.hits_in(stems) if n["p"] == 42]) == len(want["hh"])
-        del os.environ["TRACKTOOL_HH_CHECK"]
-        # 하이햇 원자료만 지워진 폴더(분리할 때 너무 작아 고를 수 없던 것): 모두 없는 하이햇
+        # raw/hits 폴더가 있는데 거기에도 하이햇이 없으면 무음이었던 것: 모두 없는 하이햇
         d, stems = folder("hh_gone", parts, raw=("kick", "snare", "toms"))
+        (d / "stems" / "raw" / "hits").mkdir()
         assert not [n for n in D.hits_in(stems) if n["p"] == 42]
         # 원자료가 하나도 없으면 알 길이 없어 거르지 않는다
         d, stems = folder("hh_unknown", parts, raw=())

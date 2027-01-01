@@ -130,7 +130,7 @@ def app_hits(files: list[Path], check: bool) -> dict[str, list[float]]:
     d = files[0].parent
     raw = d if d.name == "raw" else d / "raw"
     fake = {"drums": str(raw.parent / "drums.wav")}
-    parts = {"hh": raw / "hh.flac"} if D._readable(raw / "hh.flac") else {}
+    parts = D._raw(fake, "drums")  # raw와 raw/hits를 앱과 같은 차례로 본다
     src = D._hh_source(fake, "drums", parts)
     hh = src if src is None or src is False else load_sum([src])
     got = D.model_hits(x, SR, None, hh, check=check)
@@ -198,7 +198,7 @@ def main(argv=None):
     ap.add_argument("--from", dest="kind", choices=("mix", "drums"), required=True, help="완성곡 그대로(mix) 또는 앱이 나눈 드럼 트랙(drums)")
     ap.add_argument("--parts", default="drums", help="drums일 때 더해서 넣을 트랙 이름(쉼표로)")
     ap.add_argument("--engine", choices=("app", "package"), default="app", help="app: 앱의 코드(tracktool.adtof, N6), package: ADTOF-pytorch 패키지")
-    ap.add_argument("--hh-check", choices=("on", "off"), default="on", help="app일 때 하이햇 원자료로 없는 하이햇 거르기")
+    ap.add_argument("--hh-check", choices=("on", "off"), default="off", help="app일 때 하이햇 원자료로 없는 하이햇 거르기")
     ap.add_argument("--weights", help="package일 때 다른 .pth 가중치(없으면 패키지에 든 것)")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--thresholds", default="0.22,0.24,0.32,0.22,0.30", help="KD,SD,TT,HH,CY 문턱값(원본 Frame_RNN의 값)")
