@@ -201,7 +201,7 @@ def group(Z: np.ndarray, count: int | None = None, top: int = 8) -> np.ndarray:
     return np.argsort(order)[g]
 
 
-def separate(audio: np.ndarray, sr: int, notes: np.ndarray, role: np.ndarray, device: str = "cpu", steps: int = 150, tick=lambda f: None) -> np.ndarray:
+def separate(audio: np.ndarray, sr: int, notes: np.ndarray, role: np.ndarray, device: str = "cpu", steps: int = 40, tick=lambda f: None) -> np.ndarray:
     """라인마다의 소리 (라인 × 2 × 샘플). 모두 더하면 원래 소리다. 음표로 설명되지 않은 소리는 그 순간 그 높이에서 큰 라인들이 나눠 갖는다."""
     import torch
 
