@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 os.environ["TRACKTOOL_BASIC_CHORDS"] = "1"
+os.environ.setdefault("TRACKTOOL_BASIC_HITS", "1")  # 드럼 타점 모델(ADTOF)은 test_adtof가 본다
 
 from tracktool import app, jobs  # noqa: E402
 from tracktool.audio_io import save_audio  # noqa: E402
