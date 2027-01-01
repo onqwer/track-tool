@@ -153,7 +153,7 @@ def test_triplet_pieces():
     import subprocess
     if shutil.which("node"):
         pairs = [(a, n) for a in range(96) for n in range(1, 97)]
-        out = subprocess.run(["node", "-e", code + f";console.log(JSON.stringify({json.dumps(pairs)}.map(([a, n]) => splitAt(a, n).map(v => v[0]))))"], capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["node", "-"], input=code + f";console.log(JSON.stringify({json.dumps(pairs)}.map(([a, n]) => splitAt(a, n).map(v => v[0]))))", encoding="utf-8", capture_output=True, check=True).stdout
         assert json.loads(out) == [[v[0] for v in N.split_at(a, n)] for a, n in pairs]
 
 
