@@ -145,7 +145,7 @@ def dress(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[dic
             continue
         spots = []
         for i in ids:
-            a = max(int(notes[i]["s"] * sr) - ahead, 0)
+            a = max(int(drums._at(notes[i]) * sr) - ahead, 0)
             look = drums._wave(raw, a, ahead + body, runs) if raw and not notes[i].get("w") else part[:, a:a + ahead + body]
             a += _rise(look, sr)
             spots.append((a, float(np.sqrt((part[:, a:a + body] ** 2).mean())) / size if a < part.shape[1] else 0.0))

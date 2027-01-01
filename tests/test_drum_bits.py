@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_split_plan import S, app, song  # noqa: E402  가짜 모델로 나눈 곡과 임시 작업 폴더를 함께 쓴다
@@ -59,12 +60,36 @@ def test_hits():
     st = {k: str(save_audio(x, 44100, d / "stems" / f"{k}.wav", "float")) for k, x in
           (("drums-1", a), ("drums-2", b), ("other-ai-drums", a + b), ("other-ai-drums-copy1", b), ("bass", a * 0))}
     got = _ears(lambda: drums.hits_in(st))
-    of = lambda t, p: [n["s"] for n in got if n["t"] == t and n["p"] == p]  # noqa: E731
+    of = lambda t, p: [round(n["s"] - n.get("late", 0), 3) for n in got if n["t"] == t and n["p"] == p]  # noqa: E731
     assert of("drums-1", 36) == KICK and not of("drums-1", 42) and of("drums-2", 42) == HAT and not of("drums-2", 36)
     assert of("other-ai-drums", 36) == KICK and of("other-ai-drums", 42) == HAT and of("other-ai-drums-copy1", 42) == HAT
     # 따로 꺼낸 킥은 드럼에서 나눈 조각에는 없고, 다른 트랙 속에서 나온 드럼에는 있을 수 있다
     got = _ears(lambda: drums.hits_in(st | {"kick": st["drums-1"]}))
     assert not of("drums-1", 36) and of("other-ai-drums", 36) == KICK
+
+
+def test_late():
+    """적는 시각은 늦추되, 지우거나 옮길 때 떼는 소리는 늦추지 않은 때와 샘플까지 같다."""
+    a, b = _kit()
+    d = Path(tempfile.mkdtemp())
+    for k, x in (("kick", a), ("hh", b)):
+        (d / "stems" / "raw").mkdir(parents=True, exist_ok=True)
+        sf.write(d / "stems" / "raw" / f"{k}.flac", (x * drums.RAW_GAIN).T, 44100, subtype="PCM_24")
+    st, x = {"drums": str(save_audio(a + b, 44100, d / "stems" / "drums.wav", "float"))}, a + b
+    new = _ears(lambda: drums.hits_in(st))
+    late = drums.LATE
+    drums.LATE = {}
+    try:
+        old = _ears(lambda: drums.hits_in(st))
+    finally:
+        drums.LATE = late
+    assert all("late" not in n for n in old) and [n["s"] for n in new if n["p"] == 36] == [round(s + .005, 4) for s in KICK]
+    assert [n["s"] for n in new if n["p"] == 42] == [round(s + .0095, 4) for s in HAT]
+    for i in (3, 20):
+        gone = [drums.edit_hits(st, d, "drums", x, 44100, [dict(n) for n in ns], {i: None}) for ns in (new, old)]
+        assert np.array_equal(*gone) and not np.array_equal(gone[0], x)
+        moved = [drums.edit_hits(st, d, "drums", x, 44100, [dict(n) for n in ns], {i: {**ns[i], "s": ns[i]["s"] + .25}}) for ns in (new, old)]
+        assert np.abs(moved[0] - moved[1]).max() < 1e-6
 
 
 def test_song():
@@ -76,10 +101,10 @@ def test_song():
     bits = [k for k in st["stems"] if k.startswith("drums-")]
     s = _ears(lambda: S.build_score(st["stems"], d))
     mine = [n for n in s["notes"] if n["t"] in bits]
-    assert len(bits) == 2 and {n["p"] for n in mine} == {36, 42} and {n["s"] for n in mine} == {*KICK, *HAT}, mine[:5]
+    assert len(bits) == 2 and {n["p"] for n in mine} == {36, 42} and {round(n["s"] - n["late"], 3) for n in mine} == {*KICK, *HAT}, mine[:5]
     assert S.old_ear(st["stems"], d) == ""
     # 타격 하나 지우기: 그 자리의 소리가 작아지고 다른 자리는 그대로
-    n = next(n for n in mine if n["s"] == KICK[3])
+    n = next(n for n in mine if n["s"] == round(KICK[3] + .005, 4))
     i, was = s["notes"].index(n), load_audio(st["stems"][n["t"]])[0]
     out = app.do_note_cmd(st, json.dumps({"op": "erase", "dir": d.name, "rev": score_rev(d), "ids": [i]}))
     now = load_audio(st["stems"][n["t"]])[0]

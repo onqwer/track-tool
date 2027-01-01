@@ -144,7 +144,7 @@ def test_hh_check():
         d, stems = folder("hh", parts)
         assert len([n for n in D.hits_in(stems) if n["p"] == 42]) == len(want["hh"])  # 기본: 거르지 않는다
         os.environ["TRACKTOOL_HH_CHECK"] = "1"
-        hh = sorted(n["s"] for n in D.hits_in(stems) if n["p"] == 42)
+        hh = sorted(round(n["s"] - n["late"], 3) for n in D.hits_in(stems) if n["p"] == 42)
         assert hh == sorted(round(float(t), 3) for t in times["hh"]), hh  # 정말 친 것은 모두 남고 지어낸 것은 빠진다
         # PR 43 전에 나눈 작업(raw/hits 폴더가 없음): 들리는 하이햇의 원자료도 지웠으므로 없다고 단정하지 않는다
         d, stems = folder("hh_old", parts, raw=("kick", "snare", "toms"))

@@ -23,6 +23,9 @@ PITCH = {"kick": 36, "snare": 38, "hh": 42, "toms": 45}  # 표준 MIDI 드럼 �
 CYMBAL = 49  # 심벌(크래시 1). ADTOF는 크래시와 라이드를 가르지 못해 모두 이 번호로 낸다
 PART = {v: k for k, v in PITCH.items()} | {CYMBAL: "cymbal"}
 NAMES = {36: "킥", 38: "스네어", 42: "하이햇", 45: "탐", CYMBAL: "심벌"}
+# ADTOF는 친 때보다 이르게 낸다. 시작을 샘플까지 아는 합성 드럼에서 잰 만큼 늦춰 적는다(초). 탐과 심벌은 재지 않아 그대로 둔다.
+# IDMT-SMT-Drums 95곡에서 한 번 확인: 20ms 전체 F1 88.3 → 89.4(95% +0.1 ~ +2.0), 50ms는 그대로(tests/measure_drum_late.py)
+LATE = {"kick": 0.005, "snare": 0.009, "hh": 0.0095}
 HOP, RISE, QUIET, GAP = 256, 0.1, 14.0, 0.05
 
 
@@ -166,13 +169,15 @@ def model_hits(x: np.ndarray, sr: int, parts: dict[str, np.ndarray] | None = Non
     return out
 
 
-def _to_notes(track: str, hits: dict[str, list[tuple[float, float]]]) -> list[dict]:
+def _to_notes(track: str, hits: dict[str, list[tuple[float, float]]], late: dict[str, float] | None = None) -> list[dict]:
+    """late: 갈래마다 늦춰 적을 시간(초). 소리를 떼는 자리는 늦추지 않으므로(_place) 늦춘 만큼을 음표에 함께 적는다."""
     notes = []
     for k, got in hits.items():
-        p = PITCH.get(k, CYMBAL)
+        p, d = PITCH.get(k, CYMBAL), (late or {}).get(k, 0)
+        got = [(round(s + d, 4), v) for s, v in got] if d else got
         for i, (s, v) in enumerate(got):
             e = min(s + 0.12, got[i + 1][0]) if i + 1 < len(got) else s + 0.12
-            notes.append({"t": track, "s": s, "e": round(max(e, s + 0.03), 3), "p": p, "v": v})
+            notes.append({"t": track, "s": s, "e": round(max(e, s + 0.03), 3), "p": p, "v": v, **({"late": d} if d else {})})
     return notes
 
 
@@ -196,7 +201,7 @@ def hits_in(stems, score: dict | None = None, why: list | None = None) -> list[d
                 src = _hh_source(stems, track, parts) if COPY.sub("", track) == "drums" else None
                 hh = src if src is None or src is False else raws["hh"] if src == parts.get("hh") else _mono(src, runs)[0]
                 want = [k for k in adtof.NAMES if "-ai-drums" in track or k not in stems]  # 따로 꺼낸 갈래는 드럼 트랙에 없다. 다른 트랙 속에서 나온 드럼에는 있을 수 있다
-                notes += _to_notes(track, model_hits(x, sr, raws, hh, want=want))
+                notes += _to_notes(track, model_hits(x, sr, raws, hh, want=want), LATE)
                 continue
             except adtof.Unavailable as e:
                 if why is not None and str(e) not in why:
@@ -227,8 +232,13 @@ BRIGHT = 4000.0  # 하이햇을 묶을 때 보는 가장 낮은 주파수
 SAME, FEW, KINDS = 0.5, 3, 3  # 이만큼 닮으면 같은 소리, 본을 만들 최소 타격 수, 한 종류를 나누는 최대 수
 
 
+def _at(note: dict) -> float:
+    """모델이 들은 시각. 적은 시각은 여기서 LATE만큼 늦춘 것이다. 늦춘 데서 떼면 타격의 첫머리가 남는다(스네어의 나쁜 10%가 0.7 → 5.1dB)."""
+    return note["s"] - note.get("late", 0)
+
+
 def _place(note: dict, sr: int) -> int:
-    return int(round(note["s"] * sr)) - int(LEAD * sr)
+    return int(round(_at(note) * sr)) - int(LEAD * sr)
 
 
 def _paste(out: np.ndarray, part: np.ndarray, at: int, gain: float = 1.0) -> None:
@@ -390,7 +400,7 @@ def _explain(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[
     for n in notes:
         if n["t"] == track and n.get("w"):
             _paste(base, _clip(folder, n["w"]), _place(n, sr), -1)
-    mine = [(i, n["s"], n["p"]) for i, n in enumerate(notes) if n["t"] == track and not n.get("w")]
+    mine = [(i, _at(n), n["p"]) for i, n in enumerate(notes) if n["t"] == track and not n.get("w")]
     key = hashlib.sha1(np.ascontiguousarray(audio[:, ::7]).tobytes() + repr(mine).encode()).hexdigest()
     if key not in _shapes:
         size = audio.shape[1]
@@ -409,8 +419,8 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
     if note.get("w"):
         return _clip(folder, note["w"])
     lo, own = _place(note, sr), PART.get(note["p"])
-    later = [n["s"] for n in notes if n["t"] == track and n["p"] == note["p"] and n["s"] > note["s"] + 0.02 and not n.get("w")]
-    end = min([note["s"] + RING.get(own, 1.0), *(s - LEAD for s in later), audio.shape[1] / sr])
+    later = [_at(n) for n in notes if n["t"] == track and n["p"] == note["p"] and _at(n) > _at(note) + 0.02 and not n.get("w")]
+    end = min([_at(note) + RING.get(own, 1.0), *(s - LEAD for s in later), audio.shape[1] / sr])
     size = max(int(end * sr) - lo, int(0.03 * sr))
     a, b = lo - 2 * NFFT, lo + size + 2 * NFFT  # 가장자리가 흐려지지 않게 넉넉히 본다
     cut = lambda x: np.pad(x[:, max(a, 0):max(min(b, x.shape[1]), 0)], ((0, 0), (max(-a, 0), max(b - x.shape[1], 0))))  # noqa: E731
@@ -424,7 +434,7 @@ def lift(stems, folder, track: str, audio: np.ndarray, sr: int, note: dict, note
             wave_ = np.zeros_like(y)
             _paste(wave_, T[:, :m], at - a, g)
             rest = 1 - max(fit["alike"][index], 0) ** 2  # 본이 이미 설명한 만큼은 나머지에서 더 가져오지 않는다
-            if own == "hh" and any(n["t"] == track and n["p"] != note["p"] and abs(n["s"] - note["s"]) < 0.04 for n in notes):
+            if own == "hh" and any(n["t"] == track and n["p"] != note["p"] and abs(_at(n) - _at(note)) < 0.04 for n in notes):
                 rest = 0.0  # 훨씬 큰 킥·스네어와 겹친 때 남은 소리는 거의 그쪽 것이다
         if len(parts) > 1:
             F = lambda x: librosa.stft(x, n_fft=NFFT, hop_length=STEP)  # noqa: E731
@@ -450,7 +460,7 @@ def stuck(stems, folder, track: str, note: dict, sr: int) -> bool:
     """늘이거나 줄인 구간의 타격이라 원자료로 되짚어 떼어 낼 수 없다."""
     from .arrange import part_of
     runs = _runs(folder, track)
-    return bool(runs) and not note.get("w") and _raw(stems, track).get(PART.get(note["p"])) != Path(stems[track]) and part_of(runs, int(note["s"] * sr), 1)[0][0] is None
+    return bool(runs) and not note.get("w") and _raw(stems, track).get(PART.get(note["p"])) != Path(stems[track]) and part_of(runs, int(_at(note) * sr), 1)[0][0] is None
 
 
 def edit_hits(stems, folder, track: str, audio: np.ndarray, sr: int, notes: list[dict], new: dict[int, dict | None]) -> np.ndarray:
