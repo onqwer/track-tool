@@ -7,6 +7,14 @@
 
 ---
 
+## 2027-01-01 15:40 KST · N8 악기 이름 재기 → PR #62 (cloud/n8-instrument-score)
+- 새 파일만: `tests/measure_instrument.py`, `tests/test_measure_instrument.py`(6개 통과, test.bat엔 안 넣음). 앱 코드 안 고침.
+- 앱의 트랙 이름 = 분리 모델 소리 이름 그대로(STEM_KO 키), 따로 듣고 이름을 바꾸는 단계는 없다. AST 악기 추정은 보여 주기만 해서 안 잰다.
+- 맞음: 정답 트랙을 가장 많이 담은 앱 트랙의 이름이 정답 갈래(GM 번호 8개 묶음 기준 13갈래, 표는 PR 본문)에 맞으면. 엄격/너그러움(묶음 이름 인정) 둘 다, other면 '이름 없음'. 0.2% 미만 정답 트랙은 뺌. SHA-256 차례로 calib/check 반씩.
+- PC가 할 일: BabySlakh 20곡을 앱으로 나누고(작업 폴더 이름에 TrackNNNNN을 넣으면 바로 이어짐, 없으면 원곡 소리로 이음) `--half calib`로 잰 뒤 숫자를 적어 주기. check 반은 표를 정한 뒤 한 번만.
+- 공개 모델(글로만): AST(AudioSet mAP 0.459, 앱이 이미 씀), PANNs Cnn14(CC BY 4.0, 327MB, mAP 0.431), Essentia mtg_jamendo_instrument(CC BY-NC-SA, 40갈래, ROC-AUC 0.78). YourMT3+는 Slakh로 배워 점수가 부풀려짐.
+- 다음: 지시서의 일을 다 했으니 새 지시를 기다리며 main 점검과 레퍼런스 조사.
+
 ## 2027-01-01 15:10 KST · N7 작은 드럼 → PR #61 (cloud/n7-quiet-drums, a38d5f6)
 - 규칙: 드럼 원자료가 원곡의 0.2%(MIN_LISTED) 이상이고, ADTOF가 곡의 5%(MIN_ACTIVE, 0.1초 칸) 이상에서 타점을 찾으면 드럼 트랙을 둔다. 먼저 타점 없이 고르고 드럼이 빠졌을 때만 ADTOF를 한 번 돌린다. ADTOF를 못 쓰면 베이스와 같은 규칙(시간 5%, 에너지 1%). 트랙 수 한도를 지키고, 넘치면 베이스·드럼이 아닌 마지막 트랙을 뺀다. 합은 그대로 원곡.
 - 추적 명령: `python tests/why_stems.py output [--no-adtof] [--tsv]` → 곡마다 드럼 몫·들리는 시간·타점 비율·걸린 조건(목록/시간/에너지/겹침/한도)·예전과 새 판단. 읽기만 한다.
