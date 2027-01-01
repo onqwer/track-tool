@@ -7,6 +7,13 @@
 
 ---
 
+## 2027-01-01 18:40 KST · U1 곡 열기 화면 → PR #64 (cloud/u1-open, 5f5f5fe)
+- 시안 02대로: 끌어 놓기·링크, 나누는 방법 카드 3장(잰 시간만: 빠르게 2분 27초, 꼼꼼히 9분 22초, 최고 품질 곡 길이의 약 9배), 트랙으로 나누기, 최근 작업 목록(줄 누르면 고름, 두 번·⋯ 열기로 열기, ⋯ 지우기는 같은 확인 창·휴지통, 찾기 칸).
+- 지켜 둔 것: 여러 작업 지우기(접힌 칸), 나누는 중 잠금, 링크로 받기, 트랙 파일로 시작, 연산 장치. 분리·노트·편집기 동작, score.js는 안 건드림. app.py는 곡 열기 탭 부분과 그 연결 3곳만.
+- 여섯 모습에서 넘침 0, 작은 단추 0(⋯ 메뉴 연 상태 포함). 그림 12장은 비공개 페이지 https://claude.ai/artifact/Gix6jVP9MESG5bND4UG595 (사용자만 열 수 있음) 와 /mnt/project-files/track-tool-ui/u1/.
+- 시험: 새 tests/test_open_screen.py(브라우저 시험은 playwright 있으면 돎, 없으면 건너뜀). 기존 test_delete·test_qa_* 통과, test_app 3개·test_open_ready는 main과 같은 환경 탓 실패.
+- 지시대로 이 화면 하나에서 멈춤. 다음 화면 차례를 기다림.
+
 ## 2027-01-01 16:35 KST · 레퍼런스 조사 현황 (PR 없음)
 - 13~28단계는 단계마다 레퍼런스 문서가 있다(refs-plan13-28, stage15-21, 16-19-20-27, 17-22-24, 23-14, 25-26, logic-gaps-2, M7-M10, UI 부품, J17).
 - 14단계의 남은 '일부' 기능(J03 드럼 나누기, J06 화음 악기 음표, J07 노래 음표, I34 곡 구성)을 다시 찾아보니 후보가 이미 모두 적혀 있다: LarsNet·DrumSep(E6·G2), MuScriptor(MUSIC_KNOWLEDGE), GAME·SingMelody·SongFormer(M7-M10). 새로 더할 것은 없다.
