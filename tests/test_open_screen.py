@@ -121,12 +121,27 @@ def test_in_browser():
                 print(f"건너뜀: 크로미엄을 띄우지 못함 ({str(e)[:80]})")
                 return
             bad = {}
+            # 목록이 뜨자마자 고른 곡이 '열기'로 정말 간다. 목록을 두 번 그리면 화면에는 고른 줄이 남는데 서버에는 가장 최근 곡이 간다
+            pg, sent = b.new_page(), []
+            pg.add_init_script("""const t = setInterval(() => { const r = document.querySelector('#tt-joblist .tt-jrow:nth-child(3) .tt-jtext');
+                if (r) { r.click(); if (r.closest('.tt-jrow').classList.contains('tt-on')) { clearInterval(t); window.chose = 1; } } }, 10);""")
+            pg.goto(url)
+            pg.wait_for_function("window.chose", timeout=60000)
+            pg.wait_for_timeout(2500)
+            pg.route("**/queue/join*", lambda r: (sent.append(r.request.post_data_json["data"]), r.abort()))
+            pg.click("#tt-reopen")
+            pg.wait_for_timeout(500)
+            assert any(x and x[0] == JOBS[2][0] for x in sent), sent
+            pg.close()
             for name, w, h, mn in VIEWS:
                 ctx = b.new_context(viewport={"width": w, "height": h}, has_touch=bool(mn), locale="ko-KR", color_scheme="dark")
                 pg = ctx.new_page()
+                # 목록을 읽기 전에도 '나눈 곡이 없다'고 잘못 말하지 않는다
+                pg.add_init_script("window.wrong = 0; new MutationObserver(() => { if (document.querySelector('#tt-joblist .tt-jnone')) window.wrong++; }).observe(document, {childList: true, subtree: true});")
                 pg.goto(url)
                 pg.wait_for_selector("#tt-joblist .tt-jrow", timeout=60000)
                 pg.wait_for_timeout(500)
+                assert pg.evaluate("window.wrong") == 0, name
                 got = pg.evaluate(CHECK, mn)
                 if shots:
                     Path(shots).mkdir(parents=True, exist_ok=True)

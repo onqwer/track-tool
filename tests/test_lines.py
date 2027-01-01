@@ -98,6 +98,48 @@ def test_cut_without_score():
     assert not (Path(st["dir"]) / "stems" / "synth.wav").exists()
 
 
+def test_which_pieces_are_drums():
+    """나눈 조각의 번호·성부 꼬리는 떼고, AI가 안에서 꺼낸 악기(-ai-이름)는 그 악기로 본다."""
+    for name in ("drums", "kick-1", "snare-low", "drums-1-2", "drums-rest", "other-ai-drums", "other-ai-drums-1", "vocals-ai-percussion", "drums-copy1", "drums-1-copy1"):
+        assert app._beaten(name), name
+    for name in ("synth", "synth-1", "other", "other-rest", "drums-ai-piano", "drums-ai-piano-1", "bass-low"):
+        assert not app._beaten(name), name
+
+
+def test_drums_have_no_lines():
+    """드럼에는 음높이가 없으니 선율·높낮이로 나누지 않고, 쓸 수 있는 방법을 말한다. 아무것도 바뀌지 않는다."""
+    st, y, notes = song("lines_d", scored=False)
+    drum = Path(st["stems"]["synth"]).with_name("drums.wav")
+    Path(st["stems"]["synth"]).rename(drum)
+    st["stems"] = {"drums": str(drum), "bass": st["stems"]["bass"]}
+    real, lines.listen = lines.listen, lambda path: [n[:3] for n in notes]
+    try:
+        for way in (app.CUT_WAYS[1], app.CUT_WAYS[4]):
+            try:
+                app.do_cut(st, app._label("drums", app._names(st)), way)
+                raise AssertionError("나뉘면 안 됨")
+            except app.gr.Error as e:
+                assert "드럼" in str(e) and app.CUT_WAYS[0] in str(e), e
+            assert list(st["stems"]) == ["drums", "bass"] and drum.is_file()
+        # 권한 방법은 드럼에서 정말 되고, 나눈 조각도 드럼이다
+        rng, x = np.random.default_rng(0), np.zeros((2, 44100 * 8), np.float32)
+        for i in range(16):
+            at, t = i * 22050, np.arange(8000) / 44100
+            x[:, at:at + 8000] += (.5 * np.sin(2 * np.pi * 55 * t) * np.exp(-25 * t)).astype("f4") * np.array([[1], [.2]], "f4")
+            x[:, at + 11025:at + 19025] += (.3 * np.diff(rng.normal(size=8001)) * np.exp(-60 * t)).astype("f4") * np.array([[.2], [1]], "f4")
+        save_audio(x, 44100, drum, "float")
+        out = app.do_cut(st, app._label("drums", app._names(st)), app.CUT_WAYS[0], 2)[0]
+        bits = [k for k in out["stems"] if k.startswith("drums-")]
+        assert len(bits) == 2 and np.abs(sum(load_audio(out["stems"][k])[0] for k in bits) - x).max() < 1e-4, out["stems"]
+        try:
+            app.do_cut(out, app._label(bits[0], app._names(out)), app.CUT_WAYS[4])
+            raise AssertionError("조각도 나뉘면 안 됨")
+        except app.gr.Error as e:
+            assert "드럼" in str(e), e
+    finally:
+        lines.listen = real
+
+
 def test_nothing_to_split():
     """선율이 하나뿐이거나 음이 적으면 아무것도 바꾸지 않고 이유를 말한다."""
     st, y, notes = song("lines_c")

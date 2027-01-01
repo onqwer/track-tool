@@ -1136,6 +1136,11 @@ def do_cut_way(way):
     return CUT_HELP[way], gr.update(visible=way == CUT_WAYS[0]), gr.update(visible=way == CUT_WAYS[2])
 
 
+def _beaten(name: str) -> bool:
+    """드럼·타악기인가. 나눈 조각(drums-1)도 본다. AI가 안에서 꺼낸 것은 그 악기를 따른다(other-ai-drums는 드럼, drums-ai-piano는 아님)"""
+    return is_drum(re.sub(r"(-(\d+|pick|rest|" + "|".join(ROLE_KO) + "))+$", "", COPY.sub("", name)))
+
+
 @job("트랙 더 나누기")
 @alone
 def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress()):
@@ -1147,6 +1152,8 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         raise gr.Error("나눌 트랙을 골라 주세요.")
     if name in _made(state):
         raise gr.Error("새 악기 트랙은 음표로 연주하는 트랙이라 나눌 소리가 없어요.")
+    if _beaten(name) and way in (CUT_WAYS[1], CUT_WAYS[4]):
+        raise gr.Error(f"드럼과 타악기에는 음높이가 없어 이 방법으로 나눌 수 없어요. '{CUT_WAYS[0]}'나 '{CUT_WAYS[2]}'로 나눠 보세요.")
     pieces = {CUT_WAYS[0]: int(count), CUT_WAYS[1]: len(ROLE_KO), CUT_WAYS[3]: 2}.get(way, 2)
     if len(state["stems"]) - 1 + pieces > MAX_TRACKS:
         raise gr.Error(f"트랙은 모두 {MAX_TRACKS}개까지예요. 겹 수를 줄이거나 조각을 먼저 합쳐 주세요.")
@@ -1331,6 +1338,12 @@ def do_job_list(picked=None):
     jobs = recent_jobs()
     picked = picked if picked in jobs else (jobs[0] if jobs else "")
     return _job_list_html(jobs, picked), picked
+
+
+def do_first_list():
+    """페이지를 열 때 → [끝난 작업 수, 최근 작업, 목록]. 목록은 recent가 바뀌면서 한 번만 그려진다. 두 번 그리면 그사이 고른 줄이
+    화면에는 남고 서버에는 가장 최근 곡으로 적혀 '열기'가 다른 곡을 연다. 나눈 곡이 없으면 recent가 바뀌지 않으므로 여기서 적는다."""
+    return finished(), do_recent(), gr.skip() if recent_jobs(1) else _job_list_html([], None)
 
 
 def do_ask_delete_one(ask):
@@ -1948,7 +1961,7 @@ def build() -> gr.Blocks:
                                 + ("" if has_model() else " **누르면 먼저 분리 모델 1.4GB를 인터넷에서 받습니다(처음 한 번).**")
                                 + ("" if has_weights() else " 최고 품질을 처음 고르면 모델 4.1GB를 더 받습니다."), elem_classes="tt-small")
                     sep_btn = gr.Button("트랙으로 나누기", variant="primary", scale=0, min_width=200)
-                jobs_html = gr.HTML(_job_list_html([], None), elem_id="tt-joblist")
+                jobs_html = gr.HTML('<p class="tt-small">최근 작업을 읽는 중…</p>', elem_id="tt-joblist")  # 아래 demo.load가 채운다
                 job_pick = gr.Textbox("", show_label=False, elem_id="tt-job-pick", container=False)
                 job_del = gr.Textbox("", show_label=False, elem_id="tt-job-del", container=False)
                 recent = gr.Dropdown([], label="최근 작업", elem_id="tt-recent")
@@ -2161,6 +2174,7 @@ def build() -> gr.Blocks:
             do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box)
         chat_cancel.click(do_chat_cancel, [chat], [chat, chat_pending, chat_apply, chat_cancel])
         demo.load(do_ai_status, None, chat_status)
+        demo.load(do_first_list, None, [job_seen, recent, jobs_html], show_progress="hidden")
         # 3. 추가 기능
         gr.on([demo.load, tabs.change], do_gen_status, None, [gen_status, gen_box], show_progress="hidden")
         gen_btn.click(do_generate, gen_fields, [gen_audio, gen_info])
