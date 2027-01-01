@@ -20,7 +20,7 @@
 - 그 트랙의 이름이 정답의 갈래에 맞으면 맞음. 'other'에 들었으면 이름이 없는 것이라 틀림(이름 없음).
 - 엄격: 이름이 정확히 한 갈래를 가리킬 때만 맞음. 너그러움: 묶음 이름(keys → 피아노·오르간·신스·건반 타악기)도 그 안의 갈래면 맞음.
 - 원곡 에너지의 0.2%(plan.MIN_LISTED, 앱이 직접 고를 수 있게 남기는 문턱) 미만인 정답 트랙은 '작아서 뺌'으로 따로 센다.
-- audio_rendered가 false인 트랙은 소리가 없어 뺀다."""
+- 소리 파일이 없는 트랙은 뺀다. metadata의 audio_rendered는 믿지 않는다: 공개된 BabySlakh 16k는 소리가 있는 트랙까지 226개 모두 false로 적혀 있다(2027-01-02 확인)."""
 from __future__ import annotations
 
 import argparse
@@ -205,7 +205,7 @@ def score_song(song: Path, job: Path) -> list[dict]:
         row = {"곡": song.name, "트랙": sid, "정답": m.get("midi_program_name") or m.get("inst_class"), "inst_class": m.get("inst_class"),
                "갈래": gm_family(m.get("program_num", 0), bool(m.get("is_drum")))}
         path = _find(song / "stems", sid)
-        if m.get("audio_rendered") is False or path is None:
+        if path is None:
             rows.append(row | {"판정": "소리 없음"})
             continue
         x = _mono(path)

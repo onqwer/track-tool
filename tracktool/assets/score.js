@@ -56,13 +56,14 @@
       <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="note" title="고른 음을 다시 들어 봅니다">♪ 듣기</button><select data-hear aria-label="음표를 누를 때 들을 소리"><option value="track">누르면: 트랙 소리</option><option value="tone">누르면: 그 음만 (맑은 소리)</option><option value="off">누르면: 소리 없음</option></select><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="soft" title="고른 음 가운데 가운데 세기의 6할보다 여린 음만 남깁니다. 하나만 골랐으면 그 트랙 전체에서 찾습니다">여린 음만</button><button data-a="clear">선택 풀기</button>
         <span class="tt-act"><select aria-label="옮길 트랙"></select><button data-a="move" class="tt-go">옮기기</button><button data-a="back">원래 자리로</button><button
         data-a="erase">소리 지우기</button></span>
-        <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
-        <span>위치 <button data-a="left" aria-label="앞으로 조금">◀</button><button data-a="right" aria-label="뒤로 조금">▶</button></span>
-        <span>길이 <button data-a="shorter" aria-label="짧게">−</button><button data-a="longer" aria-label="길게">＋</button><button data-a="legato" title="다음 음이 시작할 때까지로 길이를 맞춥니다. 빈틈은 잇고 겹침은 줄여요">다음 음까지</button></span>
-        <span>세기 <button data-a="softer" aria-label="작게">−</button><button data-a="louder" aria-label="크게">＋</button></span>
+        <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><input type="text" data-val="p" aria-label="높이 값" title="음이름(C4, F#3, Bb2)이나 번호(0~127)를 적고 Enter" autocomplete="off" spellcheck="false"><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
+        <span>위치 <button data-a="left" aria-label="앞으로 조금">◀</button><input type="text" data-val="s" aria-label="위치 값" title="" autocomplete="off" spellcheck="false"><button data-a="right" aria-label="뒤로 조금">▶</button></span>
+        <span>길이 <button data-a="shorter" aria-label="짧게">−</button><input type="text" data-val="d" aria-label="길이 값" title="" autocomplete="off" spellcheck="false"><small class="tt-unit"></small><button data-a="longer" aria-label="길게">＋</button><button data-a="legato" title="다음 음이 시작할 때까지로 길이를 맞춥니다. 빈틈은 잇고 겹침은 줄여요">다음 음까지</button></span>
+        <span>세기 <button data-a="softer" aria-label="작게">−</button><input type="text" data-val="v" aria-label="세기 값" title="6~127을 적고 Enter" autocomplete="off" spellcheck="false"><button data-a="louder" aria-label="크게">＋</button></span>
         <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option><option value="2s">8분 스윙</option><option value="4s">16분 스윙</option></select><select data-pull aria-label="맞추는 세기" title="100%는 박자에 딱 맞추고, 낮출수록 연주의 느낌이 남습니다"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option><option value="0.25">25%</option></select><button data-a="snap">박자 맞추기</button></span>
         <span class="tt-live">노래 음정 <button data-a="tfit" title="음마다 가장 가까운 반음에 맞춥니다. 떨림은 그대로 둡니다">반음에 맞추기</button><button data-a="tdown" aria-label="10센트 내리기">−10</button><button data-a="tup" aria-label="10센트 올리기">＋10</button><button data-a="tflat" title="음 안에서 높이가 흔들리는 폭을 절반으로">떨림 줄이기</button></span>
         <span class="tt-live"><button data-a="flex" title="음을 떼어 내지 않고 앞뒤 소리를 늘이거나 줄여 박자에 맞춥니다. 노래처럼 이어지는 소리에 좋아요">늘여서 박자 맞추기</button></span></div></div>
+      <div class="tt-menu" role="menu" hidden></div>
       <audio preload="none"></audio>`;
     const small = root.clientWidth < 600, M = D.meter || 4;  // 한 마디의 박 수
     let heard = new Set(conf.tracks);
@@ -216,6 +217,43 @@
     };
     const isHit = n => conf.drums.includes(n.t);
     const called = (t, p) => conf.drums.includes(t) ? HITS[p] || "" : lanes.find(l => l.t === t)?.kit ? KIT[p] || pitch(p) : pitch(p);
+    // 고른 음의 값: 높이는 음이름, 위치는 마디.박.백분의 박, 길이는 박, 세기는 6~127(뒤쪽의 가장 여린 값이 0.05다). 박을 못 찾은 곡은 초로 적는다.
+    // 여러 음이면 마지막에 고른 음의 값을 보이고, 바꾼 만큼을 고른 음 모두에 더한다
+    const B = D.beats, timed = B.length > 3;
+    const beatOf = t => { const i = Math.min(Math.max(B.findLastIndex(b => b <= t), 0), B.length - 2); return i + (t - B[i]) / (B[i + 1] - B[i]); };
+    const timeOf = b => { const i = Math.min(Math.max(Math.floor(b), 0), B.length - 2); return B[i] + (b - i) * (B[i + 1] - B[i]); };
+    const values4 = n => {
+      const c = Math.round((timed ? beatOf(n.s) - D.bar : 0) * 100), q = ((c % (M * 100)) + M * 100) % (M * 100);
+      return { p: pitch(n.p), s: timed ? `${Math.floor(c / (M * 100)) + 1}.${Math.floor(q / 100) + 1}.${String(q % 100).padStart(2, "0")}` : n.s.toFixed(2),
+        d: timed ? (beatOf(n.e) - beatOf(n.s)).toFixed(2) : (n.e - n.s).toFixed(2), v: String(Math.max(Math.round(n.v * 127), 1)) };
+    };
+    const showValues = n => { const v = values4(n); root.querySelectorAll("[data-val]").forEach(x => { x.value = v[x.dataset.val]; x.classList.remove("tt-wrong"); }); };
+    $(".tt-unit").textContent = timed ? "박" : "초";
+    $('[data-val="s"]').title = timed ? "마디.박.백분의 박(예: 12.3.50은 12마디 셋째 박의 한가운데)을 적고 Enter" : "초를 적고 Enter"; $('[data-val="d"]').title = `길이(${timed ? "박" : "초"})를 적고 Enter`;
+    // 적은 글 → 편집 명령. 알 수 없는 글이면 null
+    const typed = (k, text, n) => {
+      const x = text.trim().replace(",", "."), num = /^\d+(\.\d+)?$/.test(x) ? +x : null;
+      if (k === "p") {
+        const m = /^([A-Ga-g])([#♯b♭]?)(-?\d)$/.exec(x), p = m ? { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 }[m[1].toLowerCase()] + ({ "#": 1, "♯": 1, b: -1, "♭": -1 }[m[2]] || 0) + 12 * (+m[3] + 1) : /^\d+$/.test(x) ? +x : null;
+        return p === null || p < 0 || p > 127 ? null : { up: p - n.p };
+      }
+      if (k === "v") return num === null || num < 6 || num > 127 ? null : { louder: 20 * Math.log10(num / 127 / n.v) };
+      if (k === "d") return !num ? null : { longer: (timed ? timeOf(beatOf(n.s) + num) - n.s : num) - (n.e - n.s) };
+      if (!timed) return num === null || num >= D.seconds ? null : { later: num - n.s };
+      const m = /^(-?\d+)(?:\.(\d+)(?:\.(\d{1,2}))?)?$/.exec(x), beat = m && +(m[2] || 1); if (!m || beat < 1 || beat > M) return null;
+      const t = timeOf(D.bar + (+m[1] - 1) * M + beat - 1 + +(m[3] || "0").padEnd(2, "0") / 100); return t < -0.005 || t >= D.seconds ? null : { later: Math.max(t, 0) - n.s };
+    };
+    root.querySelectorAll("[data-val]").forEach(x => {
+      const last = () => D.notes[[...picked].pop()], k = x.dataset.val;
+      x.addEventListener("focus", () => x.select());
+      x.addEventListener("input", () => x.classList.remove("tt-wrong"));
+      x.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) x.blur(); else if (e.key === "Escape") { const n = last(); if (n) showValues(n); x.blur(); } });
+      x.addEventListener("change", () => {
+        const n = last(); if (!n || x.value.trim() === values4(n)[k]) return n && showValues(n);  // 적은 값이 보이던 값과 같으면 반올림한 만큼 움직이지 않게 그대로 둔다
+        const how = typed(k, x.value, n); if (!how) { x.classList.add("tt-wrong"); $(".tt-picked").textContent = "그 값은 쓸 수 없어요 · " + x.title; return; }
+        edit(how);
+      });
+    });
     const tell = () => {
       const ids = [...picked], n = ids.length && D.notes[ids[ids.length - 1]];
       $(".tt-pick").hidden = !ids.length;
@@ -224,6 +262,7 @@
       root.querySelectorAll('.tt-pick [data-a="up"], .tt-pick [data-a="shorter"]').forEach(b => { b.parentElement.hidden = beat; });
       root.querySelectorAll(".tt-live").forEach(b => { b.hidden = beat || ids.some(i => conf.made.includes(D.notes[i].t)); });
       $(".tt-act select").hidden = $('[data-a="move"]').hidden = beat;
+      if (n) showValues(n);
       $('[data-a="back"]').hidden = !ids.some(i => D.notes[i].f);
       $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 더보기의 '노트 새로 찾기'를 누르면 더 정확하게 다시 찾아요(몇 분에서 십여 분). " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
       draw();
@@ -236,8 +275,8 @@
       clearTimeout(saver); saver = 0;
       const was = !au.paused || hold; hold = false; au.pause();  // 듣는 중이었으면 반영된 뒤 이어서 재생한다
       keep(); Object.assign(window.ttView, { picked: ["edit", "fit", "tune", "flex"].includes(op) ? [...picked] : [], from: conf.rev, play: was });  // 이어서 또 고칠 수 있게 고른 음을 지킨다
-      root.classList.add("tt-busy");  // 끝나면 화면이 새로 그려진다. 실패하면 진행 막대가 사라질 때 푼다
-      const wait = setInterval(() => { if (!root.isConnected) clearInterval(wait); else if (Date.now() - busy > 2500 && !(document.querySelector("#tt-jobs")?.textContent || "").includes("⏳")) { clearInterval(wait); root.classList.remove("tt-busy"); $("[data-meter]").value = M; if (lost) { held = lost; range(); } if (was) go(); } }, 500);
+      root.classList.add("tt-busy"); root.querySelectorAll("[data-val]").forEach(x => { x.disabled = true; });  // 끝나면 화면이 새로 그려진다. 실패하면 진행 막대가 사라질 때 푼다
+      const wait = setInterval(() => { if (!root.isConnected) clearInterval(wait); else if (Date.now() - busy > 2500 && !(document.querySelector("#tt-jobs")?.textContent || "").includes("⏳")) { clearInterval(wait); root.classList.remove("tt-busy"); $("[data-meter]").value = M; root.querySelectorAll("[data-val]").forEach(x => { x.disabled = false; }); if (picked.size) tell(); if (lost) { held = lost; range(); } if (was) go(); } }, 500);
       box.value = JSON.stringify({ ...more, op, to, set: full() ? values() : undefined, ids: [...picked], rev: conf.rev, dir: conf.dir, n: busy }); box.dispatchEvent(new Event("input", { bubbles: true }));
     };
     // 고른 음 고치기: 한 번에 움직이는 크기는 1/4박(박자를 못 찾은 곡은 0.1초)
@@ -778,6 +817,19 @@
       type(n, (n.value.trim() ? n.value.trim() + ", " : "") + fine(exFrom) + "-" + fine(t));
       say((k === "want" ? "뽑을 소리: " : "다른 소리: ") + fine(exFrom) + "-" + fine(t) + " — 아래 '나누기'에서 뽑으세요"); exFrom = null; draw();
     };
+    // 음표 오른쪽 클릭 메뉴. 단추와 같은 동작을 부른다
+    const menu = $(".tt-menu"), shut = () => { clearTimeout(closing); menu.hidden = true; }; let closing = 0;
+    cv.addEventListener("contextmenu", e => {
+      const h = !adding && !boxing && find(e); if (!h || e.pointerType === "touch") return;
+      e.preventDefault(); if (!picked.has(h.n.id)) { picked.clear(); picked.add(h.n.id); tell(); }
+      const beat = [...picked].every(i => isHit(D.notes[i]));
+      menu.innerHTML = [["note", "듣기"], ["same", "같은 음 모두 고르기"], ["after", "뒤의 음 모두 고르기"], ...(beat ? [] : [["legato", "다음 음까지 늘이기"]]), ...(timed ? [["snap", "박자 맞추기"]] : []), ...([...picked].some(i => D.notes[i].f) ? [["back", "원래 자리로"]] : []), ["erase", "소리 지우기"]]
+        .map(([a, t]) => { const key = SHORTS.find(s => s[2] === does[a] || a === "erase" && s[4] === "Delete"); return `<button role="menuitem" data-a="${a}">${t}${key ? `<small>${key[4]}</small>` : ""}</button>`; }).join("");
+      clearTimeout(closing); menu.hidden = false; const r = root.getBoundingClientRect(), w = menu.offsetWidth, t = menu.offsetHeight;
+      menu.style.left = Math.max(Math.min(e.clientX, innerWidth - w - 4) - r.left, 0) + "px"; menu.style.top = (e.clientY + t > innerHeight - 4 ? e.clientY - t : e.clientY) - r.top + "px"; menu.querySelector("button").focus({ preventScroll: true });
+    });
+    menu.addEventListener("click", () => setTimeout(shut)); menu.addEventListener("focusout", e => { if (!menu.hidden && !menu.contains(e.relatedTarget)) closing = setTimeout(shut, 150); });
+    menu.addEventListener("keydown", e => { const all = [...menu.children], i = all.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(i + d + all.length) % all.length].focus(); } else if (e.key === "Escape") { shut(); roll.focus({ preventScroll: true }); } });
     root.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b && does[b.dataset.a]) does[b.dataset.a](b); });
     // 단축키: [누르는 키들, 하는 일, 동작, Shift를 가리는가, 보이는 이름]. 처리와 안내가 이 표 하나를 쓴다
     const pickAll = () => { const on = ids().map(i => conf.tracks[i]); D.notes.forEach((n, i) => (!on.length || on.includes(n.t)) && picked.add(i)); tell(); };

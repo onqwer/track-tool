@@ -99,6 +99,17 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-edit span { display: flex; align-items: center; gap: 4px; font-size: 14px; white-space: nowrap; }
 .tt-score .tt-pick .tt-edit span { color: #f9fafb; }
 .tt-score .tt-edit button { min-width: 44px; }
+.tt-score .tt-edit input[data-val] { width: 4.6em; min-height: 40px; box-sizing: border-box; padding: 0 6px; border: 1px solid #4b5563; border-radius: 6px; background: #111827; color: #f9fafb; font-size: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.tt-score .tt-edit input[data-val=s] { width: 5.6em; }
+.tt-score .tt-edit input[data-val]:focus { outline: 2px solid #f97316; }
+.tt-score .tt-edit input.tt-wrong { border-color: #f87171; background: #450a0a; }
+.tt-score .tt-edit .tt-unit { color: #d1d5db; }
+.tt-score { position: relative; }
+.tt-score .tt-menu { position: absolute; z-index: 40; min-width: 190px; padding: 4px; border: 1px solid #4b5563; border-radius: 8px; background: #1f2937; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+.tt-score .tt-menu:not([hidden]) { display: flex; flex-direction: column; }
+.tt-score .tt-menu button { display: flex; justify-content: space-between; gap: 16px; min-height: 36px; padding: 0 12px; border: 0; border-radius: 5px; background: none; color: #f9fafb; font-size: 14px; text-align: left; align-items: center; }
+.tt-score .tt-menu button:hover, .tt-score .tt-menu button:focus { background: #374151; }
+.tt-score .tt-menu small { color: #d1d5db; }
 .tt-score .tt-roll.tt-adding { cursor: copy; }
 .tt-score.tt-busy .tt-pick button, .tt-score.tt-busy [data-a=undo], .tt-score.tt-busy [data-a=redo], .tt-score.tt-busy [data-a=clean], .tt-score.tt-busy [data-a=merge], .tt-score.tt-busy .tt-own, .tt-score.tt-busy [data-a=newtrack] { opacity: .45; pointer-events: none; }
 /* 노트 보기 */
@@ -127,6 +138,7 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-shorts dd { margin: 0; }
 @media (pointer: coarse) and (max-width: 640px) { .tt-score .tt-right [data-a=keys] { display: none; } }
 @media (pointer: coarse) { .tt-score .tt-top button, .tt-score .tt-top select { min-height: 48px; min-width: 48px; } }
+@media (pointer: coarse) { .tt-score .tt-pick button, .tt-score .tt-pick select, .tt-score .tt-edit input[data-val] { min-height: 48px; min-width: 48px; } }
 .tt-score .tt-hint { font-size: 13px; color: var(--body-text-color-subdued); }
 .tt-score .tt-more summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
 .tt-score .tt-more b { font-size: 13px; min-width: 6em; }
@@ -159,6 +171,9 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 .tt-score .tt-picked { color: #f9fafb !important; font-size: 14px; }
 .tt-score .tt-pick .tt-act { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .block:has(.tt-score), .block:has(.tt-score) *:has(> .tt-score) { overflow: visible !important; }
+/* Gradio가 전체에 건 overflow: hidden은 스크롤 칸이 되어 위 막대와 고른 음 칸이 화면에 붙지 못한다. clip은 넘침만 자르고 스크롤 칸을 만들지 않는다 */
+.gradio-container { overflow: clip !important; }
+.tt-score .tt-pick { max-height: 42vh; overflow-y: auto; box-sizing: border-box; }  /* 좁은 화면에서 악보를 다 가리지 않게 */
 #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
@@ -209,6 +224,16 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 #tt-open .label-wrap { align-items: center; }
 #tt-open .label-wrap > .icon { align-self: center; height: auto !important; }  /* 48px로 키운 제목 줄에서 돌아간 화살표가 48px 너비가 되어 잘리지 않게 */
 #tt-open .tt-sure { border: 1px solid #f87171; border-radius: 10px; padding: 10px 12px; }
+@media (max-width: 640px), (pointer: coarse) and (max-height: 850px) {
+  /* 고른 음 칸: 값 넷을 맨 위 두 줄에 두고 나머지는 칸 안에서 넘긴다. 고른 음표가 위에 보여야 한다 */
+  .tt-score .tt-pick { max-height: 30vh; align-content: flex-start; }
+  .tt-score .tt-picked { width: 100%; order: -2; }
+  .tt-score .tt-edit { order: -1; gap: 6px; }
+  .tt-score .tt-edit span { gap: 2px; }
+  .tt-score .tt-edit input[data-val] { width: 4em; }
+  .tt-score .tt-edit input[data-val=s] { width: 4.9em; }
+  .tt-score .tt-edit button { padding-left: 6px; padding-right: 6px; }
+}
 @media (max-width: 640px) {
   #tt-open .tt-cards label { flex-basis: 100%; }
   #tt-joblist .tt-jfind { width: 50%; }
@@ -227,7 +252,6 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
   .tt-score .tt-body { grid-template-columns: 76px minmax(0, 1fr); }
   .tt-score .tt-adjust b { width: 100%; }
   .tt-score .tt-adjust label { flex-basis: 100%; }
-  .tt-score .tt-picked { width: 100%; }
   .tt-score .tt-pick .tt-act { margin-left: 0; width: 100%; }
   .tt-score .tt-pick select { flex: 1; min-width: 0; }
   .tab-wrapper button { padding-left: 4px !important; padding-right: 4px !important; font-size: 14px !important; }

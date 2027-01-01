@@ -706,7 +706,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                     s = _toward(grid, n["s"], pull) if snap else n["s"] + later
                     s = round(min(max(s, 0.0), a.shape[1] / sr - 0.05), 3)
                     want[i] = {**n, "s": s, "e": round(s + n["e"] - n["s"], 3), "gain": 10 ** (louder / 20),
-                               "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
+                               "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 3)}
                 notes = [dict(n) for n in score["notes"]]
                 out = edit_hits(stems, folder, k, a, sr, notes, want)
                 fresh |= {i: notes[i] for i in want}
@@ -726,7 +726,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                     size = max(min(after) - s, 0.05)  # 자리도 함께 옮겼으면 옮긴 자리부터 잰다
                 s = min(max(s, 0.0), end - 0.05)
                 new = {**n, "s": round(s, 3), "e": round(min(s + size, end), 3), "p": min(max(int(n["p"] + (ups.get(i, 0) if ups else up)), 0 if soft else 21), 127 if soft else 108),
-                       "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 2)}
+                       "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 3)}
                 fresh[i] = new
                 if soft:
                     continue
