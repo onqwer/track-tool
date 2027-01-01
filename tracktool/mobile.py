@@ -38,10 +38,49 @@ OPEN_JS = """
 })();
 """
 
+# 끝나면 알림: 오래 걸린 일이 끝났을 때 이 창을 보고 있지 않으면 창 제목에 적고, 켜 두었으면 브라우저 알림도 띄운다.
+# 숨은 창은 브라우저가 시계를 1분에 한 번까지 늦추므로 '완료' 글(jobs.DONE_SEC초)을 못 볼 수 있다. 그때는 끝났다고만 적는다.
+DONE_JS = """
+(() => {
+  const LONG = window.ttDoneLong || 20000, KEY = "tt-done", can = () => "Notification" in window && window.isSecureContext;
+  const on = () => { try { return can() && Notification.permission === "granted" && localStorage.getItem(KEY) === "1"; } catch (_) { return false; } };
+  const away = () => document.hidden || !document.hasFocus();
+  const face = () => document.querySelectorAll(".tt-bell").forEach(b => {
+    b.hidden = !can(); b.setAttribute("aria-pressed", on());
+    b.textContent = can() && Notification.permission === "denied" ? "🔕 브라우저가 알림을 막고 있어요" : on() ? "🔔 끝나면 알림 켜짐" : "🔔 끝나면 알림 받기";
+  });
+  document.addEventListener("click", async e => {
+    if (!e.target.closest?.(".tt-bell")) return;
+    const was = on();
+    if (!was && Notification.permission === "default") await Notification.requestPermission();
+    try { localStorage.setItem(KEY, was ? "0" : "1"); } catch (_) { /* 저장을 막은 브라우저 */ }
+    face();
+  });
+  let began = 0, title = "", plain = null;
+  const back = () => { if (plain !== null && !away()) { document.title = plain; plain = null; } };
+  const tell = async text => {
+    if (plain === null) plain = document.title;
+    document.title = text;
+    if (!on()) return;
+    try { const n = new Notification("TrackTool", { body: text, icon: "/pwa_icon/192", tag: "tt-done" }); n.onclick = () => { window.focus(); n.close(); }; }
+    catch (_) { (await navigator.serviceWorker?.getRegistration())?.showNotification("TrackTool", { body: text, icon: "/pwa_icon/192", tag: "tt-done" }); }  // 안드로이드
+  };
+  setInterval(() => {
+    face(); back();
+    const b = document.querySelector("#tt-jobs .tt-job b"), t = b ? b.textContent.trim() : "";
+    if (t.startsWith("⏳")) { began = began || Date.now(); title = t.replace("⏳", "").replace(/\\d+%$/, "").trim(); return; }
+    if (began && Date.now() - began >= LONG && away()) tell(t || `${title} 끝남`);
+    began = 0;
+  }, 1000);
+  document.addEventListener("visibilitychange", back); window.addEventListener("focus", back);
+})();
+"""
+BELL = '<button type="button" class="tt-bell" aria-pressed="false" hidden>🔔 끝나면 알림 받기</button>'
+
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
         '<link rel="apple-touch-icon" href="/pwa_icon/192">'
-        + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS]))
+        + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS, DONE_JS]))
 
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
@@ -191,6 +230,8 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
   margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }
+.tt-bell { min-height: 36px; padding: 0 12px; border: 1px solid var(--border-color-primary); border-radius: 8px; background: none; color: var(--body-text-color); font-size: 14px; cursor: pointer; }
+.tt-bell[aria-pressed=true] { border-color: #f97316; }
 #tt-jobs .tt-job { background: #1f2937; color: #f9fafb; font-size: 14px; line-height: 1.5; padding: 10px 16px;
   padding-bottom: calc(10px + env(safe-area-inset-bottom)); overflow-wrap: anywhere; }
 #tt-jobs .tt-job b { color: inherit; }

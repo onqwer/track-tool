@@ -896,6 +896,21 @@
       const beat = [...picked].every(i => isHit(D.notes[i]));
       openMenu(e, [["note", "듣기"], ["same", "같은 음 모두 고르기"], ["after", "뒤의 음 모두 고르기"], ...(beat ? [] : [["legato", "다음 음까지 늘이기"]]), ...(timed ? [["snap", "박자 맞추기"]] : []), ...([...picked].some(i => D.notes[i].f) ? [["back", "원래 자리로"]] : []), ["erase", "소리 지우기"]]);
     });
+    // 트랙 이름의 오른쪽 클릭. 고른 트랙 가운데 하나면 고른 것 모두에, 아니면 그 트랙에만 쓴다
+    heads.forEach((x, i) => x.h.addEventListener("contextmenu", e => {
+      if (e.pointerType === "touch" || root.classList.contains("tt-busy")) return;
+      const t = conf.tracks[i], at = { preventDefault() {}, clientX: e.clientX, clientY: e.clientY };
+      if (!chosen.has(t)) { chosen.clear(); chosen.add(t); choose(); }
+      const n = ids().length, many = n > 1 ? `고른 트랙 ${n}개 ` : "", on = b => b.getAttribute("aria-pressed") === "true";
+      openMenu(e, [[() => x.solo.click(), on(x.solo) ? "'이것만' 풀기" : "이것만 듣기"], [() => x.mute.click(), on(x.mute) ? "다시 켜기" : "끄기"],
+        ["copy", many + "복제"], ["trackup", many + "위로"], ["trackdown", many + "아래로"], ...(n > 1 ? [["merge", many + "하나로 합치기"]] : []),
+        ...(lanes[i].made ? [] : [[() => { chosen.clear(); chosen.add(t); choose(); toCut(); }, "더 나누기·다시 분리…"]]),
+        [() => { const names = ids().map(j => conf.tracks[j]); setTimeout(() => openMenu(at, [[() => join("delete", names), (many || `'${lanes[i].label}' `) + "지우기 (되돌릴 수 있음)"], [() => {}, "그만두기"]]), 50); }, many + "지우기…"]]);
+    }));
+    const toCut = async () => {
+      const n = await reach(() => { const c = document.querySelector("#tt-cut"); return c && c.offsetParent ? c : null; }, "나누기");
+      n?.scrollIntoView({ block: "center" }); n?.querySelector("input")?.focus({ preventScroll: true });
+    };
     // 위쪽 줄의 오른쪽 클릭: 화음 칸, 반복 구간 안, 그 밖의 마디 줄
     roll.addEventListener("contextmenu", e => {
       const y = e.clientY - cv.getBoundingClientRect().top, t = (e.clientX - roll.getBoundingClientRect().left + roll.scrollLeft) / px;

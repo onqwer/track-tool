@@ -38,7 +38,7 @@ from .generate import health as gen_health
 from .notes import NotesUnavailable, read_midi, summarize, transcribe, write_notes
 from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
 from .jobs import Step, finished, job as _job, status_html
-from .mobile import CSS, HEAD, ICON
+from .mobile import BELL, CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
 from .mega import ModelError, free_gpu, has_model
 from .play import PLAY_VERSION, new_voice, play_new, remake, shown
@@ -2093,6 +2093,7 @@ def build() -> gr.Blocks:
                 with gr.Row(elem_classes="tt-go"):
                     gr.Markdown("줄을 두 번 누르거나 ⋯에서 열 수도 있어요.", elem_classes="tt-small")
                     reopen_btn = gr.Button("열기", variant="primary", scale=0, min_width=160, elem_id="tt-reopen")
+                gr.HTML(BELL)  # 목록 위에 두면 목록이 밀려 줄의 메뉴가 진행 막대에 가린다
                 del_names = gr.State([])
                 with gr.Column(visible=False, elem_classes="tt-sure") as del_sure:
                     del_ask = gr.Markdown()
@@ -2154,7 +2155,7 @@ def build() -> gr.Blocks:
                         with gr.Accordion("왜 이렇게 나눴나요?", open=False):
                             plan_md = gr.Markdown()
                         gr.Markdown("### 고른 트랙만 다시 분리하기·더 나누기 (시험 기능)")
-                        cut_from = gr.Dropdown([], label="나눌 트랙")
+                        cut_from = gr.Dropdown([], label="나눌 트랙", elem_id="tt-cut")
                         cut_way = gr.Radio([CUT_WAYS[4], CUT_WAYS[3], *CUT_WAYS[:3]], value=CUT_WAYS[4], label="나누는 방법")
                         cut_help = gr.Markdown(CUT_HELP[CUT_WAYS[4]])
                         cut_n = gr.Slider(2, MAX_LAYERS, value=3, step=1, label="몇 겹으로", visible=False)
@@ -2201,6 +2202,7 @@ def build() -> gr.Blocks:
                             rm_clear = gr.Slider(0, 4, value=0, step=0.5, label="보컬 또렷하게: 보컬이 나올 때 반주를 비켜 주는 정도 (dB)")
                         exp_plan = gr.Markdown("", elem_id="tt-expplan")
                         exp_btn = gr.Button("내보내기", variant="primary")
+                        gr.HTML(BELL)
                         exp_play = gr.HTML("")
                         exp_md = gr.Markdown("")
                         exp_files = gr.File(label="받기", file_count="multiple", visible=False)
