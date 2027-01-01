@@ -249,8 +249,14 @@ def _follow(score: dict, on: list[str], whole: bool, runs: Runs, n: int, sr: int
         if score.get("found"):
             f = score["found"]
             f["beats"], f["bar"] = move_beats(f["beats"], f["bar"], runs, sr, f.get("meter") or 4)
-        for key in ("chords", "easy"):
-            score[key] = move_chords(score[key], runs, sr)
+        for key in ("chords", "easy", "keys"):
+            if key in score:  # 조(keys)가 없는 예전 노트는 그대로 둔다
+                score[key] = move_chords(score[key], runs, sr)
+        if "keys" in score:  # 곡 전체의 조도 남은 구간에서 다시 고른다. 남은 조가 없으면 둘 다 빼서 악보가 음으로 어림하게 한다
+            from .score import key_fields
+            kept = score.pop("keys")
+            score.pop("key", None)
+            score.update(key_fields(kept))
         marks = score.get("marks") or []
         score["marks"] = [{**marks[i], "s": round(t, 3)} for t, i in move_points([m["s"] for m in marks], runs, sr)]
         score["seconds"] = round(size / sr, 3)
