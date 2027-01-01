@@ -7,6 +7,18 @@
 
 ---
 
+## 2027-01-01 09:48 KST — N5: 구간 편집이 조(keys)도 옮기기 (PR 49), PR 43 충돌 풀기
+
+- PR 44·22 병합을 보고 최신 main(cd5876f)에서 시작했다. PR 49, 브랜치 `cloud/n5-keys`.
+- `arrange._follow`에서 `chords`·`easy`처럼 `keys`도 `move_chords`로 옮긴다. `key`는 남은 구간에서 시간의 합이 가장 긴 조로 다시 고른다(`score.key_fields`). 남은 조가 없으면 `key`·`keys`를 빼서 악보가 음으로 어림한다. `keys`가 없는 예전 노트는 그대로다.
+- 시험 `test_keys_follow`(test_arrange): 고치기 전 실패, 고친 뒤 통과. 자르기·되풀이·옮기기·빈 마디·되돌리기 4번·예전 노트·조가 다 잘린 경우. test_arrange 9개와 model_key·notation·sections·chord_ai·qa_0230 통과.
+- PR 43은 main에 44가 들어가 `test.bat`만 충돌했다. main을 합쳐 풀었다(c377a5e). 43·47·49 모두 충돌 없음.
+- 합친 판 점검(PR 44·22 병합 전, main 939b3bf + 22·43·44·47): 시험 37개 가운데 33개 통과. 실패 4개는 전과 같은 환경 문제(yt-dlp·basic_pitch 없음, root로 실행).
+- **PC가 할 일**: PR 49 판정, PR 43·47 측정.
+- **클라우드가 다음에 할 일**: 지시된 일은 모두 올렸다. 새 지시를 기다리며 PR 43·47·49를 main과 맞춰 두고, PR 없이 점검·조사(22에서 모른다고 한 Surge XT 필터가 소리에 반영되지 않는 까닭 포함).
+
+---
+
 ## 2027-01-01 08:35 KST — N4: ADTOF로 심벌까지 드럼 타점 재기 (PR 47)
 
 - PR 47, 브랜치 `cloud/n4-adtof`. 새 파일 `tests/run_adtof.py`와 `tests/measure_drums.py --hits`(타점 글자 파일을 받는 길). 앱 코드는 그대로.
