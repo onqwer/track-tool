@@ -60,23 +60,25 @@ def f1(h, n_true):
 
 
 def make(wav: Path, out: Path, name2: str):
-    from tracktool import notes_ai, score
+    from tracktool import notes_ai, score, sing
     from tracktool.separate import separate
     work = out / "_work"
     t = time.time()
     stems = {k: str(v) for k, v in separate(wav, work / "stems", careful=False)[0].items()}
-    cut, on = time.time() - t, notes_ai.ready
+    cut, on, quiet = time.time() - t, notes_ai.ready, sing.off
     assert on(), "MuScriptor를 쓸 수 없습니다"
     for name, ready in (("전", lambda: False), (name2, on)):
         if (out / f"{name}.json").exists():
             continue
         notes_ai.ready, t = ready, time.time()
+        sing.off = (lambda: True) if name == "전" else quiet  # "전"은 노래 모델도 없던 때
         s = score.build_score(stems, work)
         took = time.time() - t
+        assert "sung_by" not in s, s["sung_by"]
         keep = {k: s[k] for k in ("seconds", "notes", "notes_by", "tracks")} | {"took": took}
         (out / f"{name}.json").write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
         print(out.name, name, s["notes_by"], f"{len(s['notes'])}음, {took:.0f}초", flush=True)
-    notes_ai.ready = on
+    notes_ai.ready, sing.off = on, quiet
     shutil.rmtree(work, ignore_errors=True)
     print(out.name, f"나누기 {cut:.0f}초", flush=True)
 
