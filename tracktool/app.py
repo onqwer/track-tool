@@ -459,6 +459,11 @@ def do_save_export(state, *fields):
         session.put_export(state["dir"], dict(zip(EXPORT_KEYS, fields)))
 
 
+def do_span_hint(on: str) -> None:
+    if not on:
+        gr.Info("먼저 위 악보에서 ⟲ 반복을 켜고 구간을 고르세요.")
+
+
 def do_restore_export(state):
     """곡을 열면 그 곡의 내보내기 설정을 되살린다. 저장한 것이 없으면 처음 값."""
     if not (state or {}).get("stems") or state.get("fields_of") == state["dir"]:
@@ -1602,6 +1607,56 @@ def _master(tracks, sr, opt, loud, ref, clear, tick):
     return y, info
 
 
+def _plain(name: str) -> str:
+    """사용자가 붙인 이름이 마크다운의 꾸밈으로 읽히지 않게 한다."""
+    return re.sub(r"([\\`*_\[\]<>|~#&])", r"\\\1", name)
+
+
+PER_SECOND = {"wav": 3, "wav16": 2, "flac": 3}  # 한 채널 한 샘플의 바이트. FLAC은 눌리지 않았을 때
+
+
+def do_export_plan(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt, clear, stems_too, midi, daw, *mutes) -> str:
+    """누르기 전에 무엇이 만들어지는지: 파일 수·길이·크기의 위쪽 끝. 세는 법은 do_export와 같다(tests/test_export_plan.py가 견준다). mutes: 트랙마다 [끄기, 이것만]."""
+    if not state or not state.get("stems"):
+        return ""
+    import soundfile as sf
+    names = list(state["stems"])
+    on = active_tracks({n: TrackSettings(mute=bool(mutes[i * 2]), solo=bool(mutes[i * 2 + 1])) for i, n in enumerate(names)})
+    if not on:
+        return "⚠️ 모든 트랙이 꺼져 있어요. 하나 이상 켜야 내보낼 수 있어요."
+    try:
+        every = [sf.info(str(f)) for f in state["stems"].values()]
+    except (OSError, RuntimeError):
+        return ""
+    info = max(every, key=lambda f: f.duration)
+    opt = _opts(start, end, fade_in, fade_out, semitones, tempo, loud)
+    a, b = max(opt.start_sec, 0.0), min(opt.end_sec or info.duration, info.duration)
+    if b <= a:
+        return f"⚠️ 구간의 끝이 시작보다 앞이에요. 이 곡은 {info.duration:.1f}초예요."
+    length, score = (b - a) / opt.tempo, load_score(state["stems"], state["dir"])
+    what, songs = ["완성본"], 1
+    if stems_too:
+        what, songs = what + [f"트랙 {len(on)}개", "모두 묶은 ZIP"], songs + len(on)
+    count = songs + bool(stems_too)
+    if midi and score and any(k in on for k in notes_by_track(score)):
+        sheet = len(score.get("beats") or []) > 2
+        what, count = what + ["MIDI·음표 목록" + ("·악보" if sheet else "")], count + 2 + sheet
+    elif midi:
+        what.append("(음표가 없어 MIDI는 빠져요)")
+    one = length * (40_000 if fmt == "mp3" else info.samplerate * 2 * PER_SECOND[fmt])  # MP3는 규격의 위쪽 끝인 320kbps
+    size = one * (songs + (songs if stems_too else 0))  # ZIP에 같은 소리가 한 번 더 들어간다
+    if daw:
+        what, count, size = what + ["DAW 프로젝트"], count + 1, size + length * info.samplerate * 6 * len(names)  # 끈 트랙도 꺼진 채로 들어간다
+    made = [f"{a:.1f}~{b:.1f}초만"] if b - a < info.duration - 0.05 else []
+    made += [f"페이드 {opt.fade_in_sec:g}초·{opt.fade_out_sec:g}초"] if opt.fade_in_sec or opt.fade_out_sec else []
+    made += [f"피치 {opt.semitones:+g}반음"] if opt.semitones else []
+    made += [f"빠르기 {opt.tempo:g}배"] if opt.tempo != 1 else []
+    made += [f"보컬 또렷하게 {clear:g}dB"] if clear else []
+    off = [_plain(_short(n, _names(state))) for n in names if n not in on]
+    return (f"**파일 {count}개 · {int(length) // 60}:{int(length) % 60:02d} · 많아야 {max(size / 1e6, 0.1):,.1f}MB** — " + ", ".join(what)
+            + (f"  \n바꾸는 것: {', '.join(made)}" if made else "") + (f"  \n⚠️ 꺼져 있어 빠지는 트랙: {', '.join(off)}" if off else ""))
+
+
 @job("내보내기")
 def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt, ref=None, clear=0, stems_too=True, midi=True, daw=True,
               *controls, progress=gr.Progress()):
@@ -1640,10 +1695,10 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
     page = player_html(f"완성본 ({files['mix'].name})", files["mix"], out / "listen")
     lines = [f"저장한 곳: `{out}`"]
     if len(on) < len(sess.settings):
-        lines.append(f"⚠️ 켜져 있는 트랙만 들어갔어요: {', '.join(_short(n, names) for n in on)}")
+        lines.append(f"⚠️ 켜져 있는 트랙만 들어갔어요: {', '.join(_plain(_short(n, names)) for n in on)}")
     remade = {k: v for k, v in _voices(state).items() if k in on and str(sess.stems[k]) != str(Path(state["stems"][k]))}
     if remade:
-        lines.append("악기로 다시 연주한 트랙: " + ", ".join(f"{_short(k, names)}({sounds.label(v, state['dir'])})" for k, v in remade.items()))
+        lines.append("악기로 다시 연주한 트랙: " + ", ".join(f"{_plain(_short(k, names))}({_plain(sounds.label(v, state['dir']))})" for k, v in remade.items()))
     if info:
         first = Path(state["dir"]) / "export" / "listen" / "다듬기 전.wav"
         raw, sr = mixdown(sess, replace(opt, normalize=False))
@@ -2041,24 +2096,34 @@ def build() -> gr.Blocks:
                             an_md = gr.Markdown()
                             in_md = gr.Markdown()
                         spec_img = gr.Image(label="스펙트로그램 (시간에 따른 소리의 높낮이)", type="filepath", buttons=["download", "fullscreen"], visible=False)
-                    with gr.Tab("내보내기", render_children=True):
-                        with gr.Row():
-                            start = gr.Number(0, label="시작 (초)", elem_id="tt-start")
-                            end = gr.Number(0, label="끝 (초, 0이면 끝까지)", elem_id="tt-end")
-                            fade_in = gr.Number(0, label="페이드 인 (초)")
-                            fade_out = gr.Number(0, label="페이드 아웃 (초)")
+                    with gr.Tab("내보내기", render_children=True) as exp_tab:
                         with gr.Row(elem_classes="tt-stack"):
-                            semitones = gr.Slider(-12, 12, value=0, step=1, label="피치 (반음)")
-                            tempo = gr.Slider(0.5, 1.5, value=1.0, step=0.05, label="템포 배율")
-                        loud = gr.Radio(LEVELS, value=LEVELS[0], label="완성본 음량")
+                            with gr.Column(scale=1, min_width=280):
+                                gr.Markdown("**무엇을 만들까요** — 완성본은 늘 만들어요")
+                                stems_too = gr.Checkbox(True, label="트랙별 파일도")
+                                midi = gr.Checkbox(True, label="음표도 (MIDI·악보·CSV)")
+                                daw = gr.Checkbox(True, label="DAW 프로젝트도 (Bitwig·Studio One·Cubase 14+)")
+                            with gr.Column(scale=2, min_width=320):
+                                fmt = gr.Dropdown([("WAV 24비트", "wav"), ("WAV 16비트", "wav16"), ("FLAC", "flac"), ("MP3", "mp3")], value="wav", label="형식")
+                                loud = gr.Radio(LEVELS, value=LEVELS[0], label="완성본 음량")
+                                with gr.Row():
+                                    start = gr.Number(0, label="시작 (초)", elem_id="tt-start", min_width=120)
+                                    end = gr.Number(0, label="끝 (초, 0이면 끝까지)", elem_id="tt-end", min_width=120)
+                                with gr.Row():
+                                    span_btn = gr.Button("⟲ 반복 구간만", min_width=120, elem_id="tt-span")
+                                    whole_btn = gr.Button("곡 전체", min_width=120, elem_id="tt-whole")
+                                    span_on = gr.Textbox(visible=False)
+                        with gr.Accordion("바꿔서 내보내기 — 페이드·피치·빠르기", open=False):
+                            with gr.Row():
+                                fade_in = gr.Number(0, label="페이드 인 (초)")
+                                fade_out = gr.Number(0, label="페이드 아웃 (초)")
+                            with gr.Row(elem_classes="tt-stack"):
+                                semitones = gr.Slider(-12, 12, value=0, step=1, label="피치 (반음)")
+                                tempo = gr.Slider(0.5, 1.5, value=1.0, step=0.05, label="템포 배율")
                         with gr.Accordion("음색 다듬기", open=False):
                             rm_ref = gr.File(label="참고 곡: 이 곡의 저음·고음 균형에 가깝게 맞춰요 (없어도 됨)", file_types=["audio"], type="filepath")
                             rm_clear = gr.Slider(0, 4, value=0, step=0.5, label="보컬 또렷하게: 보컬이 나올 때 반주를 비켜 주는 정도 (dB)")
-                        with gr.Row(elem_classes="tt-stack"):
-                            fmt = gr.Dropdown([("WAV 24비트", "wav"), ("WAV 16비트", "wav16"), ("FLAC", "flac"), ("MP3", "mp3")], value="wav", label="형식")
-                            stems_too = gr.Checkbox(True, label="트랙별 파일도")
-                            midi = gr.Checkbox(True, label="음표도 (MIDI·악보·CSV)")
-                            daw = gr.Checkbox(True, label="DAW 프로젝트도 (Bitwig·Studio One·Cubase 14+)")
+                        exp_plan = gr.Markdown("", elem_id="tt-expplan")
                         exp_btn = gr.Button("내보내기", variant="primary")
                         exp_play = gr.HTML("")
                         exp_md = gr.Markdown("")
@@ -2152,6 +2217,12 @@ def build() -> gr.Blocks:
         hear_ask.change(do_hear, [state, hear_ask], hear_out, show_progress="hidden", concurrency_limit=2)
         save_ask.change(do_save, [state, save_ask], save_out, show_progress="hidden", concurrency_limit=2)
         gr.on([c.change for c in kept_fields], do_save_export, [state] + kept_fields, None, show_progress="hidden")
+        mutes = [c for i, c in enumerate(controls) if i % 4 > 1]
+        gr.on([c.change for c in kept_fields + mutes] + [exp_tab.select, score_box.change], do_export_plan, [state] + kept_fields + mutes, exp_plan,
+              show_progress="hidden", trigger_mode="always_last")
+        span_btn.click(do_span_hint, span_on, None, show_progress="hidden",
+                       js="() => { const on = document.querySelector('.tt-score [data-a=loop]')?.getAttribute('aria-pressed') === 'true'; if (on) document.querySelector('.tt-score [data-a=span]').click(); return on ? '1' : ''; }")
+        whole_btn.click(lambda: (0, 0), None, [start, end], show_progress="hidden")
         pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
         for c in controls:  # 볼륨을 바꾸면 위 재생기가 새 소리를 받아 온다
             c.change(None, js="() => { window.ttMix && window.ttMix(); }")

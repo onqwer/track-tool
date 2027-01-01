@@ -106,6 +106,17 @@ def test_fx_panel():
             assert stem() == {"cut": val("cut"), "low": val("low"), "mid": 15, "midf": 6000, "verb": .5}, stem()
             pg.click("[data-off='3']")
             assert names() == ["●", "○", "○", "○"] and val("verb") == 0 and val("mid") == 15
+            # 두 트랙을 고르고 끌면 둘 다 같은 값으로 저장된다. 건드리지 않은 값은 트랙마다 그대로다
+            other = pg.evaluate("[...document.querySelectorAll('.tt-heads .tt-nm')].findIndex(b => b.textContent !== '신스')")
+            pg.click(f".tt-heads .tt-nm >> nth={other}")
+            pg.click(".tt-slots button:nth-child(1)")
+            drag((8000, 0), (8000, 10))
+            for _ in range(60):
+                two = [v["fx"] for v in session.values(folder, stems).values() if v["fx"].get("high")]
+                if len(two) == 2:
+                    break
+                pg.wait_for_timeout(250)
+            assert len(two) == 2 and two[0]["high"] == two[1]["high"] and sorted(f.get("mid", 0) for f in two) == [0, 15], two
             # 폴드8 안쪽 화면의 손가락: 점을 끌 수 있고 넘치지 않는다
             pg = page(SONGS[1], 555, 876, True)
             pg.click(".tt-heads .tt-nm >> nth=0")
