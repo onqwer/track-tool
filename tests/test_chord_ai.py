@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+os.environ.setdefault("TRACKTOOL_BASIC_HITS", "1")  # 드럼 타점 모델(ADTOF)은 test_adtof가 본다. 여기서는 예전 방법의 값을 잰다
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tracktool import chord_ai as C, chords as K, score as S  # noqa: E402
 

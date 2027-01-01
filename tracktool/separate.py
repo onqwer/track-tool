@@ -41,6 +41,9 @@ CHUNK = 20 * 44100   # 모델 제작자의 기본값: 20초씩, 절반 겹침
 STEP = CHUNK // 2
 VOICE = ("vocals", "lead-vocal", "back-vocal")
 TUNED = ("bass", "guitar", "keys", "synth", "bowed_strings", "wind")   # 드럼을 들을 때 보컬과 함께 줄이는 악기(묶음만. 세부를 넣으면 두 번 빠진다)
+HITS_DIR = "hits"   # raw 안의 폴더. 트랙으로 고르지 않은 킥·스네어·하이햇·탐의 원자료를 타점 찾기용으로만 둔다(drums._raw)
+HIT_PARTS = ("kick", "snare", "hh", "toms")   # drums.PITCH와 같은 이름
+SILENT = 10 ** (-50 / 20)   # 이보다 큰 0.1초 구간이 하나도 없으면 무음으로 보고 원자료를 남기지 않는다(plan.choose_stems의 '들리는 소리' 기준과 같은 값)
 BEATS = ("drums", "kick", "snare", "hh", "toms", "percussion", "tambourine", "congas", "triangle", "timpani", "wind-chimes", "bells")
 SHIFTS = (0, 30011, 71003, 110017)   # 조각을 자르는 자리를 옮겨 네 번 듣고 평균한다. 자리가 0.1초만 달라도 드럼이 1dB쯤 오르내린다
 CUT = 0.8         # 다시 들을 때 이미 찾은 소리를 줄이는 정도. 0.4·0.7·0.9·1.0을 정답 곡에서 견줘 0.7~0.9가 좋았다(docs/LOGIC_PLAN.md)
@@ -166,6 +169,8 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     own = model is None
     heard: dict[str, np.ndarray] = {}
     (raw_dir / EXACT_FILE).unlink(missing_ok=True)
+    for old in (raw_dir / HITS_DIR).glob("*.flac"):  # 앞에 나눈 결과의 원자료가 남아 새 곡의 타점이 섞이지 않게
+        old.unlink()
     if best:
         from . import fission as fs
         mine = fission is None
@@ -273,10 +278,18 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
                 torch.cuda.empty_cache()
 
     report(0.94, "곡에 있는 악기 고르는 중")
-    stats = choose_stems(names, gram, dot, energy, np.concatenate(frames, 1), np.concatenate(mix_frames), n, heard)
+    frames = np.concatenate(frames, 1)
+    stats = choose_stems(names, gram, dot, energy, frames, np.concatenate(mix_frames), n, heard)
     listed = {s.name for s in stats}
-    for k in names:
-        if k not in listed:
+    if set(HIT_PARTS) & set(names):
+        (raw_dir / HITS_DIR).mkdir(exist_ok=True)  # 비어 있어도 둔다: 여기에도 raw에도 없는 것은 무음이었다는 뜻이다(drums._hh_source)
+    for i, k in enumerate(names):
+        if k in listed:
+            continue
+        if k in HIT_PARTS and frames[i].max(initial=0) >= SILENT:
+            # 고르는 목록에는 넣지 않지만 타점 찾기에는 쓴다. 하이햇은 소리가 작아 목록에서 자주 빠지고, 지우면 그 곡의 하이햇을 모두 놓친다
+            files[k].replace(raw_dir / HITS_DIR / files[k].name)
+        else:
             files[k].unlink()
     if best:
         (raw_dir / EXACT_FILE).write_text(json.dumps([k for k in heard if k in listed]), encoding="utf-8")

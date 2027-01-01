@@ -13,6 +13,7 @@ import traceback
 from pathlib import Path
 
 os.environ.setdefault("TRACKTOOL_OUTPUT", str(Path(__file__).resolve().parent / "_qa0220_out"))
+os.environ.setdefault("TRACKTOOL_BASIC_HITS", "1")  # 드럼 타점 모델(ADTOF)은 test_adtof가 본다. 여기서는 예전 방법의 값을 잰다
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_flex as F  # noqa: E402  같은 합성 곡(노래·뜯는 소리·드럼 잡음, 9초)

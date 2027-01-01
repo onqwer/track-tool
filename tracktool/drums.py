@@ -1,6 +1,9 @@
-"""드럼 다시 치기: 킥·스네어·하이햇·탐을 친 때를 찾고, 고른 타격의 소리만 원본에서 떼어 낸다.
+"""드럼 다시 치기: 킥·스네어·하이햇·탐·심벌을 친 때를 찾고, 고른 타격의 소리만 원본에서 떼어 낸다.
 
-분리 모델은 '드럼'과 함께 킥·스네어·하이햇·탐을 따로도 내놓는다(raw 폴더). 타점은 그 원자료에서 찾는다.
+'드럼' 트랙의 타점은 ADTOF 모델(tracktool/adtof.py)로 찾는다(MDB Drums 12곡: 전체 F1 67.1 → 86.3, docs/CLOUD_TASKS.md N6).
+모델을 쓰지 못하면, 또 따로 꺼낸 킥·스네어·하이햇·탐 트랙은 아래의 예전 방법(find_hits)으로 찾는다.
+
+분리 모델은 '드럼'과 함께 킥·스네어·하이햇·탐을 따로도 내놓는다(raw 폴더). 예전 방법은 그 원자료에서 찾는다.
  1. 주파수마다 소리가 갑자기 커진 양(스펙트럼 변화량)의 봉우리를 후보로 본다.
  2. 그 트랙의 평소 타격보다 QUIET dB 넘게 작으면 버린다.
  3. 킥·스네어·탐은 서로 새어 들므로, 탐은 킥과 스네어보다, 스네어는 탐보다 클 때만 인정한다.
@@ -8,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -15,9 +19,10 @@ import soundfile as sf
 
 from .plan import RAW_GAIN
 
-PITCH = {"kick": 36, "snare": 38, "hh": 42, "toms": 45}  # 표준 MIDI 드럼 번호
-PART = {v: k for k, v in PITCH.items()}
-NAMES = {36: "킥", 38: "스네어", 42: "하이햇", 45: "탐"}
+PITCH = {"kick": 36, "snare": 38, "hh": 42, "toms": 45}  # 표준 MIDI 드럼 번호. 분리 모델이 따로 내놓는 네 가지
+CYMBAL = 49  # 심벌(크래시 1). ADTOF는 크래시와 라이드를 가르지 못해 모두 이 번호로 낸다
+PART = {v: k for k, v in PITCH.items()} | {CYMBAL: "cymbal"}
+NAMES = {36: "킥", 38: "스네어", 42: "하이햇", 45: "탐", CYMBAL: "심벌"}
 HOP, RISE, QUIET, GAP = 256, 0.1, 14.0, 0.05
 
 
@@ -67,28 +72,151 @@ def _raw(stems, track: str) -> dict[str, Path]:
     name = COPY.sub("", track)  # 복제한 드럼도 같은 드럼이다
     if kind(name) in PITCH:
         return {kind(name): Path(stems[track])}
-    folder = Path(stems[track]).parent / "raw"
-    return {k: folder / f"{k}.flac" for k in PITCH if k not in stems and _readable(folder / f"{k}.flac")} if name == "drums" else {}
+    if name != "drums":
+        return {}
+    from .separate import HITS_DIR
+    folder, out = Path(stems[track]).parent / "raw", {}
+    for k in PITCH:
+        if k in stems:
+            continue
+        for p in (folder / f"{k}.flac", folder / HITS_DIR / f"{k}.flac"):  # 고르는 목록에 없던 것은 hits에 있다(separate)
+            if _readable(p):
+                out[k] = p
+                break
+    return out
 
 
-def hits_in(stems, score: dict | None = None) -> list[dict]:
-    """모든 드럼 트랙의 타점을 음표 자료로. score에 구간 편집이 있으면 원자료도 같은 자리로 옮겨 본다."""
+def _heard(x: np.ndarray, whole: np.ndarray, sr: int) -> bool:
+    """x가 whole(드럼 트랙) 안에서 정말 들리는 소리인지: 0.1초 구간 가운데 whole보다 20dB 이내로 크고 -50dBFS를 넘는 곳이
+    곡의 5% 이상(plan.choose_stems가 트랙을 따로 둘 때와 같은 기준). 다른 소리만 새어 든 원자료에서 타점을 지어내지 않게 한다."""
+    from .plan import FRAME_SEC, MIN_ACTIVE
+    f = max(1, int(sr * FRAME_SEC))
+    k = min(len(x), len(whole)) // f
+    if not k:
+        return False
+    rms = lambda y: np.sqrt((y[:k * f].reshape(k, f).astype(np.float64) ** 2).mean(1))  # noqa: E731
+    a, b = rms(x), rms(whole)
+    return float(((a > b * 0.1) & (a > 10 ** (-50 / 20))).mean()) >= MIN_ACTIVE
+
+
+# 모델이 찾은 하이햇을 하이햇 원자료에서 정말 소리가 나는지로 거르는가(재기용: TRACKTOOL_HH_CHECK=1이면 켠다).
+# 켜면 MDB 12곡에서 진짜 하이햇 549개와 가짜 188개가 지워져 전체 F1이 86.3 → 80.9로 나빠진다. 진짜 하이햇도 원자료에서는 아주 작다.
+HH_CHECK = False
+
+
+def _mono(p: Path, runs=None) -> tuple[np.ndarray, int]:
+    """트랙·원자료 파일 → 원래 크기의 모노. raw의 FLAC은 절반 크기로 저장돼 있어 되돌리고, 구간 편집을 따라 옮긴다."""
+    from .arrange import render
+    a, sr = sf.read(str(p), dtype="float32", always_2d=True)
+    x = a.mean(1)
+    if p.suffix == ".flac":
+        x = x / np.float32(RAW_GAIN)
+        if runs:
+            x = render(x[None], runs, sr)[0]
+    return x, sr
+
+
+def _heard_at(hh: np.ndarray, whole: np.ndarray, sr: int, times: list[float]) -> list[bool]:
+    """타격마다: 그 시각부터 0.1초 동안 하이햇 원자료가 드럼 트랙보다 20dB 이내로 크고 -50dBFS를 넘는가
+    (plan.choose_stems가 트랙을 따로 둘 때 '들리는 구간'으로 보는 기준과 같다)."""
+    from .plan import FRAME_SEC
+    f = max(1, int(sr * FRAME_SEC))
+    rms = lambda y, a: float(np.sqrt(np.mean(np.square(y[a:a + f], dtype=np.float64)))) if a < len(y) else 0.0  # noqa: E731
+    out = []
+    for t in times:
+        a = max(int(round(t * sr)), 0)
+        h = rms(hh, a)
+        out.append(h > 0.1 * rms(whole, a) and h > 10 ** (-50 / 20))
+    return out
+
+
+def _hh_source(stems, track: str, parts: dict[str, Path]) -> Path | None | bool:
+    """하이햇을 거를 원자료. 나눌 때 무음이라 남기지 않았으면 False(모두 없는 하이햇), 알 길이 없으면 None(거르지 않는다).
+
+    raw/hits 폴더가 없는 예전 작업은 들리는 하이햇의 원자료도 지웠으므로(MDB 12곡 가운데 9곡) 없다고 단정하지 않는다."""
+    from .separate import HITS_DIR
+    if "hh" in parts:
+        return parts["hh"]
+    return False if (Path(stems[track]).parent / "raw" / HITS_DIR).is_dir() else None
+
+
+def model_hits(x: np.ndarray, sr: int, parts: dict[str, np.ndarray] | None = None, hh=None, check: bool | None = None,
+               want=None) -> dict[str, list[tuple[float, float]]]:
+    """드럼 트랙 소리(원래 크기, 모노) → {kick·snare·hh·toms·cymbal: [(시각, 세기 0~1)]}. 모델을 쓰지 못하면 adtof.Unavailable.
+
+    parts: 세기를 잴 원자료 {이름: 소리}(없는 갈래와 심벌은 드럼 트랙 소리로 잰다). hh: 하이햇 원자료 소리, False면 하이햇을 모두 뺀다.
+    want: 낼 갈래(없으면 모두). 세기는 find_hits처럼 타격 뒤 0.07초의 가장 큰 소리 ÷ 그 갈래의 평소(90%) 타격."""
+    from . import adtof
+    found = adtof.hear(x, sr)
+    check = os.environ.get("TRACKTOOL_HH_CHECK", "1" if HH_CHECK else "0") != "0" if check is None else check
+    if check and found.get("hh") and hh is not None:
+        found["hh"] = [] if hh is False else [t for t, ok in zip(found["hh"], _heard_at(hh, x, sr, found["hh"])) if ok]
+    loud_of: dict = {}
+    out: dict[str, list] = {}
+    for k, times in found.items():
+        if not times or (want is not None and k not in want):
+            continue
+        src = (parts or {}).get(k)
+        key = k if src is not None and len(src) > 2048 else "whole"
+        if key not in loud_of:
+            loud_of[key] = _feature(src if key == k else x, sr)[1]
+        loud = loud_of[key]
+        j = np.minimum(np.round(np.asarray(times) * sr / HOP).astype(int), len(loud) - 1)
+        usual = float(np.percentile(loud[j], 90)) or 1.0
+        out[k] = [(round(t, 3), round(float(np.clip(0.8 * loud[i] / usual, 0.05, 1)), 2)) for t, i in zip(times, j)]
+    return out
+
+
+def _to_notes(track: str, hits: dict[str, list[tuple[float, float]]]) -> list[dict]:
+    notes = []
+    for k, got in hits.items():
+        p = PITCH.get(k, CYMBAL)
+        for i, (s, v) in enumerate(got):
+            e = min(s + 0.12, got[i + 1][0]) if i + 1 < len(got) else s + 0.12
+            notes.append({"t": track, "s": s, "e": round(max(e, s + 0.03), 3), "p": p, "v": v})
+    return notes
+
+
+def hits_in(stems, score: dict | None = None, why: list | None = None) -> list[dict]:
+    """모든 드럼 트랙의 타점을 음표 자료로. score에 구간 편집이 있으면 원자료도 같은 자리로 옮겨 본다.
+
+    '드럼' 트랙은 ADTOF로 찾는다. 따로 꺼낸 킥·스네어·하이햇·탐 트랙이 있으면 그 갈래는 드럼 트랙에 들어 있지 않으므로
+    드럼 트랙에서 찾은 것은 버리고 그 트랙에서 예전 방법으로 찾는다. 모델을 쓰지 못하면 까닭을 why에 넣고 예전 방법으로 찾는다."""
+    from . import adtof
     from .arrange import render, runs_of
+    from .score import COPY
+    from .separate import HITS_DIR
     notes = []
     for track in stems:
         parts = _raw(stems, track)
+        runs = runs_of(score or {}, track)
+        if COPY.sub("", track) == "drums":
+            try:
+                x, sr = _mono(Path(stems[track]), runs)
+                raws = {k: _mono(p, runs)[0] for k, p in parts.items()}
+                src = _hh_source(stems, track, parts)
+                hh = src if src is None or src is False else raws["hh"] if src == parts.get("hh") else _mono(src, runs)[0]
+                want = [k for k in adtof.NAMES if k not in stems]  # 따로 꺼낸 갈래는 드럼 트랙에 없다
+                notes += _to_notes(track, model_hits(x, sr, raws, hh, want=want))
+                continue
+            except adtof.Unavailable as e:
+                if why is not None and str(e) not in why:
+                    why.append(str(e))
         if not parts:
             continue
-        x = {}
+        x, whole = {}, None
         for k, p in parts.items():
             a, sr = sf.read(str(p), dtype="float32", always_2d=True)
             x[k] = a.mean(1)
-            if (runs := runs_of(score or {}, track)) and p.suffix == ".flac":
+            if runs and p.suffix == ".flac":
                 x[k] = render(x[k][None], runs, sr)[0]
-        for k, hits in find_hits(x, sr).items():
-            for i, (s, v) in enumerate(hits):
-                e = min(s + 0.12, hits[i + 1][0]) if i + 1 < len(hits) else s + 0.12
-                notes.append({"t": track, "s": s, "e": round(max(e, s + 0.03), 3), "p": PITCH[k], "v": v})
+            if p.parent.name == HITS_DIR:  # 고르는 목록에서 빠진 원자료는 드럼 트랙 안에서 정말 들릴 때만 쓴다
+                if whole is None:
+                    w, wsr = sf.read(str(stems[track]), dtype="float32", always_2d=True)
+                    whole = w.mean(1) if wsr == sr else np.zeros(0, np.float32)
+                if not _heard(x[k] / RAW_GAIN, whole, sr):
+                    del x[k]
+        notes += _to_notes(track, find_hits(x, sr))
     return notes
 
 

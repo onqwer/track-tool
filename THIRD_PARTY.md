@@ -28,7 +28,14 @@ SOFTWARE.
 - Stem Fission — Copyright (c) Meta Platforms, Inc. and affiliates — https://github.com/facebookresearch/stem-fission
 - PupuM2D(소리를 듣는 앞부분의 바탕) — Copyright (c) 2026 PupuM2D contributors — https://github.com/sizigi/PupuM2D
 
+`tracktool/adtof.py`(드럼 타점 찾기)의 계산은 아래 프로젝트의 코드를 옮긴 것이다.
+
+- ADTOF — Mickael Zehren, Marco Alunno, Paolo Bientinesi — https://github.com/MZehren/ADTOF — CC BY-NC-SA 4.0(비상업, 같은 조건으로). 구조와 가중치(Frame RNN, ADTOF 자료만으로 배운 판)
+- ADTOF-pytorch — Xavier Riley — https://github.com/xavriley/ADTOF-pytorch (커밋 85c192e) — PyTorch로 옮긴 코드와 가중치. 저장소에 라이선스 파일이 없다. 트랙 툴은 개인용이라 원본의 조건 안에서 쓴다
+
 # 따로 받아 쓰는 것 (이 저장소에는 들어 있지 않음)
+
+- ADTOF Frame RNN 가중치 (위의 두 프로젝트, CC BY-NC-SA 4.0, 3.6MB) — https://github.com/xavriley/ADTOF-pytorch 커밋 85c192e의 `src/adtof_pytorch/data/adtof_frame_rnn_pytorch_weights.pth`. 드럼 타점을 처음 찾을 때 `models`에 받고 크기와 SHA-256을 확인한다
 
 - MuseScore_General.sf3 (S. Christian Collins 외, MIT) — https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/
 - SheetSage2 (m-a-p, CC BY-NC 4.0, 비상업용, 0.23GB) — https://huggingface.co/m-a-p/SheetSage2 와 그 바탕 모델 MERT-v2-FullSong (m-a-p, CC BY-NC 4.0, 2.53GB) — https://huggingface.co/m-a-p/MERT-v2-FullSong . 화음 찾기(`tracktool/chord_ai.py`). 처음 쓸 때 모델과 그 코드를 `models/sheetsage2`에 받는다

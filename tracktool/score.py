@@ -422,11 +422,14 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
         if every:
             song = Song(every, tools, lambda k: _padded(stems[k], sr, size), sr, float(np.median(np.diff(beats))) if len(beats) > 1 else 0.5)
             notes, maybe = fix(notes, song, judge(song))
-    report(0.96, "드럼 타점 찾는 중")
+    report(0.96, "드럼 타점 찾는 중 (처음 한 번은 타점 모델 3.6MB를 받아요)")
     from .drums import hits_in
-    notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried) + carried["notes"]
+    why: list[str] = []
+    notes = notes + hits_in({k: p for k, p in stems.items() if k not in kept}, carried, why) + carried["notes"]
+    if why:
+        report(0.99, f"{why[0]} 드럼 타점은 기본 방법으로 찾았어요.")
     score = _save({"seconds": round(seconds, 3), "beats": [round(b, 3) for b in beats], "bar": offset, "meter": 4, "fine": 1, "beats_by": beats_by, "tracks": list(stems),
-                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": now, "notes_by": notes_by, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
+                  "peaks": peaks, "chords": _named(chords, False), "easy": _named(chords, True), "chords_by": by, **({"hits_by": f"기본: {why[0]}"} if why else {}), **key_fields(spans), "notes": notes, "maybe": maybe, "hits": 1, "ear": now, "notes_by": notes_by, **{k: v for k, v in carried.items() if k != "notes" and (v or k == "made")}}, stems, folder)
     for old in ("undo", "redo", "hits"):  # 예전 트랙의 되돌리기 자료는 쓸 수 없다. 새 노트를 무사히 쓴 다음에 지운다
         shutil.rmtree(Path(folder) / old, ignore_errors=True)
     session.restart_log(folder)
