@@ -391,7 +391,10 @@ def _make_notes(state, progress, again):
         again = again or old_ear(state["stems"], state["dir"]) == "fresh"
         None if again else add_hits(state["stems"], state["dir"])
         if again or not load_score(state["stems"], state["dir"]):
-            by = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m)).get("chords_by", "")
+            made = build_score(state["stems"], state["dir"], lambda f, m: progress(f, desc=m))
+            by = made.get("chords_by", "")
+            if made.get("notes_by", "").startswith("기본: "):
+                gr.Warning(f"음표를 두 번째 귀(MuScriptor) 없이 찾았어요. {made['notes_by'][4:]}")
             if by.startswith("기본") and not os.environ.get("TRACKTOOL_BASIC_CHORDS"):
                 gr.Warning(f"화음을 덜 정확한 기본 방법으로 찾았어요. {by[4:]}")
         else:
