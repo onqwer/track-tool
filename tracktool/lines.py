@@ -17,7 +17,7 @@ import numpy as np
 NFFT, HOP = 4096, 512
 HARM = 12
 GAP, HIT, TAIL = 1.8, 16, 4  # 배음이 겹쳤다고 볼 거리(칸), 겹침을 따질 배음 수, 음이 끝난 뒤의 여운(칸)
-WEIGHTS = Path(__file__).with_name("lines.npz")
+WEIGHTS = Path(__file__).parent / "assets" / "lines.npz"
 MIN_NOTES = 12
 SMALL = 5, .03  # 라인으로 볼 가장 적은 음표 수와 몫
 WIDTH, DEPTH, HEADS = 96, 4, 6
