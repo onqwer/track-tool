@@ -7,6 +7,12 @@
 
 ---
 
+## 2027-01-01 15:40 KST 뒤 · J17 주법 알아내기 레퍼런스 (PR 없음)
+- 공개된 방법 중 99%에 가까운 것은 없다: 기타 독주 이벤트 매크로 F1 24.6(MERTech), TART 주법 정확도 76%. 로직 프로에도 없는 기능이라 기준은 계획서의 99%.
+- 잴 자료: IDMT-SMT-Guitar V2(음 약 4,700개, 벤딩·슬라이드·비브라토·하모닉스·데드 노트, CC BY-NC-ND), IDMT-SMT-Bass Single-Track(슬랩 포함, 20.5MB).
+- 제안: 재는 도구 먼저, 벤딩·비브라토·슬라이드는 J15의 음높이 곡선에서 규칙으로 시작. 뮤트·데드 노트·슬랩은 학습이 필요하고 공개 가중치가 없다.
+- 자세히: docs/cloud/refs-J17-techniques.md. main은 301824f 그대로라 새 점검 없음.
+
 ## 2027-01-01 15:40 KST · N8 악기 이름 재기 → PR #62 (cloud/n8-instrument-score)
 - 새 파일만: `tests/measure_instrument.py`, `tests/test_measure_instrument.py`(6개 통과, test.bat엔 안 넣음). 앱 코드 안 고침.
 - 앱의 트랙 이름 = 분리 모델 소리 이름 그대로(STEM_KO 키), 따로 듣고 이름을 바꾸는 단계는 없다. AST 악기 추정은 보여 주기만 해서 안 잰다.
