@@ -17,6 +17,7 @@ NFFT, HOP = 4096, 512
 HARM = 12
 GAP, HIT, TAIL = 1.8, 16, 4  # 배음이 겹쳤다고 볼 거리(칸), 겹침을 따질 배음 수, 음이 끝난 뒤의 여운(칸)
 WEIGHTS = Path(__file__).with_name("lines.npz")
+SMALL = 5, .03  # 라인으로 볼 가장 적은 음표 수와 몫
 WIDTH, DEPTH, HEADS = 96, 4, 6
 
 
@@ -184,6 +185,16 @@ def group(Z: np.ndarray, count: int | None = None, top: int = 8) -> np.ndarray:
         if best is None or v > best[0]:
             best = (v, g)
     g = best[1]
+    while not count:  # 음 몇 개뿐인 묶음은 라인이 아니라 잘못 찾은 음일 때가 많아 가장 잘 맞는 라인에 넣는다
+        size = np.bincount(g)
+        few = np.where((size > 0) & (size < max(SMALL[0], SMALL[1] * n)))[0]
+        if not len(few) or (size > 0).sum() < 2:
+            break
+        j = few[size[few].argmin()]
+        i = np.where(g == j)[0]
+        S = np.array([Z[np.ix_(i, g == q)].mean(1) if size[q] and q != j else np.full(len(i), -np.inf) for q in range(len(size))])
+        g[i] = S.argmax(0)
+    g = np.unique(g, return_inverse=True)[1]
     order = np.argsort(-np.bincount(g, minlength=int(g.max()) + 1))
     return np.argsort(order)[g]
 
