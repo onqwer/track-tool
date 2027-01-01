@@ -20,9 +20,10 @@
     try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; return; }
     if (!root.isConnected) return;  // 받는 사이에 또 새로 그렸다
     // 위: 듣기와 재생(넘겨도 화면에 붙어 있다) / 가운데: 악보 / 아래: 음표를 고르면 나오는 편집 줄
-    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button><label title="악기로 연주할 때만 쓰입니다. 원래 소리와 노트는 그대로예요">박자 <select data-grid aria-label="연주 박자"><option value="1">딱 맞춤</option><option value="0.5">반쯤 맞춤</option><option value="0">친 그대로</option></select></label></span><span class="tt-now"></span>
+    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button><label title="악기로 연주할 때만 쓰입니다. 원래 소리와 노트는 그대로예요">박자 <select data-grid aria-label="연주 박자"><option value="1">딱 맞춤</option><option value="0.5">반쯤 맞춤</option><option value="0">친 그대로</option></select></label></span><span class="tt-lcd" role="group" aria-label="지금 자리와 곡의 빠르기·박자·조·화음"><span class="tt-pos" title="마디 . 박"></span><span class="tt-now" title="지금 / 전체"></span><button data-a="totempo" title="빠르기 고치기"></button><button data-a="tometer" title="박자 고치기"></button><span class="tt-key" title="지금 자리의 조"></span><button data-a="tochord" title="지금 자리의 화음 고치기"></button></span>
         <span class="tt-right"><button data-a="out" aria-label="축소" title="축소 (-)">−</button><button data-a="in" aria-label="확대" title="확대 (+)">+</button><button
-        data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button></span></div>
+        data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button><button data-a="keys" aria-expanded="false" aria-label="단축키" title="단축키 보기">⌨</button></span></div>
+      <div class="tt-shorts" hidden></div>
       <div class="tt-mix" role="status"></div></div>
       <div class="tt-body"><div class="tt-heads" role="group" aria-label="트랙"><div class="tt-corner"><button data-a="pickall"></button><button data-a="all" hidden>모두 듣기</button></div></div>
         <div class="tt-roll" tabindex="0" aria-label="화음과 트랙별 음표"><canvas></canvas><div class="tt-space"></div><div class="tt-ruler" title="끌어서 재생 위치 옮기기"></div><div class="tt-line" title="끌어서 재생 위치 옮기기"></div></div></div>
@@ -207,7 +208,11 @@
     }
     const now = () => {
       const t = at0(), c = (easy ? D.easy : D.chords).find(c => c.s <= t && t < c.e);
-      $(".tt-now").textContent = clock(t) + " / " + clock(D.seconds) + (c ? " · " + c.n : "");
+      const i = D.beats.findLastIndex(b => b <= t + 0.03), k = (D.keys || []).find(k => k.s <= t && t < k.e), put = (s, v) => { const x = $(s); if (x.textContent !== v) x.textContent = v; };  // 재생 중 1초에 60번 오므로 바뀐 칸만 쓴다
+      put(".tt-pos", i < 0 ? "–" : `${Math.floor((i - D.bar) / M) + 1}.${((i - D.bar) % M + M) % M + 1}`);
+      put(".tt-now", clock(t) + " / " + clock(D.seconds));
+      put(".tt-key", k ? k.n.replace(" major", " 장조").replace(" minor", " 단조") : "–");
+      put('[data-a="tochord"]', c ? c.n : "–");
     };
     const isHit = n => conf.drums.includes(n.t);
     const called = (t, p) => conf.drums.includes(t) ? HITS[p] || "" : lanes.find(l => l.t === t)?.kit ? KIT[p] || pitch(p) : pitch(p);
@@ -617,7 +622,10 @@
     const FLATS = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#" };
     const beat = (how, more = {}) => act("beats", null, { how, ...more });
     { const b = D.beats, gaps = b.slice(1).map((t, i) => t - b[i]).sort((x, y) => x - y), mid = gaps[gaps.length >> 1]; let n = 0; b.slice(1).forEach((t, i) => { n += Math.max(Math.round((t - b[i]) / mid), 1); });
-      $(".tt-bpm").textContent = b.length > 3 ? `${(60 * n / (b[b.length - 1] - b[0])).toFixed(1)} BPM` : "박을 찾지 못했어요"; root.querySelectorAll(".tt-beats button[data-a^=b], [data-meter]").forEach(x => { x.disabled = b.length < 4; }); }
+      const bpm = b.length > 3 ? `${(60 * n / (b[b.length - 1] - b[0])).toFixed(1)} BPM` : ""; $(".tt-bpm").textContent = bpm || "박을 찾지 못했어요";
+      $('[data-a="totempo"]').textContent = bpm || "박 없음"; $('[data-a="tometer"]').textContent = M + "/4"; $('[data-a="tometer"]').hidden = $(".tt-pos").hidden = !bpm;  // 악보(notation.py)와 같이 한 박을 4분음표로 적는다
+      $(".tt-key").hidden = !(D.keys || []).length; $('[data-a="tochord"]').hidden = !D.chords.length;
+      root.querySelectorAll(".tt-beats button[data-a^=b], [data-meter]").forEach(x => { x.disabled = b.length < 4; }); }
     $('[data-a="bfound"]').hidden = !D.found;
     const showChord = () => {
       $(".tt-chord").textContent = chord ? `${fine(chord.s)} ~ ${fine(chord.e)} ${chord.n}` : "악보 위쪽의 화음 칸을 누르거나, 반복 구간을 고르세요.";
@@ -628,7 +636,12 @@
     showing = showChord;
     const chordAt = t => { const c = D.chords.find(c => c.s <= t && t < c.e); chord = c && chord && c.s === chord.s ? null : c || null; showChord(); draw(); };
     const putChord = name => { const c = chord || (loop.on ? loop : null); if (c) act("chord", null, { s: c.s, e: c.e, name }); };
+    // 위 막대의 칸을 누르면 그것을 고치는 곳을 편다
+    const toFix = s => { const d = $(".tt-beats"); d.open = true; keep(); const x = $(s); x.closest(".tt-bar").scrollIntoView({ block: "center" }); x.focus({ preventScroll: true }); };
     Object.assign(parts, {
+      totempo() { toFix('[data-a="bdouble"]'); }, tometer() { toFix("[data-meter]"); },
+      tochord() { const t = at0(), c = D.chords.find(c => c.s <= t && t < c.e); if (c) { chord = c; showChord(); draw(); } toFix("[data-root]"); },
+      keys(b) { const x = $(".tt-shorts"); x.hidden = !x.hidden; b.setAttribute("aria-expanded", !x.hidden); },
       bdouble() { beat("double"); }, bhalf() { beat("half"); }, bsteady() { beat("steady"); }, bfirst() { beat("first", { at: au.currentTime }); }, bpull() { beat("pull", { at: au.currentTime }); },
       bback() { beat("shift", { value: -0.01 }); }, bahead() { beat("shift", { value: 0.01 }); }, bfine() { beat("fine"); }, bfound() { beat("found"); },
       cset() { putChord($("[data-root]").value + $("[data-shape]").value); }, cnone() { putChord(""); }, cfit() { if (picked.size) act("fit"); else say("화음에 맞출 음표를 먼저 고르세요."); },
@@ -766,14 +779,19 @@
       say((k === "want" ? "뽑을 소리: " : "다른 소리: ") + fine(exFrom) + "-" + fine(t) + " — 아래 '나누기'에서 뽑으세요"); exFrom = null; draw();
     };
     root.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b && does[b.dataset.a]) does[b.dataset.a](b); });
+    // 단축키: [누르는 키들, 하는 일, 동작, Shift를 가리는가, 보이는 이름]. 처리와 안내가 이 표 하나를 쓴다
+    const pickAll = () => { const on = ids().map(i => conf.tracks[i]); D.notes.forEach((n, i) => (!on.length || on.includes(n.t)) && picked.add(i)); tell(); };
+    const SHORTS = [[[" "], "재생 · 멈춤", does.play, 0, "Space"], [["c"], "구간 반복", does.loop, 0, "C"], [["a"], "원본 · 악기 바꿔 듣기", () => hear(!raw), 0, "A"],
+      [["Home"], "처음으로", () => seek(0), 0, "Home"], [["ArrowLeft"], "2초 되감기", () => seek(au.currentTime - 2), 0, "←"], [["ArrowRight"], "2초 건너뛰기", () => seek(au.currentTime + 2), 0, "→"],
+      [["+", "="], "확대", does.in, 0, "+"], [["-"], "축소", does.out, 0, "−"], [["Ctrl+a"], "음표 모두 고르기", pickAll, 0, "Ctrl+A"], [["Escape"], "고르기 풀기", does.clear, 0, "Esc"],
+      [["ArrowUp"], "고른 음 반음 위로", () => picked.size && does.up(), 0, "↑"], [["ArrowDown"], "고른 음 반음 아래로", () => picked.size && does.down(), 0, "↓"], [["Delete"], "고른 음 지우기", () => picked.size && does.erase(), 0, "Delete"],
+      [["Ctrl+z"], "되돌리기", does.undo, 1, "Ctrl+Z"], [["Ctrl+y", "Ctrl+Shift+z"], "다시 하기", does.redo, 0, "Ctrl+Y"]];
     roll.addEventListener("keydown", e => {
-      const k = e.key, cmd = e.ctrlKey || e.metaKey, z = cmd && !e.shiftKey && k.toLowerCase() === "z", y = cmd && (k.toLowerCase() === "y" || e.shiftKey && k.toLowerCase() === "z");
-      const all = () => { const on = ids().map(i => conf.tracks[i]); D.notes.forEach((n, i) => (!on.length || on.includes(n.t)) && picked.add(i)); tell(); };
-      const f = z ? does.undo : y ? does.redo : cmd && k.toLowerCase() === "a" ? all : e.ctrlKey || e.metaKey || e.altKey ? null : { " ": does.play, c: does.loop, C: does.loop, a: () => hear(!raw), A: () => hear(!raw), Escape: does.clear, "+": does.in, "=": does.in, "-": does.out,
-        ArrowLeft: () => seek(au.currentTime - 2), ArrowRight: () => seek(au.currentTime + 2), Home: () => seek(0),
-        ArrowUp: () => picked.size && does.up(), ArrowDown: () => picked.size && does.down(), Delete: () => picked.size && does.erase() }[k];
-      if (f) { e.preventDefault(); f(); }
+      const cmd = e.ctrlKey || e.metaKey, k = e.key.length === 1 ? e.key.toLowerCase() : e.key, name = cmd ? "Ctrl+" + (e.shiftKey ? "Shift+" : "") + k : e.altKey ? "" : k;
+      const s = SHORTS.find(s => s[0].includes(name) || cmd && s[0].includes("Ctrl+" + k) && !s[3]);
+      if (s) { e.preventDefault(); s[2](); }
     });
+    $(".tt-shorts").innerHTML = "<b>단축키</b><small>악보를 한 번 누른 뒤에 쓸 수 있어요.</small><dl>" + SHORTS.map(s => `<div><dt>${s[4]}</dt><dd>${s[1]}</dd></div>`).join("") + "</dl>";
     // 마우스는 그냥 끌면, 손가락은 '끌어서 고르기'를 켜고 끌면 네모 안의 음표가 모두 골라진다. 그냥 누르면 음표 하나 또는 재생 위치
     let down = null, dragged = false, grab = null;  // grab: 끌고 있는 음 {n, l, edge, x, y, dx, dy}
     const spot = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left + roll.scrollLeft, e.clientY - r.top]; };

@@ -111,6 +111,22 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-bar, .tt-score .tt-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 .tt-score .tt-right { margin-left: auto; display: flex; gap: 6px; }
 .tt-score .tt-now { font-variant-numeric: tabular-nums; font-size: 14px; }
+/* 위 막대의 곡 상태 칸. 값이 바뀌어도 자리가 흔들리지 않게 너비를 잡아 둔다 */
+.tt-score .tt-lcd { display: inline-flex; align-items: center; gap: 2px; padding: 0 8px; border-radius: 8px; background: #111827; color: #f9fafb; font-variant-numeric: tabular-nums; }
+.tt-score .tt-lcd > * { padding: 0 6px; font-size: 14px; white-space: nowrap; text-align: center; }
+.tt-score .tt-lcd > span { color: #f9fafb; }  /* 밝은 화면에서는 Gradio가 글자를 어둡게 정한다 */
+.tt-score .tt-lcd > button { background: none; border: 0; color: #fdba74; }
+.tt-score .tt-lcd .tt-pos { min-width: 3.4em; font-weight: 700; font-size: 16px; }
+.tt-score .tt-lcd .tt-key { min-width: 4.2em; }
+.tt-score .tt-lcd [data-a=tochord] { min-width: 4.6em; }
+.tt-score .tt-shorts { padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--border-color-primary); border-radius: 8px; font-size: 13px; max-height: 45vh; overflow-y: auto; }
+.tt-score .tt-shorts small { margin-left: 8px; color: var(--body-text-color-subdued); }
+.tt-score .tt-shorts dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px 16px; margin: 6px 0 0; }
+.tt-score .tt-shorts dl div { display: flex; gap: 8px; }
+.tt-score .tt-shorts dt { min-width: 4.6em; font-weight: 700; }
+.tt-score .tt-shorts dd { margin: 0; }
+@media (pointer: coarse) and (max-width: 640px) { .tt-score .tt-right [data-a=keys] { display: none; } }
+@media (pointer: coarse) { .tt-score .tt-top button, .tt-score .tt-top select { min-height: 48px; min-width: 48px; } }
 .tt-score .tt-hint { font-size: 13px; color: var(--body-text-color-subdued); }
 .tt-score .tt-more summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
 .tt-score .tt-more b { font-size: 13px; min-width: 6em; }
@@ -203,6 +219,11 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
   #tt-chat { height: 200px !important; min-height: 0 !important; }
   .tt-stack { flex-direction: column !important; }
   .tt-stack > * { width: 100% !important; min-width: 0 !important; }
+  /* 위 막대: 재생과 확대가 한 줄, (악기 듣기가 있으면 한 줄), 곡 상태가 한 줄 */
+  .tt-score .tt-top .tt-right { order: 1; }
+  .tt-score .tt-top .tt-ab { order: 2; flex-basis: 100%; align-items: center; }
+  .tt-score .tt-top .tt-lcd { order: 3; flex: 1 1 100%; justify-content: space-between; padding: 0 2px; }
+  .tt-score .tt-lcd > * { padding: 0 4px; }
   .tt-score .tt-body { grid-template-columns: 76px minmax(0, 1fr); }
   .tt-score .tt-adjust b { width: 100%; }
   .tt-score .tt-adjust label { flex-basis: 100%; }
