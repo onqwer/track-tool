@@ -7,6 +7,15 @@
 
 ---
 
+## 2027-01-01 10:30 KST — 0.25.0 병합 뒤 PR 43·54 충돌 풀기
+
+- main 0.25.0(596ece7)이 들어와 PR 43·54가 `test.bat`에서만 충돌했다. main을 합쳐 풀었고 둘 다 충돌 없음.
+- PR 54: 0.25.0의 새 시험 `test_open_ready`도 `TRACKTOOL_BASIC_HITS=1`을 켜게 했다(예전 방법 값을 재는 시험들과 같게).
+- 점검: 54의 test_adtof·hear·delete·arrange·sounds·measure_drums 통과, 43의 test_drum_raw 통과. `test_open_ready`는 main에서도 basic_pitch가 없어 실패한다(환경).
+- 새 지시 없음(CLOUD_TASKS.md dc342ca 그대로). PC의 43·54 판정을 기다린다.
+
+---
+
 ## 2027-01-01 10:19 KST — N6: 드럼 트랙 타점을 ADTOF로 (PR 54)
 
 - PR 54, 브랜치 `cloud/n6-adtof-app`(main c0cb6e0에서). 새 `tracktool/adtof.py`, `drums.py`, `score.py`(타점 넣는 곳), `THIRD_PARTY.md`, 시험. 지시 목록 밖으로 `assets/score.js` 세 줄을 고쳤다. 드럼 줄이 35~46이라 심벌 음표를 그리지도 고르지도 못해서다.
