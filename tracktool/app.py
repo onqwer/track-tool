@@ -50,7 +50,7 @@ from .beats import tempo
 from .plan import CHILDREN, MAX_AUTO, MIX_FILE, SPLIT_NAME, apply_plan, load_stats, mark_kept, plan_markdown
 from .player import file_url, player_html, score_html, score_rev, write_mp3
 from .remaster import LOUDNESS, limit, lufs, remaster
-from .score import (LOOP, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, renew_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
+from .score import (LOOP, join_track, owners, add_audio, COPY, add_hits, add_note, build_score, change_notes, clean_stems, copy_tracks, drop_tracks, edit_beats, renew_beats, fit_chords, flex_notes, forget, is_drum, keep_made, load_score,
                     load_view, make_tracks, merge_tracks, move_notes, neat, notes_by_track, old_ear, put_back, redo, set_auto, set_chord, split_track, tops, tune_notes, undo)
 from .separate import INSIDE, STEM_KO, kind, pick_device, reseparate, separate
 from .voices import ROLE_KO, split_voices
@@ -1228,6 +1228,8 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
         parts = pick_sound(src, out, want, others, dev, say)
     else:
         parts = split_layers(src, int(count), out, dev, say)
+    if _edited(state):
+        return _cut_kept(state, name, parts)
     stems = {}
     for n, p in state["stems"].items():
         stems.update({k: str(v) for k, v in parts.items()} if n == name else {n: p})
@@ -1235,6 +1237,26 @@ def do_cut(state, which, way, count=5, want="", others="", progress=gr.Progress(
     state["stems"] = stems
     session.hand_over(state["dir"], {k: name for k in parts})
     return _after_load(state) + _plan_updates(state, next(iter(parts)))
+
+
+def _edited(state) -> bool:
+    """음표·박자·화음이나 트랙을 고친 곡인가. 그러면 트랙을 나누거나 합칠 때 노트를 새로 만들지 않고 이어받는다."""
+    from .score import can_undo
+    return bool(load_score(state["stems"], state["dir"]) and can_undo(state["stems"], state["dir"]))
+
+
+def _cut_kept(state, name, parts):
+    """고친 곡의 트랙을 나눈 조각으로 바꾼다. 음표는 그 음이 가장 크게 들리는 조각으로 가고, 다른 트랙·박자·화음은 그대로다. 되돌릴 수 있다."""
+    from .drums import hits_in
+    stems, here = state["stems"], state["dir"]
+    with tempfile.TemporaryDirectory(dir=here) as tmp:  # 같은 디스크에 두어야 제자리로 옮길 수 있다
+        new = {k: str(shutil.move(p, Path(tmp) / f"{k}.wav")) for k, p in parts.items()}  # 되돌리기는 마지막 것부터라 예전에 쓴 이름을 또 써도 겹치지 않는다
+        owner = owners(load_score(stems, here), name, new)
+        found = [] if is_drum(name) else [k for k in new if is_drum(k)]
+        hits = hits_in({k: new[k] for k in found}) if found else []  # 새로 나온 드럼 조각에는 옮길 음표가 없어 타점을 찾는다
+        split_track(stems, here, name, new, owner, hits)
+    session.hand_over(here, {k: name for k in new})
+    return _after_load(state) + _plan_updates(state, next(iter(new)))
 
 
 def _cut_lines(state, name, dev, say):
@@ -1280,6 +1302,10 @@ def do_join(state, which):
     base, parts = _pieces(name, stems)
     if len(parts) < 2 or base in stems:
         raise gr.Error("이 트랙은 더 나눈 조각이 아니에요. '신스 2겹'처럼 나뉜 트랙을 골라 주세요.")
+    if _edited(state):
+        join_track(stems, state["dir"], base, parts)
+        session.hand_over(state["dir"], {base: parts[0]})
+        return _after_load(state) + _plan_updates(state, base)
     tracks, sr = Session({k: stems[k] for k in parts}).load()
     whole = save_audio(sum(tracks.values()), sr, Path(state["dir"]) / "stems" / f"{base}.wav", "float")
     out = {}

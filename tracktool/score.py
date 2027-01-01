@@ -1311,9 +1311,53 @@ def copy_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
     return new
 
 
-def split_track(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, name: str, pieces: dict[str, str | os.PathLike], owner: list[int]) -> dict:
+def owners(score: dict, name: str, pieces: dict[str, str | os.PathLike]) -> list[int]:
+    """name의 음표마다 그 음이 가장 크게 들리는 조각의 번호. 음높이가 있는 음은 그 음의 배음에서, 드럼은 치는 순간의 전체 크기로 잰다.
+    음높이가 있는 음은 드럼 조각에, 드럼 타점은 음높이가 있는 조각에 주지 않는다(그런 조각뿐이면 가린다)."""
+    import librosa
+    mine = [n for n in score["notes"] if n["t"] == name]
+    fits = [i for i, k in enumerate(pieces) if is_drum(k) == is_drum(name)] or list(range(len(pieces)))
+    size = np.zeros((len(mine), len(fits)))
+    for j, i in enumerate(fits):
+        a, sr = load_audio(list(pieces.values())[i])
+        a = a.mean(0)
+        if is_drum(name):
+            size[:, j] = [float(np.sum(a[int(n["s"] * sr):int((n["s"] + 0.05) * sr)] ** 2)) for n in mine]
+        else:
+            spec = np.abs(librosa.stft(librosa.resample(a, orig_sr=sr, target_sr=SR), n_fft=NFFT, hop_length=HOP)) ** 2
+            size[:, j] = [_loudness(spec, n["p"], n["s"], n["e"], SR) for n in mine]
+    return [fits[j] for j in size.argmax(1)] if mine else []
+
+
+def join_track(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, base: str, parts: list[str]) -> dict:
+    """나눈 조각들을 나누기 전 이름(base)의 트랙 하나로 더한다. 음표도 함께 온다. 되돌릴 수 있다."""
+    score = _open(stems, folder)
+    audio, sr = _all({k: stems[k] for k in parts})
+    whole = sum(audio.values())
+    for n in score["notes"] + score.get("maybe", []):
+        if n["t"] in parts:
+            n["t"] = base
+        if n.get("f") in parts:
+            n.pop("f")
+    for key in ("auto", "runs"):
+        for k in parts:
+            old = (score.get(key) or {}).pop(k, None)
+            if old is not None:
+                score[key].setdefault(base, old)
+    for k in parts:
+        score["peaks"].pop(k, None)
+    score["peaks"][base] = _peaks(whole.mean(0), sr)
+    tmp = _home(stems) / f"{base}.wav.part"
+    try:
+        save_audio(whole, sr, tmp, "float")
+        return _save(score, stems, folder, {k: None for k in parts} | {base: tmp}, [base if k == parts[0] else k for k in stems if k == parts[0] or k not in parts])
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def split_track(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, name: str, pieces: dict[str, str | os.PathLike], owner: list[int], more=()) -> dict:
     """트랙 하나를 소리와 음표째 여러 트랙으로 나눠 그 자리에 둔다. owner: 그 트랙의 음표마다 몇 번째 조각인지. 음표는 고친 것까지 그대로 옮겨 가고, 되돌릴 수 있다.
-    pieces의 파일은 제자리로 옮겨진다."""
+    pieces의 파일은 제자리로 옮겨진다. more: 조각에서 새로 찾은 음표."""
     score, new = _open(stems, folder), list(pieces)
     mine = [n for n in score["notes"] if n["t"] == name]
     if len(mine) != len(owner):
@@ -1324,6 +1368,7 @@ def split_track(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
             n["t"] = new[owner[near]]
     for n, j in zip(mine, owner):
         n["t"] = new[j]
+    score["notes"] += list(more)
     for key in ("auto", "runs"):
         if name in (score.get(key) or {}):
             old = score[key].pop(name)
