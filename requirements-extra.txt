@@ -6,3 +6,7 @@ resampy>=0.2.2,<0.4.3
 setuptools<81
 scikit-learn
 onnxruntime
+# 박 찾기(Beat This!) — beat-this도 --no-deps로 따로 설치(torchaudio를 바꾸지 않게)
+einops
+soxr
+rotary-embedding-torch

@@ -6,6 +6,7 @@ call .venv\Scripts\activate.bat || (echo Run install.bat first & pause & exit /b
 python -m pip install -r requirements-extra.txt || goto :fail
 python -m pip install --no-deps basic-pitch==0.4.0 || goto :fail
 python -m pip install --no-deps tinysoundfont==0.3.7 || goto :fail
+python -m pip install --no-deps beat-this==1.1.0 || goto :fail
 for /f %%V in ('python -c "import torch; print(2,min(int(torch.__version__.split(chr(46))[1]),11),sep=chr(46))"') do set TA=%%V
 python -m pip install --no-deps "torchaudio==%TA%.*" || goto :fail
 python -c "import torchaudio, mir_eval, pretty_midi; print('[OK] Chord model ready to download')" || goto :fail
