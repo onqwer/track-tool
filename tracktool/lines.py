@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -17,6 +18,7 @@ NFFT, HOP = 4096, 512
 HARM = 12
 GAP, HIT, TAIL = 1.8, 16, 4  # 배음이 겹쳤다고 볼 거리(칸), 겹침을 따질 배음 수, 음이 끝난 뒤의 여운(칸)
 WEIGHTS = Path(__file__).with_name("lines.npz")
+MIN_NOTES = 12
 SMALL = 5, .03  # 라인으로 볼 가장 적은 음표 수와 몫
 WIDTH, DEPTH, HEADS = 96, 4, 6
 
@@ -218,22 +220,50 @@ def separate(audio: np.ndarray, sr: int, notes: np.ndarray, role: np.ndarray, de
     return out
 
 
-def split_lines(path: str | os.PathLike, out_dir: str | os.PathLike, notes, count: int | None = None, device: str = "cpu", progress=None) -> dict[str, Path]:
-    """트랙 하나를 라인마다 '이름-1'처럼 저장한다. notes: [(시작, 끝, 음)] 그 트랙의 음표."""
+def _once(notes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """두 번 적힌 음(같은 높이로 겹쳐 울리는 음)을 하나로 합친다 → (음표, 원래 음마다 합친 음의 번호)"""
+    out, at, last = [], np.zeros(len(notes), int), {}
+    for i in np.argsort(notes[:, 0], kind="stable"):
+        s, e, p = notes[i]
+        j = last.get(p)
+        if j is not None and (s - out[j][0] < .05 or min(e, out[j][1]) - s > .5 * (e - s)):
+            out[j][1] = max(out[j][1], e)
+        else:
+            j = last[p] = len(out)
+            out.append([s, e, p])
+        at[i] = j
+    return np.array(out), at
+
+
+def listen(path: str | os.PathLike) -> list[tuple]:
+    """노트를 아직 만들지 않은 트랙의 음표 (시작, 끝, 음)"""
+    from basic_pitch.inference import predict
+
+    from .notes import _model
+    ev = predict(str(path), _model(), onset_threshold=.5, frame_threshold=.3, minimum_note_length=80)[2]
+    return sorted((float(a), float(b), int(p)) for a, b, p, *_ in ev)
+
+
+def split_lines(path: str | os.PathLike, out_dir: str | os.PathLike, notes=None, top: int = 8, device: str = "cpu",
+                progress: Callable[[float, str], None] | None = None) -> tuple[dict[str, Path], list[int]]:
+    """트랙 하나를 라인마다 '이름-1'처럼 저장한다 → (파일들, notes마다 몇 번째 라인인지). notes: 그 트랙의 [(시작, 끝, 음)], 없으면 직접 듣는다."""
     from .audio_io import load_audio, save_audio, to_stereo
     report = progress or (lambda f, m: None)
-    notes = np.array(sorted({(round(float(a), 3), float(b), float(p)) for a, b, p, *_ in notes}), float).reshape(-1, 3)
-    if len(notes) < 12:
-        raise ValueError("음표가 너무 적어 선율을 나눌 수 없어요. 먼저 그 트랙의 노트를 만들어 주세요.")
+    if notes is None:
+        report(.02, "음표를 읽는 중")
+        notes = listen(path)
+    if len(notes) < MIN_NOTES:
+        raise ValueError("음표가 너무 적어 선율을 나눌 수 없어요. '비슷한 소리끼리'로 나눠 보세요.")
     audio, sr = load_audio(path)
     audio = to_stereo(audio)
-    report(.05, "음마다 소리의 모양을 재는 중")
-    Z = affinity(notes, features(audio, sr, notes))
+    N, at = _once(np.array([n[:3] for n in notes], float))
+    report(.1, "음마다 소리의 모양을 재는 중")
+    Z = affinity(N, features(audio, sr, N))
     report(.3, "같은 악기가 친 음끼리 묶는 중")
-    role = group(Z, count)
+    role = group(Z, top=max(top, 1))
     if role.max() < 1:
         raise ValueError("이 트랙에서는 서로 다른 선율을 찾지 못했어요.")
-    parts = separate(audio, sr, notes, role, device, tick=lambda f: report(.35 + .55 * f, "선율에 맞춰 소리를 나누는 중"))
+    parts = separate(audio, sr, N, role, device, tick=lambda f: report(.35 + .55 * f, "선율에 맞춰 소리를 나누는 중"))
     report(.95, "저장하는 중")
     stem = Path(path).stem
-    return {f"{stem}-{j + 1}": save_audio(x, sr, Path(out_dir) / f"{stem}-{j + 1}.wav", "float") for j, x in enumerate(parts)}
+    return {f"{stem}-{j + 1}": save_audio(x, sr, Path(out_dir) / f"{stem}-{j + 1}.wav", "float") for j, x in enumerate(parts)}, role[at].tolist()
