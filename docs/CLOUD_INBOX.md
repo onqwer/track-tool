@@ -7,6 +7,17 @@
 
 ---
 
+## 2027-01-01 11:32 KST — Surge XT 필터가 먹지 않던 까닭(PR 22의 모르는 것)
+
+- **유력한 까닭: Surge XT의 기본(Init) 패치는 필터 1·2의 종류가 "Off"다.** 그래서 cutoff를 바꿔도 소리가 같고, 필터와 따로인 하이패스·옥타브·볼륨은 반영된다.
+- 근거:
+  - Surge 저장소의 `Templates/Init Saw.fxp` XML에 `a_filter1_type 0`, `a_filter2_type 0`이 있다. Init 패치 12개 가운데 11개가 같다.
+  - 종류 0은 sst-filters `FilterConfiguration.h`에서 `fut_none = 0  /**< Off */`이다.
+- 클라우드는 Surge를 깔지 않아, pedalboard로 띄운 첫 패치가 Init Saw인지는 못 봤다. PC에서 `plugin.a_filter_1_type`이 "Off"인지 한 줄로 확인할 수 있다.
+- 필터를 쓰려면 cutoff보다 먼저 `a_filter_1_type`을 로우패스로 넣어야 한다(이름은 `valid_values`에서). 되돌리기 목록에도 종류가 들어가야 한다. 자세한 글: `docs/cloud/surge-filter.md`.
+
+---
+
 ## 2027-01-01 11:29 KST — 0.25.0 점검: 결함 1개
 
 - **[P2] 노트를 만드는 동안 그 작업을 지울 수 있다.** `_busy`가 나누기·저장 동안만 작업을 막고, `_notes_first`가 노트를 만드는 동안에는 막지 않는다(다시 열기는 아예 안 막음). `_make_notes`는 `_note_lock`도 잡지 않는다.
