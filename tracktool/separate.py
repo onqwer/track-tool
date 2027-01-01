@@ -130,6 +130,19 @@ def _steady(model, mix: np.ndarray, take: list[int] | None = None, shifts=SHIFTS
             base += m
 
 
+def drum_hit_share(x: np.ndarray, sr: int) -> float | None:
+    """모노 드럼 소리(원래 크기)에서 타점 모델(ADTOF)이 친 때를 찾은 0.1초 칸의 비율(0~1). 모델을 쓰지 못하면 None.
+    plan.choose_stems의 '들리는 시간'과 같은 칸을 쓴다. 분리는 이것 때문에 멈추지 않는다."""
+    from . import adtof
+    try:
+        got = adtof.hear(x, sr)
+    except Exception as e:  # noqa: BLE001  모델을 받지 못하거나 그래픽카드 오류: 예전 규칙으로 고른다
+        print(f"드럼 타점을 재지 못해 예전 규칙으로 골라요: {e}")
+        return None
+    total = max(1, -(-len(x) // max(1, int(sr * FRAME_SEC))))
+    return len({int(t / FRAME_SEC) for ts in got.values() for t in ts}) / total
+
+
 def _frame_rms(block: np.ndarray, frame: int) -> np.ndarray:
     """(트랙, 2, 샘플) → (트랙, 구간) 모노 음량"""
     mono = block.mean(1)
@@ -280,6 +293,10 @@ def separate(path: str | os.PathLike, out_dir: str | os.PathLike, device: str = 
     report(0.94, "곡에 있는 악기 고르는 중")
     frames = np.concatenate(frames, 1)
     stats = choose_stems(names, gram, dot, energy, frames, np.concatenate(mix_frames), n, heard)
+    if "drums" in names and not any(s.name == "drums" and s.keep for s in stats):  # 작은 드럼: 타점이 들리는지 보고 다시 고른다
+        share = drum_hit_share(sf.read(str(files["drums"]), dtype="float32", always_2d=True)[0].mean(1) / RAW_GAIN, sr)
+        if share is not None:
+            stats = choose_stems(names, gram, dot, energy, frames, np.concatenate(mix_frames), n, heard, hits=share)
     listed = {s.name for s in stats}
     if set(HIT_PARTS) & set(names):
         (raw_dir / HITS_DIR).mkdir(exist_ok=True)  # 비어 있어도 둔다: 여기에도 raw에도 없는 것은 무음이었다는 뜻이다(drums._hh_source)
