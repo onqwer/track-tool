@@ -181,7 +181,7 @@ def test_adtof_inputs():
         sf.write(d / "app" / "S1" / "kick.wav", one, 44100)
         sf.write(d / "app" / "S1" / "raw" / "drums.flac", one, 44100)
         x, sr = sf.read(str(R.mono(got["S1"], d)), dtype="float32")
-        assert sr == 44100 and abs(float(x.mean()) - 0.5) < 1e-3
+        assert sr == 44100 and abs(float(x.mean()) - 0.75) < 1e-3  # raw/의 FLAC은 절반 크기로 저장돼 있어 0.25 → 0.5로 되돌린다
 
 
 if __name__ == "__main__":
