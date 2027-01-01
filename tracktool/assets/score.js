@@ -52,7 +52,7 @@
         <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="span">반복 구간</button><button data-a="whole">곡 전체</button></div>
         <div class="tt-bar"><b>소리 뽑기 예시</b><button data-a="ex0">예시 시작</button><button data-a="want">여기까지 뽑을 소리</button><button
           data-a="other">여기까지 다른 소리</button><span class="tt-ex" role="status"></span></div></details>
-      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="soft" title="고른 음 가운데 가운데 세기의 6할보다 여린 음만 남깁니다. 하나만 골랐으면 그 트랙 전체에서 찾습니다">여린 음만</button><button data-a="clear">선택 풀기</button>
+      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="note" title="고른 음을 다시 들어 봅니다">♪ 듣기</button><select data-hear aria-label="음표를 누를 때 들을 소리"><option value="track">누르면: 트랙 소리</option><option value="tone">누르면: 그 음만 (맑은 소리)</option><option value="off">누르면: 소리 없음</option></select><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="soft" title="고른 음 가운데 가운데 세기의 6할보다 여린 음만 남깁니다. 하나만 골랐으면 그 트랙 전체에서 찾습니다">여린 음만</button><button data-a="clear">선택 풀기</button>
         <span class="tt-act"><select aria-label="옮길 트랙"></select><button data-a="move" class="tt-go">옮기기</button><button data-a="back">원래 자리로</button><button
         data-a="erase">소리 지우기</button></span>
         <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
@@ -536,7 +536,7 @@
       n.addEventListener("change", () => { base = null; });
       n.addEventListener("blur", () => { base = null; show(conf.tracks.some((_, i) => setting(i)[3])); });
     });
-    conf.to.forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = (conf.labels[k] || k) + "(으)로"; $(".tt-pick select").append(o); });
+    conf.to.forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = (conf.labels[k] || k) + "(으)로"; $(".tt-act select").append(o); });
     root.classList.toggle("tt-plain", !D.notes.length && !conf.made.length); root.classList.toggle("tt-bare", !conf.rev);  // 음표가 없으면 음표 단추를 감춘다
     $('[data-a="fixed"]').hidden = !fixed; buttons();
     let frame = 0;
@@ -639,10 +639,62 @@
     const onRide = e => { if (!riding) return null; const [x, y] = spot(e), l = lanes.find(l => y >= l.y && y < l.y + l.h); if (!l || !chosen.has(l.t) || chosen.size !== 1) return null;
       const pts = ((auto[l.t] || {})[riding] || []).map(p => [...p]), far = matchMedia("(pointer: coarse)").matches ? 18 : 10; return { l, pts, x, y, i: pts.findIndex(([t, v]) => Math.hypot(t * px - x, rideY(l, riding, v) - y) < far) }; };
     Object.assign(parts, { rgain() { ride("gain"); }, rpan() { ride("pan"); }, rclear() { const l = lanes[ids()[0]]; if (l) putRide(l, []); }, fxoff() { ids().forEach(i => { fx[conf.tracks[i]] = {}; }); showFx(ids()); refresh(); } });
+    // 음표 하나 듣기. 트랙 소리: 그 음이 나는 동안의 실제 소리를 WAV에서 그 부분만 받아 낸다(같이 울리는 다른 음도 들린다). 그 음만: 적힌 높이를 맑은 소리로 낸다
+    const clips = {}, hearBox = $("[data-hear]"); let sounding = null, hearing = 0;
+    try { hearBox.value = localStorage.getItem("tt-hear") || "track"; } catch (_) { /* 저장을 막은 브라우저 */ }
+    if (!hearBox.value) hearBox.value = "track";
+    hearBox.onchange = () => { try { localStorage.setItem("tt-hear", hearBox.value); } catch (_) { /* 저장을 막은 브라우저 */ } if (hearBox.value === "off") hush(); else if (picked.size) sound([...picked].pop(), true); };
+    const hush = () => { hearing++; if (sounding) { try { sounding.stop(); } catch (_) { /* 이미 끝남 */ } sounding = null; } };
+    const ring = (node, len, loud) => {  // 툭 소리가 나지 않게 처음과 끝을 여닫는다
+      const c = ctx(), v = c.createGain(), t = c.currentTime + 0.005, out = Math.min(0.04, len / 3);
+      v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(loud, t + 0.005); v.gain.setValueAtTime(loud, t + len - out); v.gain.linearRampToValueAtTime(0, t + len);
+      node.connect(v); v.connect(c.destination); node.start(t); node.stop(t + len + 0.01); sounding = node;
+    };
+    const clipOf = async t => {  // 트랙마다 처음 한 번만 PC에 어느 파일인지 묻는다
+      const played = raw && !conf.made.includes(t) ? "" : voices[t] || "", key = JSON.stringify(["note", t, played, played ? grid : 0]);
+      if (clips[key]) return clips[key];
+      const ask = document.querySelector("#tt-hear-ask textarea, #tt-hear-ask input"), out = document.querySelector("#tt-hear-out textarea, #tt-hear-out input"), n = Date.now(), my = hearing;
+      if (!ask || !out) throw "소리를 들으려면 새로고침해 주세요.";
+      ask.value = JSON.stringify({ dir: conf.dir, t, key, raw, grid, set: full() ? values() : undefined, n }); ask.dispatchEvent(new Event("input", { bubbles: true }));
+      for (let i = 0; i < 1200; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        if (!root.isConnected || my !== hearing) return null;  // 그사이 다른 음을 눌렀다
+        if (i === 12) say("이 음의 소리를 준비하는 중…");
+        let r; try { r = JSON.parse(out.value); } catch (e) { continue; }
+        if (r.dir === conf.dir && r.key === key && r.n === n) { if (i >= 12) say(""); if (r.error) throw r.error; return clips[key] = r; }
+      }
+      throw "소리를 준비하지 못했어요. 다시 눌러 주세요.";
+    };
+    async function sound(id, again) {
+      const n = D.notes[id], how = hearBox.value === "off" && again ? "track" : hearBox.value;
+      if (!n || how === "off" || (!again && (!au.paused || hold))) return;  // 곡을 듣는 중에는 겹쳐 내지 않는다
+      hush(); if (again && !au.paused) au.pause();
+      const c = ctx(), my = hearing, ready = c.resume(), lane = lanes.find(l => l.t === n.t);  // 아이폰은 누른 바로 그때 소리를 켜야 한다
+      try {
+        if (how === "tone" && !lane.drum && !lane.kit) {
+          await ready; if (my !== hearing) return;
+          const o = c.createOscillator(); o.type = "triangle"; o.frequency.value = 440 * 2 ** ((n.p - 69) / 12);
+          return ring(o, Math.min(Math.max(n.e - n.s, 0.3), 2), 0.35);
+        }
+        const k = await clipOf(n.t); if (!k || my !== hearing) return;
+        // 악기 연주는 박자에 맞춰 옮겨 치므로, 연주에서 그 음이 있는 자리를 찾는다
+        const near = (k.notes || []).filter(x => x[2] === n.p && Math.abs(x[0] - n.s) < 0.5).sort((a, b) => Math.abs(a[0] - n.s) - Math.abs(b[0] - n.s))[0], [s, e] = near || [n.s, n.e];
+        const a = Math.min(Math.max(Math.round((s - 0.01) * k.sr), 0), k.frames - 1), m = Math.min(Math.round(Math.min(Math.max(e - s, lane.drum || lane.kit ? 0.3 : 0.15) + 0.06, 4) * k.sr), k.frames - a), size = k.ch * 4;
+        const r = await fetch(k.url, { headers: { Range: `bytes=${k.at + a * size}-${k.at + (a + m) * size - 1}` } });
+        if (!r.ok) throw "소리를 불러오지 못했어요. 다시 눌러 주세요.";
+        let b = await r.arrayBuffer(); if (r.status === 200) b = b.slice(k.at + a * size, k.at + (a + m) * size);
+        await ready; if (my !== hearing || !root.isConnected) return;
+        const x = new Float32Array(b, 0, m * k.ch), buf = c.createBuffer(k.ch, m, k.sr); let top = 0;
+        for (let j = 0; j < k.ch; j++) { const y = buf.getChannelData(j); for (let i = 0; i < m; i++) { y[i] = x[i * k.ch + j]; top = Math.max(top, Math.abs(y[i])); } }
+        if (top < 1e-4) return say("이 자리에는 트랙 소리가 거의 없어요. '그 음만'으로 바꾸면 적힌 높이를 들을 수 있어요.");
+        const node = c.createBufferSource(); node.buffer = buf; ring(node, m / k.sr, Math.min(Math.max(0.3 / top, 1), 8, 0.95 / top));  // 작은 음도 들리게 키운다
+      } catch (e) { if (my === hearing) say(typeof e === "string" ? e : "소리를 내지 못했어요. 다시 눌러 주세요."); }
+    }
     const hear = on => { if (raw === on || !swapped().length) return; raw = on; refresh(); keep(); };
     const does = {
       hearraw() { hear(true); }, hearplay() { hear(false); },
-      play() { follow = true; if (mixing) { hold = !hold; face(); } else au.paused ? go() : au.pause(); },
+      note() { if (picked.size) sound([...picked].pop(), true); },
+      play() { hush(); follow = true; if (mixing) { hold = !hold; face(); } else au.paused ? go() : au.pause(); },
       stop() { hold = false; au.pause(); face(); seek(loop.on ? loop.s : 0); roll.scrollLeft = loop.on ? loop.s * px - 40 : 0; keep(); },
       loop() {
         if (loop.on) return cycle(false);
@@ -660,7 +712,7 @@
       all() { conf.tracks.forEach((_, i) => { const x = knob("solo", i); if (x && x.checked) x.click(); }); setTimeout(refresh); },
       zero() { ids().forEach(i => { ["gain", "pan"].forEach(k => knob(k, i) && type(knob(k, i), "0")); if (!lanes[i].made) delete voices[conf.tracks[i]]; fx[conf.tracks[i]] = {}; }); base = null; refresh(); },
       same() { const k = new Set([...picked].map(i => D.notes[i].t + "|" + D.notes[i].p)); D.notes.forEach((n, i) => k.has(n.t + "|" + n.p) && picked.add(i)); tell(); },
-      move() { act("move", $(".tt-pick select").value); }, erase() { act("erase"); }, back() { act("back"); },
+      move() { act("move", $(".tt-act select").value); }, erase() { act("erase"); }, back() { act("back"); },
       again(b) {
         if (!conf.rev) return; if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; return act("again"); }
         b.dataset.sure = 1; b.textContent = "편집한 음표가 사라져요 — 한 번 더 누르기"; setTimeout(() => { if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; } }, 6000);
@@ -824,7 +876,7 @@
         act("add", l.t, { at: Math.max(at, 0), p, len: part ? part * 2 : 0.4 }); return;
       }
       const got = find(e), best = got && got.n;
-      if (best) { picked.has(best.id) ? picked.delete(best.id) : picked.add(best.id); tell(); }
+      if (best) { if (picked.has(best.id)) picked.delete(best.id); else { picked.add(best.id); sound(best.id); } tell(); }
       else { seek(x / px); if ($(".tt-beats").open && cy >= 13 && cy < HEAD - 4) chordAt(x / px); }
     }
     // 사용자가 직접 넘기면 재생 위치를 따라가지 않는다
@@ -853,7 +905,7 @@
     unfold(); size(); range(); showChord(); refresh();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
-      if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } }
+      if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } else if (picked.size) sound([...picked].pop()); }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
     function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, sheet: $(".tt-sheet").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
