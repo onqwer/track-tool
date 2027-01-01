@@ -1285,6 +1285,30 @@ def copy_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, 
     return new
 
 
+def split_track(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, name: str, pieces: dict[str, str | os.PathLike], owner: list[int]) -> dict:
+    """트랙 하나를 소리와 음표째 여러 트랙으로 나눠 그 자리에 둔다. owner: 그 트랙의 음표마다 몇 번째 조각인지. 음표는 고친 것까지 그대로 옮겨 가고, 되돌릴 수 있다.
+    pieces의 파일은 제자리로 옮겨진다."""
+    score, new = _open(stems, folder), list(pieces)
+    mine = [n for n in score["notes"] if n["t"] == name]
+    if len(mine) != len(owner):
+        raise ValueError("그사이 노트가 바뀌었어요. 다시 해 주세요.")
+    for n in score.get("maybe", []):  # 흐린 음은 가장 가까운 음을 따라간다
+        if n["t"] == name:
+            near = min(range(len(mine)), key=lambda i: abs(mine[i]["s"] - n["s"]) + abs(mine[i]["p"] - n["p"]) / 12)
+            n["t"] = new[owner[near]]
+    for n, j in zip(mine, owner):
+        n["t"] = new[j]
+    for key in ("auto", "runs"):
+        if name in (score.get(key) or {}):
+            old = score[key].pop(name)
+            score[key].update({k: old for k in new})
+    score["peaks"].pop(name, None)
+    for k, p in pieces.items():
+        a, sr = load_audio(p)
+        score["peaks"][k] = _peaks(a.mean(0), sr)
+    return _save(score, stems, folder, {name: None} | {k: Path(p) for k, p in pieces.items()}, [x for k in stems for x in (new if k == name else [k])])
+
+
 def add_audio(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, audio: np.ndarray, sr: int, taken=()) -> str:
     """곡과 같은 길이의 소리를 새 트랙(루프)으로 맨 끝에 둔다 → 트랙 이름. 음표는 만들지 않는다."""
     score, name = _open(stems, folder), _fresh_name("loop{}", {*stems, *taken})
