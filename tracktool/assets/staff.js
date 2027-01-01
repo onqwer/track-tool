@@ -39,6 +39,17 @@
     memo.set(n, best || []);
     return best || [];
   }
+  function splitAt(t, n) {  // notation.split_at와 같다: 셋잇단 자리에서 시작하거나 끝나면 박과 반 박에서 끊는다
+    const e = t + n, off = x => x % 3 !== 0;
+    if (n <= 0 || !(off(t) || off(e))) return split(n);
+    const cut = off(t) ? (Math.floor(t / 24) + 1) * 24 : Math.floor(e / 24) * 24;
+    if (t < cut && cut < e) return [...splitAt(t, cut - t), ...splitAt(cut, e - cut)];
+    if (t % 8 || e % 8) {
+      const h = (Math.floor(t / 12) + 1) * 12;
+      if (h < e) return [...splitAt(t, h - t), ...splitAt(h, e - h)];
+    }
+    return split(n);
+  }
   const clefsOf = kind => kind === "keys" ? ["G", "F"] : kind === "bass" || kind === "low" ? ["F"] : kind === "drums" ? ["perc"] : ["G"];
   const shiftOf = kind => kind === "guitar" || kind === "bass" ? 12 : 0;
   // 높은음자리표: 아래 줄 E4(=30) ~ 위 줄 F5(=38). 낮은음자리표: G2(=18) ~ A3(=26). 타악기는 높은음자리표와 같은 자리
@@ -83,7 +94,7 @@
             const evs = lanes.get(k).get(m).sort((x, y) => x.t - y.t), out = [];
             let cur = 0;
             const push = (t, d, ps, tieIn, tieOut) => {
-              const pieces = split(d);
+              const pieces = splitAt(t, d);
               let at = t;
               pieces.forEach((v, i) => {
                 out.push({ t: at, d: v[0], type: v[1], dots: v[2], trip: v[3], ps, tieIn: ps && (tieIn || i > 0), tieOut: ps && (tieOut || i < pieces.length - 1) });
@@ -153,7 +164,7 @@
     parts.forEach((part, pi) => {
       staffY[pi] = [];
       part.clefs.forEach((c, si) => {
-        const usual = !pi && !si ? SP * 7 : si ? SP * 3.5 : SP * 8;
+        const usual = !pi && !si ? SP * 7 : si ? SP * 6.5 : SP * 8;
         y += Math.max(usual, under + above(pi, si) + (si ? 0 : SP * 3.8) + SP * 0.5);  // 3.8칸: 트랙 이름 줄
         staffY[pi][si] = y;
         y += SP * 4;
@@ -399,8 +410,8 @@
           }
           const ns = run.filter(e => e.sx !== undefined);
           if (!ns.length) continue;
-          const xa = at.get(run[0].t), xz = at.get(run[run.length - 1].t), d = ns[0].dir, mid = (xa + xz) / 2;
-          const y = d < 0 ? Math.min(...ns.map(e => e.y1)) - SP * 0.7 : Math.max(...ns.map(e => e.y1)) + SP * 1.6;
+          const xa = at.get(run[0].t), xz = at.get(run[run.length - 1].t), d = ns[0].dir, mid = (xa + xz) / 2, quiet = ns.length < run.length;  // 쉼표가 끼면 오선 밖에
+          const y = d < 0 ? Math.min(...ns.map(e => e.y1), quiet ? top : 1e9) - SP * 0.7 : Math.max(...ns.map(e => e.y1), quiet ? top + SP * 4 : -1e9) + SP * 1.6;
           out.push(`<text x="${f1(mid)}" y="${f1(y)}" fill="${INK}" font-size="${SP * 1.3}" text-anchor="middle" font-style="italic">3</text>`);
           if (run.length > 1 && !beams.some(g => g.length === run.length && g[0] === run[0])) {
             const l = y - SP * 0.45, k = -d * SP * 0.5, x1 = xa - SP * 0.7, x2 = xz + SP * 0.9;

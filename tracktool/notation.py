@@ -86,6 +86,23 @@ def split_value(n: int) -> tuple:
     return best[1] if best else ()
 
 
+def split_at(t: int, n: int) -> tuple:
+    """자리 t(칸)에서 시작하는 길이 n칸을 음표 값들로. 셋잇단 자리에서 시작하거나 끝나면 그 박과 반 박에서 끊어
+    셋잇단끼리 짝이 맞게 한다(1/3에서 5/6까지는 그냥 8분음표가 아니라 셋잇단 4+8칸)."""
+    e, half, third = t + n, DIV // 2, DIV // 3
+    off = lambda x: x % 3 != 0  # noqa: E731
+    if n <= 0 or not (off(t) or off(e)):
+        return split_value(n)
+    cut = (t // DIV + 1) * DIV if off(t) else e // DIV * DIV
+    if t < cut < e:
+        return split_at(t, cut - t) + split_at(cut, e - cut)
+    if t % third or e % third:   # 1/6·5/6 자리: 반 박마다 셋으로 나눈 것으로 적는다
+        cut = (t // half + 1) * half
+        if cut < e:
+            return split_at(t, cut - t) + split_at(cut, e - cut)
+    return split_value(n)
+
+
 def kind_of(track: str, pitches=()) -> str:
     base = COPY.sub("", str(track))
     known = DRUMS | KEYS | GUITARS | BASSES | LOW
@@ -398,6 +415,7 @@ def _plain(items, kind, one=False):
         if kind == "drums":
             for s, n in zip(starts, starts[1:] + [1 << 30]):
                 d = min(n, (s // DIV + 1) * DIV) - s
+                d = split_at(s, d)[0][0]   # 타악기는 붙임줄로 잇지 않는다
                 out += [(p, s, d, v) for p, (_, v) in at[s].items()]
             continue
         first, busy = [], 0    # 첫 성부의 [시작, {음: (길이, 세기)}], 둘째 성부가 비는 칸
@@ -614,7 +632,7 @@ def _cut(groups, m_len, total):
 
 def _write_events(me, ev, part, kind, shift, fifths, staves, staff, voice):
     start, dur, pitches, tie_out, tie_in = ev
-    pieces = split_value(dur)
+    pieces = split_at(start, dur)
     for k, (d, typ, dots, trip) in enumerate(pieces):
         first, last = k == 0, k == len(pieces) - 1
         for ci, p in enumerate(pitches or [None]):
