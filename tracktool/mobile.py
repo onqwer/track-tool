@@ -147,6 +147,7 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-more button:disabled, .tt-score .tt-fx button:disabled { opacity: .45; }
 .tt-score .tt-fx { flex-basis: 100%; }
 .tt-score .tt-fx summary { cursor: pointer; padding: 8px 0; font-size: 14px; }
+#tt-keep label { flex: 1 1 340px; word-break: keep-all; font-variant-numeric: tabular-nums; }
 .tt-score .tt-slots { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .tt-score .tt-slots button { flex: 1 1 130px; }
 .tt-score .tt-slots .tt-lit { border-color: #f97316; box-shadow: inset 0 -3px #f97316; }
@@ -234,7 +235,7 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 #tt-joblist .tt-jmenu button[data-jact=del] { color: #f87171; }
 #tt-open .label-wrap { align-items: center; }
 #tt-open .label-wrap > .icon { align-self: center; height: auto !important; }  /* 48px로 키운 제목 줄에서 돌아간 화살표가 48px 너비가 되어 잘리지 않게 */
-#tt-open .tt-sure { border: 1px solid #f87171; border-radius: 10px; padding: 10px 12px; }
+.tt-sure { border: 1px solid #f87171; border-radius: 10px; padding: 10px 12px; }
 @media (max-width: 640px), (pointer: coarse) and (max-height: 850px) {
   /* 고른 음 칸: 값 넷을 맨 위 두 줄에 두고 나머지는 칸 안에서 넘긴다. 고른 음표가 위에 보여야 한다 */
   .tt-score .tt-pick { max-height: 30vh; align-content: flex-start; }

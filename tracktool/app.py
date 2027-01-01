@@ -256,6 +256,51 @@ def _after_load(state: dict):
     return [state, msg, dd, dd] + _track_updates(state)
 
 
+def _keep_label(s) -> str:
+    """따로 둘 트랙의 줄: 이름, 크기 막대(한 칸이 원곡의 10%까지), 크기, 들리는 시간. 분리할 때 잰 값이다."""
+    n = min(max(-int(-s.share * 1000 // 100), 0), 10)  # 올림: 작은 소리도 한 칸은 보인다
+    return f"{STEM_KO.get(s.name, s.name)} ({s.name}) {'▰' * n}{'▱' * (10 - n)} 크기\u00a0{s.share * 100:.1f}% · 들림\u00a0{s.active * 100:.0f}%"
+
+
+def do_keep_note(state, keep) -> tuple:
+    """체크를 바꿨을 때 무엇이 달라지는지와, 달라질 때만 눌리는 단추."""
+    stats = (state or {}).get("stats")
+    if not stats or not state.get("raw"):
+        return "", gr.skip()
+    ko = lambda names: ", ".join(STEM_KO.get(n, n) for n in names)  # noqa: E731
+    keep, now = set(keep or []), {s.name for s in stats if s.keep}
+    more, less = [s.name for s in stats if s.name in keep - now], [s.name for s in stats if s.name in now - keep]
+    if len(keep) > MAX_AUTO:
+        return f"⚠️ 따로 둘 트랙은 {MAX_AUTO}개까지예요. 지금 {len(keep)}개를 골랐어요.", gr.update(interactive=False)
+    if not more and not less:
+        return f"지금 구성과 같아요 (따로 {len(now)}개와 나머지).", gr.update(interactive=False)
+    what = [f"새로 따로 두기: **{ko(more)}**"] * bool(more) + [f"'나머지'로 넣기: **{ko(less)}**"] * bool(less)
+    return " · ".join(what) + f" → 따로 {len(keep)}개와 나머지", gr.update(interactive=True)
+
+
+def do_ask_replan(state) -> tuple:
+    """다시 만들면 사라질 것을 지금 상태에서 세어 묻는다. 세는 것은 do_replan이 버리는 것과 같다."""
+    if not state or not state.get("raw"):
+        raise gr.Error("트랙 분리를 먼저 해 주세요.")
+    from .score import can_undo
+    saved, stays = session.load(state["dir"]), {k for k in state["stems"] if LOOP.fullmatch(k)} | set(_made(state))
+    mine = [k for k in state["stems"] if k not in stays]
+    knobs = [k for k, v in session.values(state["dir"], mine).items() if v != session.PLAIN]
+    named = [k for k in mine if k in saved["names"] or k in saved["colors"]]
+    lost = [f"볼륨·효과 등을 바꾼 트랙 {len(knobs)}개의 설정"] * bool(knobs) + [f"바꾼 이름·색 {len(named)}개"] * bool(named)
+    copies = [k for k in mine if COPY.search(k)]
+    lost += [f"복제한 트랙 {len(copies)}개"] * bool(copies)
+    lost += ["더 나눈 조각"] * any(SPLIT_NAME.sub("", k) != k for k in mine) + ["고친 음표·박자·화음, 고른 트랙만 편집한 구간, 합치거나 지운 트랙"] * bool(can_undo(state["stems"], state["dir"]))  # 가장 새 되돌리기 기록은 늘 남는다(score._swap)
+    return gr.update(visible=True), ("⚠️ 다시 만들면 사라져요: **" + "**, **".join(lost) + "**. 되돌릴 수 없어요. 표시와 곡 전체에 한 구간 편집, 남는 트랙의 자동화 선은 그대로예요." if lost else "사라질 편집은 없어요.") + " 트랙과 음표를 새로 만들까요?", state["dir"]
+
+
+def do_replan_sure(state, keep, asked):
+    """물어본 곡과 지금 곡이 같을 때만 다시 만든다(다른 곡을 여는 중에 누른 대답을 새 곡에 쓰지 않게)."""
+    if not state or state.get("dir") != asked:
+        raise gr.Error("그사이 다른 곡이 열렸어요. 구성을 다시 확인해 주세요.")
+    return do_replan(state, keep)
+
+
 def _plan_updates(state, pick=None):
     """[구성 표, 따로 둘 트랙, 다시 만들기, 프리셋, 더 나눌 트랙, 다시 나눌 수 없다는 안내, 편집 칸 전체]"""
     names, own = list(state["stems"]), _names(state)
@@ -264,7 +309,7 @@ def _plan_updates(state, pick=None):
     on, off = gr.update(visible=True), gr.update(visible=False)
     if state.get("stats"):
         return [gr.update(value=plan_markdown(state["stats"])),
-                gr.update(choices=[(f"{STEM_KO.get(s.name, s.name)} ({s.name})", s.name) for s in state["stats"]],
+                gr.update(choices=[(_keep_label(s), s.name) for s in state["stats"]],
                           value=[s.name for s in state["stats"] if s.keep], visible=True), on, on, cut_from, off, on]
     return [gr.update(value=""), off, off, off, cut_from, on, on]
 
@@ -2073,8 +2118,14 @@ def build() -> gr.Blocks:
                         gr.Markdown("### 어떤 악기를 따로 둘까요?")
                         no_plan = gr.Markdown("이 작업에는 원곡 분석 자료가 없어서 악기 구성을 바꿀 수 없어요. 아래 '고른 트랙만 다시 분리하기'는 됩니다.", visible=False)
                         preset = gr.Radio(PRESETS, label="빠른 선택", visible=False)
-                        keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 소리는 '나머지'에 들어감)", visible=False)
-                        replan_btn = gr.Button("이 구성으로 다시 만들기 (볼륨·음표 편집은 처음으로)", visible=False)
+                        keep_box = gr.CheckboxGroup([], label="따로 둘 트랙 (체크 안 한 소리는 '나머지'에 들어감)", visible=False, elem_id="tt-keep")
+                        keep_note = gr.Markdown(elem_id="tt-keepnote")
+                        replan_btn = gr.Button("이 구성으로 다시 만들기", visible=False, elem_id="tt-replan")
+                        with gr.Column(visible=False, elem_classes="tt-sure") as replan_sure:
+                            replan_ask, replan_for = gr.Markdown(elem_id="tt-replanask"), gr.State("")
+                            with gr.Row():
+                                replan_yes = gr.Button("네, 다시 만들기", variant="stop", elem_id="tt-replanyes")
+                                replan_no = gr.Button("그만두기", elem_id="tt-replanno")
                         with gr.Accordion("왜 이렇게 나눴나요?", open=False):
                             plan_md = gr.Markdown()
                         gr.Markdown("### 고른 트랙만 다시 분리하기·더 나누기 (시험 기능)")
@@ -2227,7 +2278,10 @@ def build() -> gr.Blocks:
         for c in controls:  # 볼륨을 바꾸면 위 재생기가 새 소리를 받아 온다
             c.change(None, js="() => { window.ttMix && window.ttMix(); }")
         preset.input(do_preset, [state, preset], keep_box)
-        opens(replan_btn.click(do_replan, [state, keep_box], plan_outputs))
+        gr.on([keep_box.change, plan_md.change], do_keep_note, [state, keep_box], [keep_note, replan_btn], show_progress="hidden", trigger_mode="always_last")
+        replan_btn.click(do_ask_replan, state, [replan_sure, replan_ask, replan_for], show_progress="hidden")
+        gr.on([replan_no.click, keep_box.change, plan_md.change], lambda: gr.update(visible=False), None, replan_sure, show_progress="hidden")
+        opens(replan_yes.click(do_replan_sure, [state, keep_box, replan_for], plan_outputs))
         cut_way.change(do_cut_way, cut_way, [cut_help, cut_n, cut_ex])
         opens(cut_btn.click(do_cut, [state, cut_from, cut_way, cut_n, ex_want, ex_other], plan_outputs))
         opens(join_btn.click(do_join, [state, cut_from], plan_outputs))
