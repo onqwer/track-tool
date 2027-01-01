@@ -399,7 +399,7 @@ def build_score(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     if now > EAR and played:
         report(0.7, "두 번째 귀(MuScriptor)를 불러오는 중")
         try:
-            more = notes_ai.listen({k: stems[k] for k in played}, lambda i, n: report(0.71 + 0.04 * i / n, f"두 번째 귀로 듣는 중 ({i + 1}/{n} 트랙, 오래 걸려요)"))
+            more = notes_ai.listen({k: stems[k] for k in played}, lambda f: report(0.71 + 0.04 * f, f"두 번째 귀로 듣는 중 ({round(100 * f)}%, 오래 걸려요)"))
             for k, app in played.items():
                 big = np.percentile([_loudness(spec[k], p, s, e, sr) for s, e, p, _ in app], 90) if app else 0
                 force = lambda s, e, p: float(np.clip(1 + 10 * np.log10(max(_loudness(spec[k], p, s, e, sr), 1e-12) / big) / 40, 0.2, 1)) if big > 0 else 0.6  # noqa: E731, B023

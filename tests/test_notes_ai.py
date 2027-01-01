@@ -64,6 +64,53 @@ def test_build():
     assert not A.ready() and S.old_ear(st, d) == ""
 
 
+def test_side_by_side():
+    """여러 줄로 나란히 들어도 만든 쪽의 transcribe와 답이 같다(작은 가짜 모델). muscriptor가 없으면 건너뛴다."""
+    try:
+        import torch
+        from muscriptor import transcription_model as T
+        from muscriptor.events import NoteEndEvent
+    except ImportError:
+        print("  muscriptor 없음: 건너뜀")
+        return
+    torch.manual_seed(5)
+    net = T._build_model(torch.device("cpu"), T._ModelConfig(dim=64, num_heads=4, num_layers=2, card=1395)).eval()
+    tok = T.MT3Tokenizer(instrument_vocabulary="MT3_FULL_PLUS", max_shift_steps=1001)
+    for p in net.parameters():
+        torch.nn.init.normal_(p, 0, .25)
+    may = torch.full((1395,), -1e9)   # 아무렇게나 정한 값으로도 음표가 나오게 낼 수 있는 답을 줄인다
+    for i, e in enumerate(tok._vocab):
+        if e.type in ("tie", "velocity") or e.type == "program" and e.value in (0, 32, 56) or e.type == "pitch" and 40 <= e.value < 52 or e.type == "shift" and e.value % 70 == 1:
+            may[i] = 0
+    may[tok.eos_id] = 0
+    last = net.linear
+
+    class Few(torch.nn.Module):
+        def forward(self, x):
+            y = last(x)
+            return (y - y.mean(-1, keepdim=True)) / y.std(-1, keepdim=True) + may
+    net.linear = Few()
+    model, real, long = T.TranscriptionModel(net, tok, torch.device("cpu")), net.generate, A.TOKENS
+    net.generate = lambda *a, **k: real(*a, **{**k, "max_gen_len": 120})
+    d, rng, paths, want = Path(tempfile.mkdtemp()), np.random.default_rng(0), {}, {}
+    for i, (k, n) in enumerate({"bass": 33, "synth": 21, "brass": 12, "piano": 28}.items()):
+        paths[k] = str(save_audio(np.stack([rng.normal(0, .1, 16000 * n) * np.sin(np.arange(16000 * n) / 16000 * (i + 1))] * 2).astype("f4"), 16000, d / f"{k}.wav", "float"))
+        want[k] = sorted((float(e.start_event.start_time), float(e.end_time), e.start_event.pitch) for e in model.transcribe(paths[k], instruments=A.TOLD.get(k))
+                         if isinstance(e, NoteEndEvent) and e.start_event.instrument != "drums" and 21 <= e.start_event.pitch <= 108)
+    A.TOKENS = 120
+    try:
+        assert sum(map(len, want.values())) > 50
+        for rows in (1, 3):
+            seen = []
+            assert A.hear(model, paths, rows, seen.append) == want and seen[-1] == 1
+        # 한 트랙을 여러 줄로 나눠도 끝까지 듣는다
+        y = rng.normal(0, .1, 16000 * 90) * np.sin(np.arange(16000 * 90) / 16000)
+        k = {"bass": str(save_audio(np.stack([y] * 2).astype("f4"), 16000, d / "long.wav", "float"))}
+        assert {int(s // 5) for s, _, _ in A.hear(model, k, 1)["bass"]} == {int(s // 5) for s, _, _ in A.hear(model, k, 4)["bass"]} and max(s for s, _, _ in A.hear(model, k, 4)["bass"]) > 60
+    finally:
+        A.TOKENS = long
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

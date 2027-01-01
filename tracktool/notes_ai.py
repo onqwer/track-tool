@@ -16,6 +16,8 @@ import numpy as np
 from .separate import kind
 
 NEAR = 0.05   # 두 귀가 들은 시작이 이 안이면 같은 음(초)
+TOKENS = 1000  # 5초에 낼 수 있는 답의 길이. 음 하나에 두세 개씩 쓴다
+MOST, ROW, SPARE = 8, 470 << 20, 900 << 20   # 나란히 듣는 줄의 최대 수, 한 줄이 쓰는 메모리(16비트), 남겨 둘 메모리
 BASS = {"bass", "double-bass"}
 STRINGS = ["violin", "viola", "cello", "contrabass", "string_ensemble", "synth_strings"]
 BRASS = ["trumpet", "trombone", "tuba", "french_horn", "brass_section"]
@@ -44,22 +46,117 @@ def ready() -> bool:
             and importlib.util.find_spec("muscriptor") is not None)
 
 
-def listen(paths: dict[str, str | os.PathLike], progress: Callable[[int, int], None] | None = None) -> dict[str, list[tuple[float, float, int]]]:
+def _load():
+    """모델을 16비트로 그래픽카드에 올린다. 만든 쪽의 함수는 가중치를 카드에 두 벌 올려 8GB를 넘기므로 파일은 일반 메모리에서 읽는다."""
+    import torch
+    from muscriptor import transcription_model as T
+    read = T.load_file
+    T.load_file = lambda path, device=None: read(path, device="cpu")
+    try:
+        model = T.TranscriptionModel.load_model(weights(), device="cuda", dtype="float16")
+    finally:
+        T.load_file = read
+    gc.collect()
+    torch.cuda.empty_cache()
+    return model
+
+
+def _rows() -> int:
+    """한꺼번에 들을 줄 수: 비어 있는 그래픽카드 메모리로 정한다."""
+    import torch
+    free = torch.cuda.mem_get_info()[0]
+    return int(min(max((free - SPARE) // ROW, 1), MOST))
+
+
+def hear(model, paths: dict[str, str | os.PathLike], rows: int, progress: Callable[[float], None] | None = None) -> dict[str, list[tuple[float, float, int]]]:
+    """여러 트랙의 여러 자리를 rows줄로 나란히 듣는다. 한 줄 안에서는 5초씩 차례로 들으며 앞에서 울리던 음을 이어받는다
+    (만든 쪽의 transcribe와 같은 방법. 줄이 새로 시작하는 자리에서만 이어받지 못해 모델이 스스로 알아낸다)."""
+    import contextlib
+    import io
+
+    import torch
+    from muscriptor import transcription_model as T
+    from muscriptor.events import ChunkBoundary, NoteEndEvent, OpenNoteTracker, decode_model_tokens
+    from muscriptor.tokenizer.mt3 import instrument_group_from_names
+    tok, size = model._tokenizer, int(T._SEGMENT_DURATION * T._SAMPLE_RATE)
+    wavs, ends, tokens = {}, {}, {}
+    for k, p in paths.items():
+        wavs[k] = model._load_wav(str(p), None)
+        ends[k] = max(-(-wavs[k].shape[-1] // size), 1)
+        tokens[k] = [[] for _ in range(ends[k])]
+    total, done = sum(ends.values()), 0
+    told = {k: TOLD.get(base(k)) for k in paths}
+    for who in {tuple(x or ()) for x in told.values()}:   # 악기를 알려 준 트랙은 낼 수 있는 답이 달라 따로 듣는다
+        mine = [k for k in paths if tuple(told[k] or ()) == who]
+        group = instrument_group_from_names(who) if who else None
+        ban = torch.tensor(tok.forbidden_token_ids(who), device=model._device, dtype=torch.long) if who else None
+        # 줄마다 길이가 비슷하게: 가장 긴 줄을 반으로 나누기를 되풀이한다
+        line = [(k, 0, ends[k]) for k in mine]
+        while len(line) < rows and max(b - a for _, a, b in line) >= 8:
+            k, a, b = line.pop(max(range(len(line)), key=lambda i: line[i][2] - line[i][1]))
+            line += [(k, a, (a + b) // 2), (k, (a + b) // 2, b)]
+        line.sort(key=lambda x: x[1] - x[2])
+        now = [dict(k=k, at=a, end=b, mind=None) for k, a, b in line[:rows]]
+        wait = line[rows:]
+        while now:
+            asks, prompts = [], []
+            for r in now:
+                x = wavs[r["k"]][:, r["at"] * size:(r["at"] + 1) * size]
+                asks += model._build_conditions(torch.nn.functional.pad(x, (0, size - x.shape[-1])), group)
+                edge = ChunkBoundary(r["at"] * T._SEGMENT_DURATION, (r["at"] + 1) * T._SEGMENT_DURATION if r["at"] + 1 < ends[r["k"]] else None)
+                first = r["mind"] is None
+                r["mind"] = r["mind"] or OpenNoteTracker(tok._vocab, tok.frame_rate)
+                r["mind"].feed(edge)
+                prompts.append([] if first else tok.tie_section_token_ids(r["mind"].open_keys()))
+                tokens[r["k"]][r["at"]].append(edge)
+            long = max(map(len, prompts))
+            prompt = torch.full((len(now), long), model._model.ungenerated_token_id, device=model._device, dtype=torch.long) if long else None
+            for i, p in enumerate(prompts):
+                if p:
+                    prompt[i, :len(p)] = torch.tensor(p, device=model._device)
+            over = [False] * len(now)
+            with contextlib.redirect_stdout(io.StringIO()):   # 만든 쪽이 조각마다 시간을 찍는다
+                for step in model._model.generate(prompt=prompt, conditions=asks, max_gen_len=TOKENS, use_sampling=False, cfg_coef=1.0,
+                                                  early_stop_on_token=tok.eos_id, forbidden_tokens=ban):
+                    for i, t in enumerate(step.tolist()):
+                        if over[i] or t == tok.eos_id:
+                            over[i] = True
+                            continue
+                        now[i]["mind"].feed(t)
+                        tokens[now[i]["k"]][now[i]["at"]].append(t)
+            done += len(now)
+            if progress:
+                progress(done / total)
+            for r in now:
+                r["at"] += 1
+            now = [r for r in now if r["at"] < r["end"]]
+            while wait and len(now) < rows:
+                k, a, b = wait.pop(0)
+                now.append(dict(k=k, at=a, end=b, mind=None))
+    out = {}
+    for k, chunks in tokens.items():
+        got = [(float(e.start_event.start_time), float(e.end_time), int(e.start_event.pitch), e.start_event.instrument)
+               for e in decode_model_tokens((t for c in chunks for t in c), tok._vocab, model._instrument_for_program, frame_rate=tok.frame_rate)
+               if isinstance(e, NoteEndEvent)]
+        out[k] = sorted((s, e, p) for s, e, p, name in got if name != "drums" and 21 <= p <= 108)
+    return out
+
+
+def listen(paths: dict[str, str | os.PathLike], progress: Callable[[float], None] | None = None) -> dict[str, list[tuple[float, float, int]]]:
     """{트랙: 소리 파일} → {트랙: [(시작, 끝, 음)]}. 모델은 한 번만 불러오고 끝나면 그래픽카드를 비운다. 쓸 수 없으면 EarUnavailable."""
     import torch
     model = None
     try:
-        from muscriptor.events import NoteEndEvent
-        from muscriptor.transcription_model import TranscriptionModel
-        model = TranscriptionModel.load_model(weights(), device="cuda", dtype="float32")
-        out = {}
-        for i, (k, path) in enumerate(paths.items()):
-            if progress:
-                progress(i, len(paths))
-            got = [(float(e.start_event.start_time), float(e.end_time), int(e.start_event.pitch), e.start_event.instrument)
-                   for e in model.transcribe(Path(path), instruments=TOLD.get(base(k))) if isinstance(e, NoteEndEvent)]
-            out[k] = sorted((s, e, p) for s, e, p, who in got if who != "drums" and 21 <= p <= 108)
-        return out
+        model = _load()
+        rows = _rows()
+        while True:
+            try:
+                return hear(model, paths, rows, progress)
+            except torch.cuda.OutOfMemoryError:   # 다른 프로그램이 메모리를 가져갔으면 줄을 줄여 다시 듣는다
+                if rows == 1:
+                    raise
+                rows //= 2
+            torch.cuda.empty_cache()
     except torch.cuda.OutOfMemoryError:
         raise EarUnavailable("그래픽카드 메모리가 부족해요.") from None
     except Exception as e:  # 이 모델 때문에 노트 만들기가 멈추면 안 된다
