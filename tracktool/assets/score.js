@@ -4,7 +4,7 @@
     "#4ade80", "#e879f9", "#2dd4bf", "#fca5a5", "#93c5fd", "#d9f99d"];
   const HEAD = 46, NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const clock = t => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
-  const HITS = { 36: "킥", 38: "스네어", 42: "하이햇", 45: "탐" };
+  const HITS = { 36: "킥", 38: "스네어", 42: "하이햇", 45: "탐", 49: "심벌" };
   // 새 악기 트랙의 드럼 키트: General MIDI의 타악기 자리
   const KIT = { 35: "킥 2", 36: "킥", 37: "림", 38: "스네어", 39: "박수", 40: "스네어 2", 41: "낮은 탐", 42: "하이햇", 43: "낮은 탐 2", 44: "하이햇 발", 45: "중간 탐", 46: "열린 하이햇",
     47: "중간 탐 2", 48: "높은 탐", 49: "크래시", 50: "높은 탐 2", 51: "라이드", 52: "차이나", 53: "라이드 벨", 54: "탬버린", 55: "스플래시", 56: "카우벨", 57: "크래시 2" };
@@ -95,7 +95,7 @@
       if (made) { lo = kit ? Math.min(35, ...ps) : Math.min(lo, 48); hi = kit ? Math.max(57, ...ps) : Math.max(hi, 72); }  // 새 음을 넣을 자리까지 보여 준다
       while (hi - lo < 14) { hi++; lo--; }
       const drum = conf.drums.includes(t);
-      if (drum) { lo = 35; hi = 46; }
+      if (drum) { lo = 35; hi = 50; }  // 심벌(49)까지
       return { t, ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
     let H = HEAD;
@@ -467,7 +467,7 @@
       const can = on.filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum), sel = $('[data-k="voice"]');
       $(".tt-voice").hidden = !can.length;
       if (can.length) sel.value = can.every(i => (voices[conf.tracks[i]] || "") === (voices[conf.tracks[can[0]]] || "")) ? voices[conf.tracks[can[0]]] || "" : "";
-      const beat = on.filter(i => lanes[i].drum && lanes[i].ns.length), kinds = new Set(beat.flatMap(i => lanes[i].ns.map(n => String(n.p))));
+      const beat = on.filter(i => lanes[i].drum && lanes[i].ns.length), kinds = new Set(beat.flatMap(i => lanes[i].ns.filter(n => n.p !== 49).map(n => String(n.p))));  // 심벌은 소리를 바꾸지 않는다
       $(".tt-hits").hidden = !beat.length; $('[data-a="own"]').hidden = !can.length && !beat.length;
       root.querySelectorAll("[data-hit]").forEach(s => {
         const k = s.dataset.hit, got = [...new Set(beat.flatMap(i => { const h = hitsOf(conf.tracks[i]); return (k === "all" ? [...kinds] : [k]).filter(q => lanes[i].ns.some(n => String(n.p) === q)).map(q => h[q] || ""); }))];

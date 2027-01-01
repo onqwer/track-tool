@@ -1,6 +1,6 @@
 """ADTOF 드럼 타점 모델(심벌까지 다섯 갈래)로 곡마다 타점을 찾아 measure_drums.py가 읽는 글자 파일로 저장한다(N4). 앱 코드에는 넣지 않는 재기 도구.
 
-python tests/run_adtof.py 소리폴더 타점폴더 --from mix|drums [--parts drums] [--weights 파일] [--device cpu|cuda]
+python tests/run_adtof.py 소리폴더 타점폴더 --from mix|drums [--engine app|package] [--hh-check on|off] [--parts drums] [--device cpu|cuda]
                           [--truth 정답폴더 [--app 나눈소리폴더] [--each] [--json 결과.json]]
 
 넣는 소리(--from, 두 가지를 따로 돌린다)
@@ -9,6 +9,12 @@ python tests/run_adtof.py 소리폴더 타점폴더 --from mix|drums [--parts dr
 - drums: 앱이 나눈 드럼 트랙. 소리폴더 안의 하위 폴더 하나가 곡 하나이고, 그 안(또는 raw/)의 drums.flac·drums.wav를 쓴다.
   앱이 킥·스네어·하이햇·탐을 따로 꺼내 드럼 트랙에서 빠졌다면 --parts drums,kick,snare,hh,toms로 더해서 넣는다
   (이름마다 첫 번째로 찾은 파일 하나만. raw/hits/는 보지 않는다). 하위 폴더 대신 소리 파일을 줘도 된다.
+  raw/ 안의 FLAC은 앱이 절반 크기로 저장하므로 원래 크기로 되돌려 넣는다(ADTOF는 크기를 맞추지 않는다).
+
+어느 코드로(--engine)
+- app(기본): 앱에 넣은 코드(tracktool/adtof.py, tracktool/drums.model_hits). --hh-check on이면 드럼 파일 곁의 raw/hh.flac
+  (없으면 raw/hits/hh.flac)에서 소리가 나지 않는 하이햇을 버린다(앱과 같은 규칙). off와 둘 다 재서 견준다. 문턱값은 원본 값 고정.
+- package: ADTOF-pytorch 패키지(N4에서 잰 길). 앱 코드와 타점이 같은지는 tests/test_adtof.py가 본다.
 - 곡 이름: 파일이나 폴더 이름에서 끝의 _MIX, _Drum, _mix, _drums를 뗀 것. measure_drums의 정답 파일 이름
   (MusicDelta_Rock_subclass.txt → MusicDelta_Rock)과 같아야 한다.
 
@@ -55,6 +61,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(1, str(HERE.parent))
 import measure_drums as M  # noqa: E402
 
 LABEL = {35: "KD", 38: "SD", 47: "TT", 42: "HH", 49: "CY"}   # ADTOF 다섯 갈래(LABELS_5 순서)의 GM 음 → MDB 이름
@@ -86,20 +93,48 @@ def find_inputs(folder, kind: str, parts: list[str]) -> dict[str, list[Path]]:
     return out
 
 
-def mono(files: list[Path], tmp: Path) -> Path:
-    """여러 파일이면 44.1kHz 한 채널로 더해 임시 wav로. 하나면 그대로(모델이 직접 읽는다)."""
-    if len(files) == 1:
-        return files[0]
+def half(f: Path) -> bool:
+    """앱의 raw 폴더에 든 FLAC은 절반 크기(plan.RAW_GAIN)로 저장돼 있다. ADTOF는 크기를 맞추지 않으니 되돌려 넣어야 한다."""
+    return f.suffix.lower() == ".flac" and "raw" in (f.parent.name, f.parent.parent.name)
+
+
+def load_sum(files: list[Path]):
+    """44.1kHz 한 채널로 더한 소리(raw FLAC은 원래 크기로 되돌림)"""
     import librosa
     import numpy as np
-    import soundfile as sf
-    xs = [librosa.load(str(f), sr=SR, mono=True)[0] for f in files]
+    from tracktool.plan import RAW_GAIN
+    xs = [librosa.load(str(f), sr=SR, mono=True)[0] / (RAW_GAIN if half(f) else 1) for f in files]
     x = np.zeros(max(map(len, xs)), dtype=np.float32)
     for y in xs:
         x[:len(y)] += y
+    return x
+
+
+def mono(files: list[Path], tmp: Path) -> Path:
+    """패키지에 넣을 파일: 하나이고 크기를 되돌릴 것이 없으면 그대로, 아니면 더해 임시 wav로."""
+    if len(files) == 1 and not half(files[0]):
+        return files[0]
+    import soundfile as sf
     out = tmp / "sum.wav"
-    sf.write(str(out), x, SR)
+    sf.write(str(out), load_sum(files), SR, subtype="FLOAT")
     return out
+
+
+APP_NAMES = {"kick": "KD", "snare": "SD", "toms": "TT", "hh": "HH", "cymbal": "CY"}
+
+
+def app_hits(files: list[Path], check: bool) -> dict[str, list[float]]:
+    """앱의 방법(tracktool.drums.model_hits): 옮긴 ADTOF + 하이햇 원자료로 거르기(check). 하이햇 원자료는 드럼 파일 곁의 raw/에서."""
+    from tracktool import drums as D
+    x = load_sum(files)
+    d = files[0].parent
+    raw = d if d.name == "raw" else d / "raw"
+    fake = {"drums": str(raw.parent / "drums.wav")}
+    parts = {"hh": raw / "hh.flac"} if D._readable(raw / "hh.flac") else {}
+    src = D._hh_source(fake, "drums", parts)
+    hh = src if src is None or src is False else load_sum([src])
+    got = D.model_hits(x, SR, None, hh, check=check)
+    return {APP_NAMES[k]: [t for t, _ in v] for k, v in got.items()}
 
 
 def load_model(weights, device: str):
@@ -162,7 +197,9 @@ def main(argv=None):
     ap.add_argument("out")
     ap.add_argument("--from", dest="kind", choices=("mix", "drums"), required=True, help="완성곡 그대로(mix) 또는 앱이 나눈 드럼 트랙(drums)")
     ap.add_argument("--parts", default="drums", help="drums일 때 더해서 넣을 트랙 이름(쉼표로)")
-    ap.add_argument("--weights", help="다른 .pth 가중치(없으면 패키지에 든 것)")
+    ap.add_argument("--engine", choices=("app", "package"), default="app", help="app: 앱의 코드(tracktool.adtof, N6), package: ADTOF-pytorch 패키지")
+    ap.add_argument("--hh-check", choices=("on", "off"), default="on", help="app일 때 하이햇 원자료로 없는 하이햇 거르기")
+    ap.add_argument("--weights", help="package일 때 다른 .pth 가중치(없으면 패키지에 든 것)")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--thresholds", default="0.22,0.24,0.32,0.22,0.30", help="KD,SD,TT,HH,CY 문턱값(원본 Frame_RNN의 값)")
     ap.add_argument("--truth", help="정답폴더(주면 바로 잰다)")
@@ -179,15 +216,25 @@ def main(argv=None):
         raise SystemExit(f"넣을 소리를 찾지 못했어요: {a.sounds} (--from {a.kind})")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    model, device, wpath = load_model(a.weights, a.device)
+    if a.engine == "package":
+        model, device, wpath = load_model(a.weights, a.device)
+    else:
+        from tracktool import adtof as T
+        if a.device == "cpu":
+            import os
+            os.environ["TRACKTOOL_ADTOF_CPU"] = "1"
+        _, device = T.load()
+        wpath = T.weights_path()
     songs = {}
     with tempfile.TemporaryDirectory() as tmp:
         for no, (song, files) in enumerate(inputs.items()):
-            n = write_hits(out / f"{song}.txt", transcribe(model, device, mono(files, Path(tmp)), thresholds))
+            got = transcribe(model, device, mono(files, Path(tmp)), thresholds) if a.engine == "package" else app_hits(files, a.hh_check == "on")
+            n = write_hits(out / f"{song}.txt", got)
             songs[song] = {"files": [f.name for f in files], "hits": n}
             print(f"곡{no}: 타점 {n}개 ({'+'.join(f.stem for f in files)})")
-    (out / "_run.json").write_text(json.dumps({"from": a.kind, "parts": a.parts if a.kind == "drums" else "mix", "weights": wpath.name,
-                                               "sha256": sha256(wpath), "thresholds": thresholds, "device": device, "songs": songs},
+    (out / "_run.json").write_text(json.dumps({"from": a.kind, "parts": a.parts if a.kind == "drums" else "mix", "engine": a.engine,
+                                               "hh_check": a.hh_check if a.engine == "app" else None, "weights": wpath.name,
+                                               "sha256": sha256(wpath) if wpath.is_file() else None, "thresholds": thresholds, "device": device, "songs": songs},
                                               ensure_ascii=False, indent=1), encoding="utf-8")
     if not a.truth:
         return songs

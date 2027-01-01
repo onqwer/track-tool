@@ -14,6 +14,7 @@ import numpy as np
 
 os.environ["TRACKTOOL_BASIC_CHORDS"] = "1"  # 화음 모델은 test_chord_ai가 본다
 
+os.environ.setdefault("TRACKTOOL_BASIC_HITS", "1")  # 드럼 타점 모델(ADTOF)은 test_adtof가 본다. 여기서는 예전 방법의 값을 잰다
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
