@@ -106,6 +106,32 @@ def test_sixths():
     assert np.mean([n["start"] % 6 == 0 for n in got]) > .97
 
 
+def test_late():
+    """늘 늦게 잡힌 트랙은 악보에서만 그만큼 당긴다. 제때 친 트랙과 드럼, 저장된 음표는 그대로."""
+    rng = np.random.default_rng(2)
+    beats = [i * .6 for i in range(80)]
+    at = [b + x for b in range(60) for x in (0, .5, .75)]
+    notes = [{"t": t, "s": a * .6 + lag + rng.normal(0, .015), "e": a * .6 + lag + .12, "p": 45, "v": .8}
+             for t, lag in (("bass", .08), ("piano", 0), ("drums", .08)) for a in at]
+    score = {"notes": notes, "beats": beats, "bar": 0, "meter": 4, "tracks": ["bass", "piano", "drums"]}
+    before = [dict(n) for n in notes]
+    new = N.on_time(score)["notes"]
+    move = {t: np.mean([a["s"] - b["s"] for a, b in zip(notes, new) if a["t"] == t]) for t in ("bass", "piano", "drums")}
+    assert abs(move["bass"] - .08) < .01 and move["piano"] == move["drums"] == 0 and notes == before
+    m = N.build([n for n in S.neat(N.on_time(score))["notes"] if n["t"] == "bass"], beats, easy=True)
+    got = {n["start"] for n in m["parts"][0]["notes"]}
+    assert len(got & {round(a * 24) for a in at}) / len(at) > .97
+    # 마디를 통째로 앞당겨 친 것처럼 보이는 늦음(알 수 없음)은 손대지 않는다
+    assert N.late(np.array(at) + .24, .6) == 0 and N.late([0, 1.1], .6) == 0
+
+
+def test_apart():
+    """노래에서 잇달아 부른 두 음이 한 칸에 놓이면 옆 칸으로 가르고, 함께 부른 화음은 화음으로 둔다."""
+    v = model([("vocals", 0, .98, 60), ("vocals", .9, 1.1, 64), ("vocals", 1.1, 2, 62), ("vocals", 4, 5, 60), ("vocals", 4.02, 5, 64)])["vocals"]["notes"]
+    assert [(n["start"], n["p"]) for n in v] in ([(0, 60), (18, 64), (24, 62), (96, 60), (96, 64)], [(0, 60), (24, 64), (30, 62), (96, 60), (96, 64)])
+    assert len({n["voice"] for n in v}) == 1
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

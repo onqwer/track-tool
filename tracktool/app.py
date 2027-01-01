@@ -641,8 +641,8 @@ def do_sheet(state, ask):
         sign = f"{SHEET_VERSION}|{score_rev(state['dir'])}|{tracks}|{_names(state)}"
         out = Path(state["dir"]) / "stems" / "listen" / "sheet" / f"{hashlib.sha1(sign.encode()).hexdigest()[:16]}.json"
         if not out.is_file():
-            from .notation import build
-            notes = [n for n in neat(score)["notes"] if n["t"] in tracks]
+            from .notation import build, on_time
+            notes = [n for n in neat(on_time(score))["notes"] if n["t"] in tracks]
             if not notes:
                 return fail("고른 트랙에 음표가 없어요.")
             sheet = build(notes, score["beats"], score.get("bar") or 0, score.get("meter") or 4, tracks, score.get("key"), easy=True)
@@ -1560,8 +1560,8 @@ def do_export(state, start, end, fade_in, fade_out, semitones, tempo, loud, fmt,
     if midi and notes:
         paths += [str(p) for p in write_notes({k: fit_notes(v, opt) for k, v in notes.items()}, out, (bpm or 120) * opt.tempo, names, _voices(state), meter)]
         if len(score.get("beats") or []) > 2:
-            from .notation import write_musicxml
-            sheet = neat(score)
+            from .notation import on_time, write_musicxml
+            sheet = neat(on_time(score))
             sheet = sheet | {"notes": [n for n in sheet["notes"] if n["t"] in on], "tracks": [k for k in score["tracks"] if k in on]}
             paths.append(str(write_musicxml(sheet, out / "악보.musicxml", easy=True, title=_job_label(Path(state["dir"]).name).split(" · ")[0])))
     if daw:

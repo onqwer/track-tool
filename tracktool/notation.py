@@ -246,6 +246,59 @@ def _snap(x, grids, rest=4):
     return k + round((x - k) * g) / g
 
 
+def late(pos, step: float) -> float:
+    """트랙의 음이 뜻한 16분 자리보다 고르게 늦게 잡힌 만큼(초). 늦지 않았거나 알 수 없으면 0. pos: 박 번호(소수), step: 한 박(초).
+
+    음들이 16분 자리 뒤 같은 곳에 모여 있고(위상), 그만큼 당기면 박과 반 박에 더 잘 놓일 때만 늦은 것으로 본다.
+    20ms 아래는 가장 가까운 자리가 바뀌지 않으므로 두고, 16분의 3/4나 0.1초를 넘으면 앞선 것과 구별되지 않아 두고 간다."""
+    x, cell = np.asarray(pos, float), step / 4
+    if len(x) < 24 or cell <= 0:
+        return 0.0
+    z = np.exp(2j * np.pi * x * 4).mean()
+    d = float(np.angle(z) / (2 * np.pi) % 1) * cell
+    if abs(z) < 0.3 or not 0.02 <= d <= min(0.1, cell * 0.75):
+        return 0.0
+
+    def fit(d):
+        y = (x - d / step) * 4
+        k = np.round(y)
+        w = np.array([.4, .125, .3, .125])[k.astype(int) % 4]
+        return np.log(w * np.exp(-.5 * ((y - k) * cell / .02) ** 2) / (.02 * np.sqrt(2 * np.pi)) * step + .05).mean()
+    return d if fit(d) > fit(0) + 0.05 else 0.0
+
+
+def on_time(score: dict) -> dict:
+    """악보로 옮기기 전에: 음표 찾기가 늘 늦게 잡는 트랙(베이스, 노래)을 그만큼 당긴 자료. 저장된 음표는 그대로 둔다.
+    "at"은 당긴 뒤의 시작(초)으로, 나중에 같은 자리로 모인 잇단 음을 가를 때 쓴다."""
+    beats = score.get("beats") or []
+    if len(beats) < 3:
+        return score
+    step, back = float(np.median(np.diff(beats))), {}
+    for t in {n["t"] for n in score["notes"]} - set(score.get("made") or []):
+        if kind_of(t) != "drums":
+            back[t] = late(_beat_pos([n["s"] for n in score["notes"] if n["t"] == t], beats), step)
+    return score | {"notes": [n | {"s": n["s"] - back.get(n["t"], 0), "e": n["e"] - back.get(n["t"], 0), "at": n["s"] - back.get(n["t"], 0)}
+                              for n in score["notes"]]}
+
+
+def _apart(idx, at, start, end, grids, rest, origin) -> None:
+    """한 번에 한 음만 내는 악기에서 잇달아 낸 두 음이 같은 칸에 놓였으면, 빈 옆 칸으로 하나를 옮긴다(화음으로 적히지 않게).
+    at: 소리의 자리(칸). 옆 칸이 다 차 있으면 그대로 둔다."""
+    for j in range(1, len(idx)):
+        a, b = idx[j - 1], idx[j]
+        if start[b] != start[a] or at[b] - at[a] < 2.4:   # 한 박의 1/10 안이면 함께 낸 음
+            continue
+        cell = 8 if grids.get(int(start[a] // DIV + origin), rest) == 3 else DIV // 4
+        before = max([start[i] for i in idx[:j - 1]], default=-1)
+        after = min([start[i] for i in idx[j + 1:]], default=1 << 30)
+        moves = [(abs(s - at[i]), i, s) for i, s, ok in ((a, start[a] - cell, start[a] - cell > before), (b, start[b] + cell, start[b] + cell < after))
+                 if ok and s >= 0]
+        if moves:
+            _, i, s = min(moves)
+            start[i], end[i] = s, max(end[i], s + cell)
+            end[a] = min(end[a], start[b])
+
+
 def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, grid: int | str = "auto",
           title: str = "Track Tool", easy: bool = False) -> dict:
     """음표 → 악보 자료. 길이·자리는 모두 DIV(4분음표=24) 칸, 첫 마디 첫 박이 0.
@@ -286,6 +339,9 @@ def build(notes, beats, bar: int = 0, meter: int = 4, tracks=None, key=None, gri
                 if b <= a:  # 가장 짧아도 그 박의 한 칸
                     b = a + 1 / min(grids.get(int(np.floor(a + 1 / 24)), rest), 4)
                 start[i], end[i] = round((a - origin) * DIV), round((b - origin) * DIV)
+            if easy and ("vocal" in str(t) or kind_of(t) == "bass"):
+                at = {i: float(x - origin) * DIV for i, x in zip(idx, _beat_pos([notes[i].get("at", notes[i]["s"]) for i in idx], beats))}
+                _apart(sorted(idx, key=lambda i: (at[i], notes[i]["p"])), at, start, end, grids, rest, origin)
         unit = DIV // 4 if g == 4 else 4
     else:
         g = int(grid)
