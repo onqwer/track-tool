@@ -39,6 +39,8 @@ SOFTWARE.
 
 - MuseScore_General.sf3 (S. Christian Collins 외, MIT) — https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/
 - SheetSage2 (m-a-p, CC BY-NC 4.0, 비상업용, 0.23GB) — https://huggingface.co/m-a-p/SheetSage2 와 그 바탕 모델 MERT-v2-FullSong (m-a-p, CC BY-NC 4.0, 2.53GB) — https://huggingface.co/m-a-p/MERT-v2-FullSong . 화음 찾기(`tracktool/chord_ai.py`). 처음 쓸 때 모델과 그 코드를 `models/sheetsage2`에 받는다
+- Beat This! (Institute of Computational Perception, JKU Linz, 코드 MIT) — https://github.com/CPJKU/beat_this (1.1.0). 박 찾기(`tracktool/beats.py`). 가중치 final0(81MB)은 https://huggingface.co/safe-models/beat-this-final0 커밋 39ec648에서 처음 쓸 때 `models/beat_this`에 받는다
+- MuScriptor (Kyutai x Mirelo, 코드 MIT) — https://github.com/muscriptor/muscriptor (0.4.0). 음표 함께 듣기(`tracktool/notes_ai.py`). 가중치 large(CC BY-NC 4.0, 비상업용, 5.5GB)는 허락을 받아야 해서 앱이 받지 않고, 사용자가 https://huggingface.co/MuScriptor/muscriptor-large 에서 받아 `models/muscriptor`에 넣는다
 - Stem Fission v1-Large 가중치 (Meta, MIT, 4.1GB) — https://huggingface.co/facebook/stem-fission . '최고 품질'로 처음 나눌 때 `models`에 받는다
 - torchaudio (BSD-2-Clause) — https://github.com/pytorch/audio
 - tinysoundfont-pybind (MIT)와 TinySoundFont (Bernhard Schelling, MIT) — https://github.com/nwhitehead/tinysoundfont-pybind

@@ -2114,7 +2114,7 @@ def build() -> gr.Blocks:
         url_btn.click(do_fetch, [url], [src, src_info])
         opens(sep_btn.click(do_separate, [src, device, way], plan_outputs), ready=True)
         opens(reopen_btn.click(do_reopen, [job_pick, src], plan_outputs), ready=True)
-        recent.change(do_job_list, job_pick, [jobs_html, job_pick], show_progress="hidden")
+        recent.change(do_job_list, recent, [jobs_html, job_pick], show_progress="hidden")  # 가장 최근 것이 바뀌면(새 곡이 끝나면) 그 곡을 고른다
         job_del.change(do_ask_delete_one, job_del, [del_names, del_ask, del_sure], show_progress="hidden")
         opens(load_btn.click(do_load, [stem_files, src], plan_outputs), ready=True)
         del_box.expand(do_list_jobs, None, del_pick, show_progress="hidden")

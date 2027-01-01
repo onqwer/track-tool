@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tracktool import app  # noqa: E402
 from tracktool.audio_io import save_audio  # noqa: E402
+from tracktool.jobs import job  # noqa: E402
 
 JOBS = [("봄날의 산책_20270101_101500", 5, 221), ("Tom & Jerry's 곡_20261231_220000", 4, 12), ("City Night_20261230_120000", 6, 255)]
 # 기기마다 (이름, 너비, 높이, 누르는 것의 최소 크기). 아이패드 11″ 1180×820pt·44pt, 폴드8 접힘 555×876·펼침 812×1088(추정)·48px. 근거는 docs/cloud/ui-mockups.md
@@ -66,6 +67,12 @@ def test_cards():
         for t in re.findall(r"\d+분 \d+초", text.split("⏱")[1]):
             assert t in handoff or t == "3분 41초", t
     assert "9.2배" in handoff and "약 9배" in app.WAY_CARDS[app.WAYS[2]]
+
+
+SEEN = """() => [...document.querySelectorAll("#tt-joblist details[open] button")].map(b => {
+  const r = b.getBoundingClientRect(), at = y => document.elementFromPoint(r.left + r.width / 2, y);
+  return [b.innerText, b.contains(at(r.top + 4)) && b.contains(at(r.bottom - 4))];
+})"""  # 스크롤하지 않고도 단추의 위아래가 모두 보이고 눌리는가(playwright의 click은 알아서 스크롤해 가려진 것을 놓친다)
 
 
 def _port() -> int:
@@ -129,6 +136,14 @@ def test_in_browser():
                 menu = pg.evaluate(CHECK, mn)
                 if shots:
                     pg.screenshot(path=f"{shots}/02_곡_열기_{name}_메뉴.png")
+                for i in (1, 2, 3):  # 어느 줄의 메뉴도 목록 밖으로 잘리지 않는다
+                    row = pg.locator(f"#tt-joblist .tt-jrow:nth-child({i})")
+                    if not row.locator("details[open]").count():
+                        row.locator("summary").click()
+                        pg.wait_for_timeout(100)
+                    seen = pg.evaluate(SEEN)
+                    if seen != [["열기", True], ["지우기", True]]:
+                        bad[f"{name} {i}째 줄 메뉴"] = seen
                 if got["over"] or got["small"] or menu["over"] or menu["small"]:
                     bad[name] = (got, menu)
                 ctx.close()
@@ -154,6 +169,17 @@ def test_in_browser():
             pg.click("#tt-joblist .tt-jrow:nth-child(2) [data-jact=open]")
             pg.wait_for_function("document.body.innerText.includes('City Night')&&[...document.querySelectorAll('[role=tab]')].some(t=>t.getAttribute('aria-selected')==='true'&&t.innerText.includes('편집'))",
                                  timeout=60000)
+            pg.goto(url)  # 옛 곡을 골라 둔 채 새 곡이 끝나면 새 곡이 골라진다('열기'가 옛 곡을 열지 않게)
+            pg.click("#tt-joblist .tt-jrow:nth-child(2) .tt-jtext", timeout=60000)
+            pg.wait_for_timeout(1500)
+            new = TMP / "방금 나눈 곡_20270102_090000"
+            shutil.copytree(TMP / JOBS[0][0], new)
+            os.utime(new)
+            job("시험")(lambda: None)()  # 일이 끝났다고 알린다
+            pg.wait_for_selector("#tt-joblist .tt-jrow[data-job^='방금']", timeout=10000)
+            pg.wait_for_timeout(300)
+            assert pg.get_attribute("#tt-joblist .tt-on", "data-job") == new.name
+            assert pg.eval_on_selector("#tt-job-pick textarea, #tt-job-pick input", "e => e.value") == new.name
             b.close()
     finally:
         demo.close()

@@ -184,11 +184,13 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 #tt-joblist .tt-jmenu summary { list-style: none; width: 48px; display: flex; align-items: center; justify-content: center; border-radius: 8px; font-size: 20px; cursor: pointer; }
 #tt-joblist .tt-jmenu summary::-webkit-details-marker { display: none; }
 #tt-joblist .tt-jmenu[open] summary { background: var(--background-fill-secondary); }
-#tt-joblist .tt-jmenu > div { position: absolute; right: 0; top: calc(100% + 2px); z-index: 30; display: flex; flex-direction: column; min-width: 140px; padding: 4px;
+/* ⋯ 옆으로, 그 줄 안에 편다. 아래로 펴면 스크롤되는 목록(.tt-jlist)에 잘려 '지우기'가 안 보인다 */
+#tt-joblist .tt-jmenu > div { position: absolute; right: calc(100% + 2px); top: 0; z-index: 30; display: flex; box-sizing: border-box;
   background: var(--block-background-fill); border: 1px solid var(--border-color-primary); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
-#tt-joblist .tt-jmenu button { text-align: left; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--body-text-color); font-size: 15px; cursor: pointer; }
+#tt-joblist .tt-jmenu button { white-space: nowrap; min-width: 64px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--body-text-color); font-size: 15px; cursor: pointer; }
 #tt-joblist .tt-jmenu button:hover { background: var(--background-fill-secondary); }
 #tt-joblist .tt-jmenu button[data-jact=del] { color: #f87171; }
+#tt-open .label-wrap { align-items: center; }
 #tt-open .label-wrap > .icon { align-self: center; height: auto !important; }  /* 48px로 키운 제목 줄에서 돌아간 화살표가 48px 너비가 되어 잘리지 않게 */
 #tt-open .tt-sure { border: 1px solid #f87171; border-radius: 10px; padding: 10px 12px; }
 @media (max-width: 640px) {
