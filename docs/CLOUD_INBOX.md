@@ -7,6 +7,10 @@
 
 ---
 
+## 2027-01-01 22:30 KST · 0.28.1 가벼운 점검 (main a9d82ba)
+- renew_beats가 실패를 적어 다시 듣지 않게 바뀐 것 확인(0.26.0 점검의 P3). 이번에만 못 들은 경우(by != BeatThis)는 적지 않아 다음에 다시 듣는 것도 맞다.
+- test_sheet_beats·test_beats·test_open_screen·test_delete 통과. 새 지시 없음, 다음 화면 지시를 기다린다.
+
 ## 2027-01-01 20:55 KST · 0.27.0 점검 (main 3aadedf) · PR #64 충돌 없앰
 - test.bat 42개 중 37개 통과, 실패 5개는 이 환경 탓(basic_pitch 없음, root 잠금). MuScriptor 쪽은 여기서 못 돌림.
 - 코드 읽기로는 문제 없음: 두 번째 귀가 실패해도 노트 만들기는 멈추지 않고 "기본: …"으로 적음, old_ear의 판 비교도 맞음.
