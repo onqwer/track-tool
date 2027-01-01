@@ -613,11 +613,12 @@ def add_hits(stems, folder) -> dict | None:
 
 
 def old_ear(stems, folder) -> str:
-    """지금 노트를 예전 방식으로 찾았으면 "fresh"(고친 적 없음, 새로 찾아도 잃을 것이 없음) 또는 "edited", 아니면 ""."""
+    """지금 노트를 예전 방식으로 찾았으면 "fresh"(열 때 새로 찾는다: 고친 적이 없고 오래 걸리지 않음) 또는 "edited"(알려만 준다), 아니면 "".
+    두 번째 귀만 빠진 노트는 새로 찾는 데 10분 넘게 걸릴 수 있어, 고친 적이 없어도 열 때 만들지 않고 알려만 준다."""
     score = load_score(stems, folder)
     if score is None or (score.get("ear") or 0) >= ear():
         return ""
-    return "edited" if can_undo(stems, folder) or can_redo(stems, folder) else "fresh"
+    return "edited" if (score.get("ear") or 0) >= EAR or can_undo(stems, folder) or can_redo(stems, folder) else "fresh"
 
 
 def _between(shape, note: dict, others: list[dict], sr: int) -> np.ndarray:

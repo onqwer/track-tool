@@ -220,7 +220,7 @@
       root.querySelectorAll(".tt-live").forEach(b => { b.hidden = beat || ids.some(i => conf.made.includes(D.notes[i].t)); });
       $(".tt-act select").hidden = $('[data-a="move"]').hidden = beat;
       $('[data-a="back"]').hidden = !ids.some(i => D.notes[i].f);
-      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 더보기의 '노트 새로 찾기'를 누르면 소리가 이어지는 대로 다시 찾아요. " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
+      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 더보기의 '노트 새로 찾기'를 누르면 더 정확하게 다시 찾아요(몇 분에서 십여 분). " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
       draw();
     };
     // 편집은 PC에 맡긴다. rev가 다르면(다른 기기에서 먼저 고침) PC가 거절해 엉뚱한 음표가 바뀌지 않는다

@@ -59,9 +59,11 @@ class StemStat:
 
 
 def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: float, frames: np.ndarray,
-                 mix_frames: np.ndarray, samples: int, exact=()) -> list[StemStat]:
+                 mix_frames: np.ndarray, samples: int, exact=(), hits: float | None = None, drums_rule: bool = True) -> list[StemStat]:
     """gram: 트랙끼리의 내적, dot: 트랙과 원곡의 내적, energy: 원곡 에너지, frames: 트랙별 구간 음량.
-    exact: 최고 품질로 찾은 트랙. 들리면 먼저 따로 둔다."""
+    exact: 최고 품질로 찾은 트랙. 들리면 먼저 따로 둔다.
+    hits: 드럼 원자료에서 타점 모델이 친 때를 찾은 0.1초 칸의 비율(separate.drum_hit_share). None이면 재지 않았다.
+    drums_rule: False면 작은 드럼을 붙잡는 규칙을 쓰지 않는다(재기용, tests/why_stems.py)."""
     from .separate import STEM_KO
     energy = max(energy, 1e-12)
     own = np.diag(gram)
@@ -80,11 +82,33 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
             i = names.index(up)
         kept.append(i)
     kept = _split_mixed(names, kept, gram, dot, energy, active)
+    b = names.index("bass") if "bass" in names else -1
+    d = names.index("drums") if "drums" in names else -1
+    must = {b, d} - {-1}
+
+    def add(i):
+        """i를 따로 두고, 트랙 수가 넘치면 붙잡아 둘 트랙(베이스·드럼)이 아닌 마지막 트랙을 뺀다"""
+        nonlocal kept
+        kept = kept + [i]
+        while len(kept) > MAX_AUTO:
+            j = max(k for k, x in enumerate(kept) if x not in must)
+            kept = kept[:j] + kept[j + 1:]
+
+    # 드럼 트랙이 없으면 그 곡의 타점은 하나도 나오지 않는다(재즈처럼 드럼이 작은 곡). 작아도 목록에 들 만큼 있고(0.2%)
+    # 곡의 5% 이상에서 타점 모델이 친 때를 찾으면 따로 둔다. 새어 든 소리만 있는 곡에서는 타점이 거의 나오지 않는다.
+    # 타점을 재지 못했으면 베이스와 같은 규칙(들리는 시간 5%, 에너지 1%)을 쓴다
+    drums_kept = ""
+    if drums_rule and d >= 0 and d not in kept and own[d] >= MIN_LISTED * energy:
+        if hits is not None and hits >= MIN_ACTIVE:
+            drums_kept = f"드럼 소리가 작지만 곡의 {hits * 100:.0f}%에서 타점이 들려 따로 둠"
+        elif hits is None and active[d] >= MIN_ACTIVE and own[d] >= MIN_GAIN * energy:
+            drums_kept = "드럼은 곡의 기둥이라 들리면 따로 둠"
+        if drums_kept:
+            add(d)
     # 신디 베이스는 '신스' 안에도 들어 있어 겹친다고 빠지기 쉽다. 베이스는 곡의 기둥이라 들리면 늘 따로 두고,
     # 겹친 만큼은 apply_plan이 다른 트랙에서 뺀다
-    b = names.index("bass") if "bass" in names else -1
     if b >= 0 and b not in kept and active[b] >= MIN_ACTIVE and own[b] >= MIN_GAIN * energy:
-        kept = kept[:MAX_AUTO - 1] + [b]
+        add(b)
 
     stats = []
     for i, k in enumerate(names):
@@ -92,7 +116,7 @@ def choose_stems(names: list[str], gram: np.ndarray, dot: np.ndarray, energy: fl
         if i not in kept and share < MIN_LISTED:
             continue
         if i in kept:
-            why = "소리가 충분히 있어 따로 둠"
+            why = drums_kept if i == d and drums_kept else "소리가 충분히 있어 따로 둠"
         elif active[i] < MIN_ACTIVE:
             why = f"들리는 시간이 {MIN_ACTIVE * 100:.0f}% 미만"
         else:

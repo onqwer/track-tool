@@ -46,7 +46,7 @@ def test_build():
     keep, asked = (A.ready, A.listen), []
     A.ready = lambda: True
     try:
-        assert S.old_ear(st, d) == "fresh"
+        assert S.old_ear(st, d) == "edited"  # 오래 걸리므로 열 때 저절로 만들지 않고 알려만 준다
         A.listen = lambda paths, progress=None: asked.append(list(paths)) or {k: [(i + .01, i + .5, 40) for i in range(6)] for k in paths}
         s = S.build_score(st, d)
         assert asked == [["bass"]] and s["ear"] == 3 and s["notes_by"] == "MuScriptor" and S.old_ear(st, d) == ""
