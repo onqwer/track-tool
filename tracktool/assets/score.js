@@ -78,7 +78,7 @@
         <span class="tt-live"><button data-a="flex" title="음을 떼어 내지 않고 앞뒤 소리를 늘이거나 줄여 박자에 맞춥니다. 노래처럼 이어지는 소리에 좋아요">늘여서 박자 맞추기</button></span></div></div>
       <div class="tt-menu" role="menu" hidden></div>
       <audio preload="none"></audio>`;
-    const small = root.clientWidth < 600, M = D.meter || 4;  // 한 마디의 박 수
+    const small = root.clientWidth < 600, finger = matchMedia("(pointer: coarse)").matches, M = D.meter || 4;  // 한 마디의 박 수
     let heard = new Set(conf.tracks);
     const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $("canvas"), g = cv.getContext("2d"), el = $("audio");
     // 구간 반복: <audio>는 되감을 때 수십 ms가 비므로, 그 구간만 받아 샘플 단위로 되풀이한다. 나머지 코드는 어느 쪽이든 au로만 다룬다
@@ -111,7 +111,7 @@
       while (hi - lo < 14) { hi++; lo--; }
       const drum = conf.drums.includes(t);
       if (drum) { lo = 35; hi = 50; }  // 심벌(49)까지
-      return { t, ns: drum ? ns.filter(n => n.p >= lo && n.p <= hi) : ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
+      return { t, ns: drum ? ns.filter(n => n.p >= lo && n.p <= hi) : ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: finger && root.clientWidth < 440 ? 104 : ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
     let H = HEAD;
     const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h + (l.vel || 0); }); };  // vel: 펼친 줄 아래에 붙는 세기 막대 줄의 높이
@@ -896,15 +896,15 @@
       clearTimeout(closing); menu.hidden = false; const r = root.getBoundingClientRect(), w = menu.offsetWidth, t = menu.offsetHeight;
       menu.style.left = Math.max(Math.min(e.clientX, innerWidth - w - 4) - r.left, 0) + "px"; menu.style.top = (e.clientY + t > innerHeight - 4 ? e.clientY - t : e.clientY) - r.top + "px"; menu.querySelector("button").focus({ preventScroll: true });
     };
-    cv.addEventListener("contextmenu", e => {
-      const h = !adding && !boxing && find(e); if (!h || e.pointerType === "touch") return;
+    const noteMenu = e => {
+      const h = !adding && !boxing && find(e); if (!h) return;
       if (!picked.has(h.n.id)) { picked.clear(); picked.add(h.n.id); tell(); }
       const beat = [...picked].every(i => isHit(D.notes[i]));
       openMenu(e, [["note", "듣기"], ["same", "같은 음 모두 고르기"], ["after", "뒤의 음 모두 고르기"], ...(beat ? [] : [["legato", "다음 음까지 늘이기"]]), ...(timed ? [["snap", "박자 맞추기"]] : []), ...([...picked].some(i => D.notes[i].f) ? [["back", "원래 자리로"]] : []), ["erase", "소리 지우기"]]);
-    });
+    };
     // 트랙 이름의 오른쪽 클릭. 고른 트랙 가운데 하나면 고른 것 모두에, 아니면 그 트랙에만 쓴다
-    heads.forEach((x, i) => x.h.addEventListener("contextmenu", e => {
-      if (e.pointerType === "touch" || root.classList.contains("tt-busy")) return;
+    const headMenu = (e, x, i) => {
+      if (root.classList.contains("tt-busy")) return;
       const t = conf.tracks[i], at = { preventDefault() {}, clientX: e.clientX, clientY: e.clientY };
       if (!chosen.has(t)) { chosen.clear(); chosen.add(t); choose(); }
       const n = ids().length, many = n > 1 ? `고른 트랙 ${n}개 ` : "", on = b => b.getAttribute("aria-pressed") === "true";
@@ -912,15 +912,15 @@
         ["copy", many + "복제"], ["trackup", many + "위로"], ["trackdown", many + "아래로"], ...(n > 1 ? [["merge", many + "하나로 합치기"]] : []),
         ...(lanes[i].made ? [] : [[() => { chosen.clear(); chosen.add(t); choose(); toCut(); }, "더 나누기·다시 분리…"]]),
         [() => { const names = ids().map(j => conf.tracks[j]); setTimeout(() => openMenu(at, [[() => join("delete", names), (many || `'${lanes[i].label}' `) + "지우기 (되돌릴 수 있음)"], [() => {}, "그만두기"]]), 50); }, many + "지우기…"]]);
-    }));
+    };
     const toCut = async () => {
       const n = await reach(() => { const c = document.querySelector("#tt-cut"); return c && c.offsetParent ? c : null; }, "나누기");
       n?.scrollIntoView({ block: "center" }); n?.querySelector("input")?.focus({ preventScroll: true });
     };
     // 위쪽 줄의 오른쪽 클릭: 화음 칸, 반복 구간 안, 그 밖의 마디 줄
-    roll.addEventListener("contextmenu", e => {
+    const lineMenu = e => {
       const y = e.clientY - cv.getBoundingClientRect().top, t = (e.clientX - roll.getBoundingClientRect().left + roll.scrollLeft) / px;
-      if (e.defaultPrevented || e.pointerType === "touch" || y < 0 || y >= HEAD || t < 0 || t >= D.seconds || root.classList.contains("tt-busy")) return;
+      if (y < 0 || y >= HEAD || t < 0 || t >= D.seconds || root.classList.contains("tt-busy")) return;
       const c = y >= 14 && y < 40 && (easy ? D.easy : D.chords).find(c => c.s <= t && t < c.e), m = (D.marks || []).findLastIndex(m => t >= m.s && t < m.s + 60 / px);
       if (c) {
         const real = D.chords.filter(x => x.s < c.e - 0.01 && x.e > c.s + 0.01);  // '기본'은 이웃한 화음을 한 칸으로 합쳐 보이기도 한다
@@ -935,7 +935,25 @@
       const to = () => { if (loop.on) cycle(false); seek(t); };  // 반복 중에는 구간 밖으로 갈 수 없다
       openMenu(e, [[() => { to(); if (au.paused) does.play(); }, "여기부터 재생"], ...(bars.length > 1 ? [[() => cycle(true, bars[i], bars[i + 4] || D.seconds), "이 마디부터 네 마디 반복"]] : []),
         ...(held ? [[() => { to(); does.ppaste(); }, "복사한 구간 여기에 붙이기"]] : []), [() => { to(); does.markadd(); }, "여기에 표시 달기"], ...(m >= 0 ? [[() => { mark = m; does.markdel(); }, `'${D.marks[m].n}' 표시 지우기`]] : [])]);
-    });
+    };
+    // 마우스와 펜은 오른쪽 클릭, 손가락은 0.5초 누르고 있기. 아이폰·아이패드는 길게 눌러도 contextmenu가 오지 않아 직접 잰다
+    const menus = (el, open) => {
+      let timer = 0, x = 0, y = 0;
+      el.addEventListener("contextmenu", e => { if (e.pointerType === "touch") e.preventDefault(); else open(e); });
+      el.addEventListener("touchstart", e => {
+        clearTimeout(timer); pressed = false; if (e.touches.length !== 1) return;
+        const t = e.touches[0], target = e.target; x = t.clientX; y = t.clientY;
+        timer = setTimeout(() => {
+          if (dragged && (curve || force || grab) || rect) return;  // 벌써 끄는 중
+          open({ clientX: x, clientY: y, target, preventDefault() { pressed = true; } });
+          if (pressed) { down = grab = force = curve = null; dragged = true; draw(); }  // 떼어도 누른 것이나 끈 것으로 치지 않는다
+        }, 500);
+      }, { passive: true });
+      el.addEventListener("touchmove", e => { if (e.touches.length !== 1 || Math.hypot(e.touches[0].clientX - x, e.touches[0].clientY - y) > 8) clearTimeout(timer); }, { passive: true });
+      el.addEventListener("touchend", e => { clearTimeout(timer); if (pressed) e.preventDefault(); }); el.addEventListener("touchcancel", () => clearTimeout(timer));
+    };
+    menus(roll, e => e.target === cv && find(e) ? noteMenu(e) : lineMenu(e)); heads.forEach((x, i) => menus(x.h, e => headMenu(e, x, i)));
+    root.addEventListener("pointerdown", e => { if (!menu.hidden && !menu.contains(e.target)) shut(); }, true);
     menu.addEventListener("click", () => setTimeout(shut)); menu.addEventListener("focusout", e => { if (!menu.hidden && !menu.contains(e.relatedTarget)) closing = setTimeout(shut, 150); });
     menu.addEventListener("keydown", e => { const all = [...menu.children], i = all.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(i + d + all.length) % all.length].focus(); } else if (e.key === "Escape") { shut(); roll.focus({ preventScroll: true }); } });
     root.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b && does[b.dataset.a]) does[b.dataset.a](b); });
@@ -951,9 +969,12 @@
       const s = SHORTS.find(s => s[0].includes(name) || cmd && s[0].includes("Ctrl+" + k) && !s[3]);
       if (s) { e.preventDefault(); s[2](); }
     });
-    $(".tt-shorts").innerHTML = "<b>단축키</b><small>악보를 한 번 누른 뒤에 쓸 수 있어요.</small><dl>" + SHORTS.map(s => `<div><dt>${s[4]}</dt><dd>${s[1]}</dd></div>`).join("") + "</dl>";
+    const HANDS = [["누르기", "음표 고르기, 빈 곳은 그 자리로 이동"], ["길게 누르기", "메뉴 열기: 트랙 이름, 음표, 화음, 마디 줄"], ["두 손가락", "벌리면 확대, 오므리면 축소"], ["고른 음 끌기", "옮기기. 오른쪽 끝을 끌면 길이"],
+      ["마디 줄 끌기", "재생 위치 옮기기. 반복 중에는 구간 고르기"], ["끌어서 고르기", "켜고 끌면 네모 안의 음표 모두 고르기"]];
+    if (finger) { const b = $('[data-a="keys"]'); b.textContent = "?"; b.title = "손동작 보기"; b.setAttribute("aria-label", "손동작"); }
+    $(".tt-shorts").innerHTML = (finger ? "<b>손동작</b><dl class='tt-hands'>" + HANDS.map(h => `<div><dt>${h[0]}</dt><dd>${h[1]}</dd></div>`).join("") + "</dl>" : "") + "<div class='tt-kb'><b>단축키</b><small>악보를 한 번 누른 뒤에 쓸 수 있어요.</small><dl>" + SHORTS.map(s => `<div><dt>${s[4]}</dt><dd>${s[1]}</dd></div>`).join("") + "</dl></div>";
     // 마우스는 그냥 끌면, 손가락은 '끌어서 고르기'를 켜고 끌면 네모 안의 음표가 모두 골라진다. 그냥 누르면 음표 하나 또는 재생 위치
-    let down = null, dragged = false, grab = null;  // grab: 끌고 있는 음 {n, l, edge, x, y, dx, dy}
+    let down = null, dragged = false, grab = null, pressed = false;  // grab: 끌고 있는 음 {n, l, edge, x, y, dx, dy}
     const spot = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left + roll.scrollLeft, e.clientY - r.top]; };
     cv.addEventListener("pointerdown", e => {
       dragged = false; down = null;
@@ -1033,13 +1054,14 @@
         e.stopPropagation(); from = e.clientX; moved = false; try { b.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ }
       });
       b.addEventListener("pointermove", e => {
-        if (from === null || (!moved && Math.abs(e.clientX - from) < 4)) return;
+        if (pressed || from === null || (!moved && Math.abs(e.clientX - from) < 4)) return;
         if (!moved && spanning()) sel = [when({ clientX: from }), 0];
         moved = true; place(e); slide(e);
       });
       const end = ok => e => {
         if (from === null) return;
         clearInterval(side); from = null; const t = scrub, q = sel; scrub = sel = null;
+        if (pressed) return draw();
         if (!moved) { if (ok) hit(e); return; }
         if (q) return ok ? pickSpan(...q) : draw();
         if (ok && t !== null) seek(t); else { draw(); now(); }

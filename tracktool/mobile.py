@@ -24,7 +24,7 @@ OPEN_JS = """
       else put("tt-job-del", JSON.stringify({ name: row.dataset.job, n: Date.now() }));
     } else if (row && !e.target.closest("details")) pick(row, false);
   });
-  document.addEventListener("toggle", e => { if (e.target.matches?.("#tt-joblist details") && e.target.open) shut(e.target); }, true);
+  document.addEventListener("toggle", e => { if (e.target.matches?.("#tt-joblist details") && e.target.open) { shut(e.target); e.target.lastElementChild.scrollIntoView({ block: "nearest" }); } }, true);  // 화면 아래 끝 줄의 메뉴도 다 보이게
   document.addEventListener("dblclick", e => { const row = e.target.closest("#tt-joblist .tt-jrow"); if (row && !e.target.closest("details")) pick(row, true); });
   document.addEventListener("keydown", e => {
     const row = e.target.closest?.("#tt-joblist .tt-jrow");
@@ -100,6 +100,7 @@ HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<link rel="apple-touch-icon" href="/pwa_icon/192">'
         + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS, FOUND_JS, DONE_JS]))
 
+# Gradio는 css의 선택자마다 앞에 .gradio-container… .contain을 붙인다. .gradio-container·body·html로 시작하는 규칙은 적용되지 않으므로 HEAD의 <style>에 넣는다.
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
 input[type=range] { touch-action: pan-y; }
@@ -195,7 +196,7 @@ input[type=range] { touch-action: pan-y; }
 .tt-score .tt-shorts dl div { display: flex; gap: 8px; }
 .tt-score .tt-shorts dt { min-width: 4.6em; font-weight: 700; }
 .tt-score .tt-shorts dd { margin: 0; }
-@media (pointer: coarse) and (max-width: 640px) { .tt-score .tt-right [data-a=keys] { display: none; } }
+@media (pointer: coarse) and (max-width: 480px) { .tt-score .tt-right [data-a=keys] { display: none; } }
 @media (pointer: coarse) { .tt-score .tt-top button, .tt-score .tt-top select { min-height: 48px; min-width: 48px; } }
 @media (pointer: coarse) { .tt-score .tt-pick button, .tt-score .tt-pick select, .tt-score .tt-edit input[data-val] { min-height: 48px; min-width: 48px; } }
 .tt-score .tt-hint { font-size: 13px; color: var(--body-text-color-subdued); }
@@ -322,8 +323,8 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
   #tt-joblist .tt-jfind { width: 50%; }
   .gradio-container .main.fillable { padding: 12px 12px 96px !important; }
   /* 16px보다 작으면 아이폰·아이패드가 입력할 때 화면을 확대한다 */
-  .gradio-container input:not([type=range]):not([type=checkbox]), .gradio-container textarea { font-size: 16px !important; }
-  .gradio-container input[type=checkbox] { width: 22px; height: 22px; }
+  input:not([type=range]):not([type=checkbox]), textarea { font-size: 16px !important; }
+  input[type=checkbox] { width: 22px; height: 22px; }
   #tt-chat { height: 200px !important; min-height: 0 !important; }
   .tt-stack { flex-direction: column !important; }
   .tt-stack > * { width: 100% !important; min-width: 0 !important; }
@@ -338,5 +339,42 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
   .tt-score .tt-pick .tt-act { margin-left: 0; width: 100%; }
   .tt-score .tt-pick select { flex: 1; min-width: 0; }
   .tab-wrapper button { padding-left: 4px !important; padding-right: 4px !important; font-size: 14px !important; }
+}
+/* 손가락 화면(폴드 48px, 아이패드 44pt): 누르는 것은 모두 48px. 트랙 칸은 넓혀서 이름과 단추를 한 줄에 둔다 */
+.tt-score .tt-hands { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)) !important; margin-bottom: 10px !important; }
+.tt-score .tt-hands dt { min-width: 7em !important; }
+@media (pointer: coarse) {
+  .tt-score button, .tt-score select, .tt-score input[type=number], .tt-score input[data-mark], .tt-score .tt-menu button { min-height: 48px; }
+  .tt-score .tt-adjust input[type=range], .tt-score summary { min-height: 48px; box-sizing: border-box; }
+  .tt-score summary { padding: 13px 0 !important; }
+  .tt-score .tt-heads, .tt-score .tt-roll { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .tt-score .tt-body { grid-template-columns: 180px minmax(0, 1fr); }
+  .tt-score .tt-head1 { flex-direction: row; align-items: center; }
+  .tt-score .tt-heads button { min-height: 48px; font-size: 13px; }
+  .tt-score .tt-corner { flex-direction: row; align-items: center; }
+  .tt-score .tt-corner button { min-height: 40px !important; }
+  .tt-score .tt-heads button.tt-nm { flex: 1; width: auto; font-size: 13px; line-height: 1.25; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; max-height: 52px; }
+  .tt-score .tt-heads button[data-k] { flex: none; width: 48px; }
+  .tt-score .tt-top1 { right: auto; left: 8px; }
+  .tt-score .tt-on .tt-top1, .tt-score .tt-on .tt-by { color: #f9fafb; }
+  .tab-wrapper, .tab-container { height: auto !important; min-height: 48px; }
+  .tt-score button, .tt-score select, .tab-wrapper button { min-width: 48px; }
+  .tab-wrapper button, .label-wrap { min-height: 48px; }
+  label:has(> input[type=radio]), label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; min-height: 48px; }
+}
+@media (pointer: coarse) and (max-width: 900px) {
+  .tt-score .tt-top .tt-right { order: 1; }
+  .tt-score .tt-top .tt-ab { order: 2; flex-basis: 100%; align-items: center; }
+  .tt-score .tt-top .tt-lcd { order: 3; flex: 1 1 100%; justify-content: space-between; }
+}
+@media (pointer: coarse) and (max-width: 640px) { .tt-score .tt-shorts .tt-kb { display: none; } }
+@media (pointer: coarse) and (max-width: 520px) {
+  .tt-score .tt-body { grid-template-columns: 112px minmax(0, 1fr); }
+  .tt-score .tt-top .tt-lcd > * { min-width: 0 !important; padding: 0 2px; font-size: 12px; letter-spacing: -.3px; }
+  .tt-score .tt-top .tt-lcd > button { min-width: 44px !important; }
+  .tt-score .tt-head1 { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+  .tt-score .tt-heads button.tt-nm { flex: none; width: 100%; white-space: nowrap; }
+  .tt-score .tt-by { top: 2px; bottom: auto; left: 46px; max-width: 60px; }
+  .tt-score .tt-heads button[data-k] { flex: 1; width: auto; }
 }
 """
