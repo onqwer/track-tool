@@ -28,7 +28,7 @@ from . import __version__, effects, loops, pack, sections, session, sounds
 from .analyze import NOTES, analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
-from .ai_chat import changes as chat_changes, describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret, plain as _plain
+from .ai_chat import changes as chat_changes, describe as chat_describe, TASKS, do_lines, format_analysis as chat_format, interpret as chat_interpret, plain as _plain
 from .ai_edit import AIUnavailable, _match_track, ollama_status, pick_model, unload_model
 from .dawproject import export_dawproject, fit_notes
 from .fission import has_weights
@@ -1901,6 +1901,18 @@ def do_gen_auto(path, progress=gr.Progress()):
     return [gr.update(value=path)] + do_separate(path, "auto", progress=progress) + [gr.Tabs(selected=1)]
 
 
+def _app_now(state, voices) -> dict:
+    """AI가 답할 때 볼 지금 상태: 박자, 걸어 둔 효과, 바꾼 악기."""
+    out, kept = {}, session.values(state["dir"], state["stems"])
+    score = load_score(state["stems"], state["dir"])
+    if score and len(score.get("beats") or []) > 3:
+        meter = score.get("meter") or 4
+        out = {"meter": f"{meter}/4", "bars": math.ceil((len(score["beats"]) - (score.get("bar") or 0)) / meter)}
+    fx = {k: [n for n, ks in (("울림", ["verb"]), ("메아리", ["echo"]), ("컴프레서", ["thr", "make"]), ("음색", ["cut", "low", "mid", "high"])) if any((v["fx"] or {}).get(x) for x in ks)] for k, v in kept.items()}
+    used = {k: voices.get(u, "악기") for k, u in _voices(state).items()}
+    return {**out, "effects_on": {k: v for k, v in fx.items() if v}, "played_by": used}
+
+
 def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
     ctx = {"tracks": list((state or {}).get("stems", {})), "generate_ready": bool(gen_path),
            "recent_jobs": [_job_label(n) for n in recent_jobs(8)]}
@@ -1912,6 +1924,9 @@ def _chat_ctx(state, gen_path, edit_vals, controls) -> dict:
             ctx["song"] = {"bpm": state["bpm"], "key": state["key"]}
         if state.get("stats"):
             ctx["plan"] = {s.name: ("따로" if s.keep else "합침") for s in state["stats"]}
+        ctx["voices"] = {k: n for _, ks in shown(_voices(state).values(), sounds.names(state["dir"])) for k, n in ks.items()}
+        ctx["fx"] = {k: v["fx"] or {} for k, v in session.values(state["dir"], state["stems"]).items()}
+        ctx["app"] = _app_now(state, ctx["voices"])
     return ctx
 
 
@@ -1919,7 +1934,7 @@ def _say(history, user, bot):
     return (history or []) + [{"role": "user", "content": user}, {"role": "assistant", "content": bot}]
 
 
-CHAT_SAYS = ["BPM이랑 키 알려 줘", "보컬 3dB 올려 줘", "보컬만 들려줘", "끝에 3초 페이드아웃"]  # 누르면 그대로 보낸다
+CHAT_SAYS = ["다른 트랙에 섞인 보컬 찾아서 옮겨 줘", "보컬이 묻혀", "믹스 어디가 문제야?", "뭐 할 수 있어?"]  # 누르면 그대로 보낸다
 
 
 def _hide2():
@@ -1988,7 +2003,7 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
             except Exception as e:
                 notes_sum = f"- 음표 분석을 못 했어요: {e}"
         return _say(history, msg, chat_format(name, items, r, fx, inst, plan, notes_sum)), {}, "", *_hide2()
-    if a in ("edit",) and not (state and state.get("stems")):
+    if a in ("edit", "do") and not (state and state.get("stems")):
         return _say(history, msg, "먼저 곡을 분리하거나 트랙을 불러와 주세요."), {}, "", *_hide2()
     if a == "separate" and not (new_src or (state or {}).get("raw") or (state or {}).get("source")):
         if state and state.get("stems"):
@@ -2003,11 +2018,44 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
         if not chat_changes(shown, now):  # 적용해도 달라질 것이 없다
             return _say(history, msg, "이미 그 값이라 바꿀 것이 없어요."), {}, "", *_hide2()
         text, act = chat_describe({**act, "edit": shown}, ctx["labels"], now), {**act, "dir": Path(state["dir"]).name}
+    elif a == "do":
+        act = {**act, "dir": Path(state["dir"]).name, "lines": do_lines(act["do"], ctx["labels"], ctx["current"])}
+        if act.get("auto"):  # 재고 고치는 일은 되돌릴 수 있으니 시키면 바로 한다(do_chat_auto)
+            return _say(history, msg, (act["reply"].replace("적용을 누르면 반영돼요.", "").strip() or "살펴볼게요.") + "\n\n" + "\n".join(f"⏳ {_plain(x)}  " for x in act["lines"])), act, "", *_hide2()
+        if act["now"]:  # 듣기·보기·되돌리기는 묻지 않고 바로 한다
+            return _say(history, msg, act["reply"].replace("적용을 누르면 반영돼요.", "").strip() or "네."), act, "", *_hide2()
+        text = chat_describe(act, ctx["labels"], ctx["current"])
     else:
         text = chat_describe(act, ctx.get("labels"))
     tail = "" if "적용" in act["reply"] else "\n\n**적용**을 누르면 반영돼요."
     text = (act["reply"] + "\n\n" if act["reply"] else "") + text + tail
     return _say(history, msg, text), act, "", gr.update(visible=True), gr.update(visible=True)
+
+
+def do_chat_todo(act):
+    """화면이 할 일을 숨은 칸에 적는다. 바로 할 일(now)이거나 적용을 누른 것(todo)일 때만."""
+    steps = (act or {}).get("todo") or ((act or {}).get("do") if (act or {}).get("now") else None)
+    if not steps:
+        return gr.skip(), gr.skip()
+    return json.dumps({"n": time.time_ns(), "dir": act.get("dir"), "steps": steps, "lines": act.get("lines", [])}, ensure_ascii=False), {}
+
+
+def _ended(ask: str, ok: bool) -> str:
+    """화면이 보낸 편집 명령 하나가 끝났음을 그 번호로 알린다."""
+    try:
+        return json.dumps({"n": json.loads(ask)["n"], "ok": ok})
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
+def do_chat_said(said, history):
+    """화면이 한 일의 결과를 대화에 적는다."""
+    try:
+        rows = [(str(r["line"]), str(r.get("err") or "")) for r in json.loads(said)["done"]]
+    except (ValueError, KeyError, TypeError):
+        return gr.skip()
+    text = "\n".join(f"{'⚠️' if e else '✅'} {_plain(x)}" + (f" — {_plain(e)}" if e else "") + "  " for x, e in rows)
+    return (history or []) + [{"role": "assistant", "content": text}]
 
 
 def do_chat_cancel(history):
@@ -2016,6 +2064,45 @@ def do_chat_cancel(history):
 
 N_EDIT = MAX_TRACKS * 4 + 8
 N_PLAN = 7  # _plan_updates가 돌려주는 개수
+
+
+def _task(state, step, line, out, progress):
+    """AI에게 맡긴 일 하나(tasks.py) → (대화에 더할 글, 화면에 보낼 값)."""
+    from . import tasks
+    from .mega import ModelError
+    label, say = lambda k: _short(k, _names(state)), lambda f, m: progress(f, desc=m)  # noqa: E731
+    clips, steps = [], 1
+    try:
+        with _note_lock(state), _note_lock.long(state):
+            if step["cmd"] == "give":
+                if pick_device("auto") == "cuda":
+                    unload_model()
+                rows = tasks.give(state["stems"], state["dir"], step["from"] or None, step["to"], label, say)
+            else:
+                kept = session.values(state["dir"], state["stems"])
+                now = Session(_sources(state), {k: TrackSettings(gain_db=v["gain"], pan=v["pan"], mute=v["mute"], solo=v["solo"]) for k, v in kept.items()}, **_shape(state))
+                arrays, sr = now.load()
+                heard = {k: apply_track(arrays[k], now.settings[k]) for k in active_tracks(now.settings)}
+                if not heard:
+                    raise ValueError("들리는 트랙이 없어요. 끈 트랙을 켜고 다시 말해 주세요.")
+                rows, clips, steps = tasks.balance(state["stems"], state["dir"], heard, sr, step["want"], step["how"] == "fix", label, say)
+    except (ValueError, ModelError) as e:
+        return [{"role": "assistant", "content": f"⚠️ {_plain(line)} — {_plain(str(e))}"}], out
+    finally:
+        free_gpu()
+    changed = step["cmd"] == "give" or steps > 0
+    text = f"{'✅' if changed else '🔎'} {_plain(line)}\n" + "\n".join(f"- {_plain(r)}" for r in rows) + ("\n\n마음에 들지 않으면 \"" + ("되돌려" if steps < 2 else f"{steps}번 되돌려") + "\"라고 하세요." if changed else "")
+    more = [{"role": "assistant", "content": {"path": str(p), "alt_text": t}} for p, t in zip(clips, ("고치기 전", "고친 뒤"))]
+    if more:
+        more = [{"role": "assistant", "content": "고치기 전 (크기를 맞춰 견주기)"}, more[0], {"role": "assistant", "content": "고친 뒤"}, more[1]]
+    return [{"role": "assistant", "content": text}, *more], _after_load(state) + _plan_updates(state) if changed else out
+
+
+def do_chat_auto(act, history, state, src_path, progress=gr.Progress()):
+    """맡긴 일이면 적용을 기다리지 않고 바로 한다. 아니면 화면을 그대로 둔다."""
+    if not (act or {}).get("auto"):
+        return [gr.skip()] * (4 + N_EDIT + 2 + MAX_TRACKS * 5 + N_PLAN + 10 + 2)
+    return do_chat_apply(act, history, state, src_path, progress=progress) + [str(time.time_ns())]
 
 
 @job("AI 지시 실행")
@@ -2034,6 +2121,31 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             ups = do_ai_apply(state, act["edit"])
             h = history + [{"role": "assistant", "content": "✅ 적용했어요. 편집 화면에서 ▶ 재생을 누르면 볼륨이 바뀐 소리가 들려요. 구간·페이드·피치·템포는 '내보내기'를 누를 때 반영돼요."}]
             return head(h) + ups + no_plan + no_gen + [gr.Tabs(selected=1)]
+        if a == "do":
+            if act["dir"] != Path((state or {}).get("dir") or "").name:
+                raise gr.Error("제안한 뒤에 다른 곡을 열어서 하지 않았어요. 이 곡에서 다시 말해 주세요.")
+            fmt, out, todo, lines, h = next((s["format"] for s in act["do"] if "format" in s), None), None, [], [], history
+            for s, line in zip(act["do"], act["lines"]):
+                if s["cmd"] in TASKS:
+                    got, out = _task(state, s, line, out, progress)
+                    h = h + got
+                    if got[0]["content"].startswith("⚠️"):
+                        todo = []
+                        break
+                elif s["cmd"] == "split":  # 트랙 구성이 바뀌는 일은 여기서 하고, 나머지는 새 화면이 이어서 한다
+                    which = _label(s["track"], _names(state))
+                    try:
+                        out = do_join(state, which) if s["way"] == "join" else do_cut(state, which, {"lines": CUT_WAYS[4], "ai": CUT_WAYS[3], "similar": CUT_WAYS[0], "roles": CUT_WAYS[1]}[s["way"]], progress=progress)
+                    except gr.Error as e:  # 앞서 된 일은 화면에 남기고, 뒤의 일은 하지 않는다
+                        h, todo = h + [{"role": "assistant", "content": f"⚠️ {_plain(line)} — {_plain(e.message)}"}], []
+                        break
+                    state = out[0]
+                    h = h + [{"role": "assistant", "content": f"✅ {_plain(line)}"}]
+                else:
+                    todo.append(s)
+                    lines.append(line)
+            left = {"todo": todo, "lines": lines, "dir": act["dir"]} if todo else {}
+            return [h, left, *_hide2()] + (do_ai_apply(state, {"format": fmt}) if fmt else no_edit) + (list(out) if out else [state] + no_plan[1:]) + no_gen + [gr.update()]
         if a == "separate":
             s = act["separate"]
             new_src = _new_upload(state, src_path)
@@ -2180,7 +2292,7 @@ def build() -> gr.Blocks:
         with gr.Accordion("🤖 AI에게 말로 시키기 (내 PC의 로컬 AI)", open=False, elem_id="tt-ai"):
             chat_status = gr.Markdown()
             chat = gr.Chatbot(height=280, label="AI 대화", show_label=False, elem_id="tt-chat", buttons=["copy"],
-                              placeholder="예: 최근 작업 열어 줘 · 보컬만 분리해 줘 · BPM이랑 키 알려 줘 · 베이스 3dB 올리고 1분까지 잘라 줘")
+                              placeholder="예: 신스에 섞인 보컬을 보컬 트랙으로 옮겨 줘 · 드럼이 너무 약해 · 알아서 다듬어 줘 · 5마디부터 8마디까지 빼 줘")
             with gr.Row():  # 바뀔 내용 바로 아래
                 chat_apply = gr.Button("적용", variant="primary", visible=False, elem_id="tt-chat-apply")
                 chat_cancel = gr.Button("취소", visible=False, elem_id="tt-chat-cancel")
@@ -2190,6 +2302,10 @@ def build() -> gr.Blocks:
             with gr.Row():
                 chat_says = [gr.Button(x, size="sm", min_width=120, elem_classes="tt-say") for x in CHAT_SAYS]
             chat_pending = gr.State({})
+            ai_do = gr.Textbox("", show_label=False, elem_id="tt-ai-do", container=False)
+            ai_ran = gr.Textbox("", show_label=False, elem_id="tt-ai-ran", container=False)
+            ai_end = gr.Textbox("", show_label=False, elem_id="tt-ai-end", container=False)
+            ai_said = gr.Textbox("", show_label=False, elem_id="tt-ai-said", container=False)
 
         with gr.Tabs() as tabs:
             with gr.Tab("1. 곡 열기", id=0, elem_id="tt-open"):
@@ -2349,7 +2465,7 @@ def build() -> gr.Blocks:
                             rm_ref = gr.File(label="참고 곡: 이 곡의 저음·고음 균형에 가깝게 맞춰요 (없어도 됨)", file_types=["audio"], type="filepath")
                             rm_clear = gr.Slider(0, 4, value=0, step=0.5, label="보컬 또렷하게: 보컬이 나올 때 반주를 비켜 주는 정도 (dB)")
                         exp_plan = gr.Markdown("", elem_id="tt-expplan")
-                        exp_btn = gr.Button("내보내기", variant="primary")
+                        exp_btn = gr.Button("내보내기", variant="primary", elem_id="tt-export")
                         gr.HTML(BELL)
                         exp_play = gr.HTML("")
                         exp_md = gr.Markdown("")
@@ -2407,8 +2523,11 @@ def build() -> gr.Blocks:
             do_job_list, job_pick, [jobs_html, job_pick], show_progress="hidden")
         gr.Timer(1).tick(do_tick, [job_seen], [job_bar, job_seen, recent], queue=False, show_progress="hidden", api_visibility="private")
         # 2. 편집
-        note_ask.change(do_note_cmd, [state, note_ask], score_box)
-        opens(merge_ask.change(do_merge, [state, merge_ask] + controls, plan_outputs))
+        noted, merged = note_ask.change(do_note_cmd, [state, note_ask], score_box), merge_ask.change(do_merge, [state, merge_ask] + controls, plan_outputs)
+        for ev, ask in ((noted, note_ask), (merged, merge_ask)):  # AI 대화가 시킨 일이 됐는지 화면에 알린다
+            ev.success(lambda x: _ended(x, True), ask, ai_end, show_progress="hidden")
+            ev.failure(lambda x: _ended(x, False), ask, ai_end, show_progress="hidden")
+        opens(merged)
         got_midi = midi_file.upload(do_midi, [state, midi_file] + controls, plan_outputs)
         opens(got_midi)
         got_midi.then(lambda: None, None, midi_file, show_progress="hidden")  # 같은 파일을 또 고를 수 있게 비운다
@@ -2446,14 +2565,20 @@ def build() -> gr.Blocks:
         # AI 대화
         gen_fields = [g_caption, g_lyrics, g_dur, g_bpm, g_key, g_lang, g_steps, g_think]
         chat_in = [chat_box, chat, state, src, gen_audio] + edit_fields + controls
+        chat_outputs = [chat, chat_pending, chat_apply, chat_cancel] + controls + edit_fields + plan_outputs + [gen_audio, gen_info] + gen_fields + [tabs, ai_ran]
         for ev in (chat_send.click, chat_box.submit):
-            ev(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
+            ev(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel]).then(do_chat_todo, chat_pending, [ai_do, chat_pending], show_progress="hidden").then(do_chat_auto, [chat_pending, chat, state, src], chat_outputs)
         for b in chat_says:
-            b.click(lambda x=b.value: x, None, chat_box, show_progress="hidden").then(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
+            b.click(lambda x=b.value: x, None, chat_box, show_progress="hidden").then(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel]).then(do_chat_todo, chat_pending, [ai_do, chat_pending], show_progress="hidden").then(do_chat_auto, [chat_pending, chat, state, src], chat_outputs)
         chat_apply.click(do_chat_apply, [chat_pending, chat, state, src],
                          [chat, chat_pending, chat_apply, chat_cancel] + controls + edit_fields + plan_outputs
                          + [gen_audio, gen_info] + gen_fields + [tabs]).then(do_show_score, state, score_box).then(
-            do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box)
+            do_restore_export, state, kept_fields + [state], show_progress="hidden").then(do_auto_score, state, score_box).then(
+            do_chat_todo, chat_pending, [ai_do, chat_pending], show_progress="hidden")
+        ai_ran.change(do_show_score, state, score_box).then(do_restore_export, state, kept_fields + [state], show_progress="hidden").then(
+            do_auto_score, state, score_box).then(do_chat_todo, chat_pending, [ai_do, chat_pending], show_progress="hidden")
+        ai_do.change(None, ai_do, None, js="x => { window.ttDo && window.ttDo(x); }")
+        ai_said.change(do_chat_said, [ai_said, chat], chat, show_progress="hidden")
         chat_cancel.click(do_chat_cancel, [chat], [chat, chat_pending, chat_apply, chat_cancel])
         demo.load(do_ai_status, None, chat_status)
         demo.load(do_first_list, None, [job_seen, recent, jobs_html], show_progress="hidden")

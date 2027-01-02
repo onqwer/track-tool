@@ -53,4 +53,5 @@ SOFTWARE.
 
 # 배우는 데 쓴 자료 (소리는 이 저장소에 들어 있지 않음)
 
+- `tracktool/assets/mix.json`(믹스 진단의 기준)은 MUSDB18-HQ(https://zenodo.org/records/3338373, 교육·연구용) 학습용 100곡의 악기별 소리에서 잰 크기·음색의 백분위 숫자다. 소리는 들어 있지 않다.
 - `tracktool/assets/attack.npz`(음표 시작 판정기)는 직접 만든 곡으로 배웠다. 악기는 MuseScore_General.sf3와 직접 만든 전자음이고, 함께 섞은 드럼·노래는 SiSEC18-MUS 7초 묶음(https://zenodo.org/records/3270814, 원자료 MUSDB18은 비상업·교육용)이다. 파일에는 판정 기준 숫자만 있고 소리는 없다.

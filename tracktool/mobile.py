@@ -140,7 +140,7 @@ input[type=range] { touch-action: pan-y; }
 #tt-keep label { flex: 1 1 340px; word-break: keep-all; font-variant-numeric: tabular-nums; }
 /* Gradio가 전체에 건 overflow: hidden은 스크롤 칸이 되어 위 막대와 고른 음 칸이 화면에 붙지 못한다. clip은 넘침만 자르고 스크롤 칸을 만들지 않는다 */
 .gradio-container { overflow: clip !important; }
-#tt-info-ask, #tt-smp-span, #tt-smp-hear, #tt-smp-put, #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-info-ask, #tt-smp-span, #tt-smp-hear, #tt-smp-put, #tt-ai-do, #tt-ai-end, #tt-ai-ran, #tt-ai-said, #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;

@@ -95,7 +95,7 @@ def unload_model(model: str | None = None) -> None:
 
 def _chat(messages: list[dict], model: str, timeout: float = 300, schema: dict | None = None) -> str:
     body = json.dumps({"model": model, "messages": messages, "stream": False, "format": schema or SCHEMA,
-                       "think": False, "options": {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": 8192}}).encode()
+                       "think": False, "options": {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": 12288}}).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:

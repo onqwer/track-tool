@@ -361,3 +361,49 @@ def reseparate(path: str | os.PathLike, out_dir: str | os.PathLike, most: int, d
         only = f" 거의 다 {STEM_KO[next(iter(got))]} 소리로 들려요." if got else ""
         raise ValueError(f"이 트랙에서 따로 나눌 다른 악기를 찾지 못했어요.{only} 트랙은 그대로예요.")
     return {f"{path.stem}-ai-{k}": save_audio(a, sr, out_dir / f"{path.stem}-ai-{k}.wav", "float") for k, a in {**got, "rest": rest}.items()}
+
+
+FOUND = 10 ** (-40 / 20)   # 찾은 소리의 전체 크기가 트랙의 이만큼(-40dB)도 안 되면 섞이지 않은 것으로 본다
+
+
+def find_in(path: str | os.PathLike, want: str, device: str = "auto", progress: ProgressCB | None = None, model=None) -> tuple[np.ndarray, int] | None:
+    """이미 나눈 트랙 하나만 다시 들어 그 안에 섞인 악기(want)의 소리만 찾는다 → (소리, 샘플레이트). 없으면 None.
+    전체 곡에서는 다른 악기에 가려 놓친 소리도, 그 트랙만 들으면 두드러져 들린다(tests/measure_move.py)."""
+    import torch
+    from . import mega
+    report = progress or (lambda f, m: None)
+    whole, sr = load_audio(path)
+    whole = to_stereo(whole)
+    peak = float(np.abs(whole).max(initial=0))
+    if peak < 1e-3:
+        return None
+    x = whole
+    if sr != mega.SR:
+        import librosa
+        x = librosa.resample(whole, orig_sr=sr, target_sr=mega.SR)
+    own = model is None
+    try:
+        if own:
+            model = mega.load_mega(mega.cached_model(None, progress=lambda f: report(0.3 * f, "분리 모델 받는 중 — 처음 한 번만")), pick_device(device))
+        names = [RENAME.get(k, k) for k in model.names]
+        if want not in names:
+            raise ValueError(f"{STEM_KO.get(want, want)} 소리는 따로 가려낼 수 없어요.")
+        up, out = np.float32(0.7 / peak), np.zeros_like(x)   # 작게 뽑힌 트랙도 보통 크기로 들려준다
+        for s, block in _steady(model, x * up, [names.index(want)], SHIFTS[:1]):
+            part = block[0][:, :x.shape[1] - s]
+            out[:, s:s + part.shape[1]] = part / up
+            report(min(1.0, (s + part.shape[1]) / x.shape[1]), f"섞인 {STEM_KO.get(want, want)} 찾는 중")
+    except torch.cuda.OutOfMemoryError as e:
+        raise mega.ModelError("그래픽카드 메모리가 부족해요. 그래픽카드를 쓰는 다른 프로그램을 끄고 다시 해 주세요.") from e
+    finally:
+        if own:
+            model = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    if sr != mega.SR:
+        out = librosa.resample(out, orig_sr=mega.SR, target_sr=sr)
+        out = np.pad(out, ((0, 0), (0, max(whole.shape[1] - out.shape[1], 0))))[:, :whole.shape[1]]
+    if float(np.sum(out.astype(np.float64) ** 2)) < FOUND ** 2 * float(np.sum(whole.astype(np.float64) ** 2)):
+        return None
+    return out.astype(np.float32), sr

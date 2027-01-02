@@ -1288,6 +1288,44 @@ def merge_tracks(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
     return _replace(score, stems, folder, {to: sum(audio.values()), **{k: None for k in names if k != to}}, sr)
 
 
+def give_sound(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, parts: dict[str, np.ndarray], target: str) -> int:
+    """트랙마다 찾은 소리(parts: {트랙: 그 안에 섞인 소리})를 빼서 target 트랙에 더한다. 그 소리로 친 음표도 함께 간다 → 옮긴 음표 수.
+    모든 트랙의 합은 그대로이고, 한 번에 되돌릴 수 있다."""
+    import librosa
+    score = _open(stems, folder)
+    if target not in stems or not set(parts) <= set(stems):
+        raise ValueError("그 사이에 트랙이 바뀌었어요. 다시 말해 주세요.")
+    made = set(score.get("made", []))
+    if target in made or made & set(parts):
+        raise ValueError("새 악기 트랙은 음표로 연주하는 트랙이라 옮길 소리가 없어요.")
+    audio, sr = _all({k: stems[k] for k in (target, *parts)})
+    new, came = {target: audio[target].copy()}, set()
+    for k, x in parts.items():
+        new[k] = audio[k] - x
+        new[target] = new[target] + x
+        mine = [] if is_drum(k) or is_drum(target) else [n for n in score["notes"] + score.get("maybe", []) if n["t"] == k]
+        if not mine:
+            continue
+        a, b = (np.abs(librosa.stft(librosa.resample(y.mean(0), orig_sr=sr, target_sr=SR), n_fft=NFFT, hop_length=HOP)) ** 2 for y in (x, new[k]))
+        for n in mine:
+            if _loudness(a, n["p"], n["s"], n["e"], SR) > _loudness(b, n["p"], n["s"], n["e"], SR):
+                n["t"] = target
+                n.pop("f", None)
+                came.add(id(n))
+    count = sum(id(n) in came for n in score["notes"])
+    kept: list[dict] = []   # 두 트랙에서 한 음으로 잡혔던 것은 하나로
+    for n in sorted(score["notes"], key=lambda n: (n["t"] != target, n["p"], n["s"])):
+        o = kept[-1] if kept else None
+        if o and (id(n) in came or id(o) in came) and n["t"] == target == o["t"] and n["p"] == o["p"] and min(n["e"], o["e"]) - n["s"] > 0.5 * min(n["e"] - n["s"], o["e"] - o["s"]):
+            o["e"] = max(o["e"], n["e"])
+            o["v"] = max(o.get("v", 0), n.get("v", 0))
+        else:
+            kept.append(n)
+    score["notes"] = sorted(kept, key=lambda n: (n["s"], n["p"]))
+    _replace(score, stems, folder, new, sr)
+    return count
+
+
 def _fresh_name(form: str, taken) -> str:
     return next(n for i in range(1, 10000) if (n := form.format(i)) not in taken)
 

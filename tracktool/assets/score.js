@@ -1273,7 +1273,113 @@
     function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, side, low, insp: insp ? "1" : "0", slot, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
     if (adding) { adding = false; does.add(); }
+    // AI 대화가 시킨 일(ai_app.py의 명령). 단추와 같은 함수를 부르므로 되돌리기와 막는 조건이 같다. 못 하면 까닭을 던진다
+    const barTime = n => { if (D.beats.length < 4) throw "박자를 찾지 못한 곡이라 마디로 고를 수 없어요. 몇 초부터 몇 초까지인지 말해 주세요."; return Math.max(D.beats[Math.max(D.bar + (n - 1) * M, 0)] ?? D.seconds, 0); };
+    const spanOf = s => {  // 말한 구간(초). 말하지 않았으면 null
+      const bar = "from_bar" in s, a = bar ? barTime(s.from_bar) : s.from_sec; if (a === undefined) return null;
+      if (a >= D.seconds - 0.05) throw `곡이 ${clock(D.seconds)}에서 끝나요${bar ? ` (${barAt(D.seconds - 0.05)}마디까지)` : ""}.`;
+      return [a, Math.min(bar ? ("to_bar" in s ? barTime(s.to_bar + 1) : D.seconds) : s.to_sec ?? D.seconds, D.seconds)];
+    };
+    const tab = async (name, q) => { setSide("work"); tabOf(name)?.click(); if (q) { const b = await reach(() => { const x = document.querySelector(q); return x && x.offsetParent ? x : null; }, name); if (!b) throw "그 칸을 열지 못했어요."; (b.matches("button") ? b : b.querySelector("button") || b).click(); } };
+    const noted = () => { if (!conf.rev) throw "음표가 만들어진 뒤에 할 수 있어요."; };
+    const jobs1 = {
+      fx(s) { Object.entries(s.sets).forEach(([t, put]) => Object.entries(put).forEach(([k, v]) => { if (v === plain[k]) delete fx[t][k]; else fx[t][k] = v; })); showFx(ids()); refresh(); },
+      voice(s) {
+        const on = ids(), ok = on.filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum), sel = $('[data-k="voice"]');
+        if (ok.length < on.length) throw on.some(i => lanes[i].drum) ? "드럼은 설정 칸에서 킥·스네어마다 소리를 바꿔 주세요." : "음표가 없는 트랙은 악기로 바꿀 수 없어요.";
+        if (!s.voice && ok.some(i => lanes[i].made)) throw "새 악기 트랙에는 돌아갈 원래 소리가 없어요.";
+        if (s.voice.startsWith("kit") && ok.some(i => !lanes[i].made)) throw "드럼 세트는 새 악기 트랙에만 쓸 수 있어요.";
+        sel.value = s.voice; sel.onchange({ target: sel });
+      },
+      mix(s) {
+        Object.entries(s.set).forEach(([t, v]) => { const i = conf.tracks.indexOf(t); if (i < 0) return;
+          [["gain", v.gain_db], ["pan", v.pan]].forEach(([k, x]) => { if (x !== undefined) type(knob(k, i), String(x)); });
+          ["mute", "solo"].forEach(k => { const b = knob(k, i); if (v[k] !== undefined && b.checked !== v[k]) b.click(); }); });
+        setTimeout(refresh);
+      },
+      beats(s) { noted(); beat(...({ earlier: ["shift", { value: -0.01 }], later: ["shift", { value: 0.01 }], meter: ["meter", { at: au.currentTime, value: s.value }], first: ["first", { at: au.currentTime }] }[s.how] || [s.how])); },
+      chord(s) {
+        noted(); const q = spanOf(s), t = au.currentTime, c = q ? { s: q[0], e: q[1] } : chord || (loop.on ? loop : D.chords.find(c => c.s <= t && t < c.e)); if (!c) throw "어느 자리의 화음인지 마디나 시간을 말해 주세요.";
+        act("chord", null, { s: c.s, e: c.e, name: s.name });
+      },
+      part(s) {
+        noted(); const q = spanOf(s) || (loop.on ? [loop.s, loop.e] : null); if (!q) throw "어느 구간인지 말해 주세요. 예: 5마디부터 8마디까지 빼 줘";
+        const kind = { silence: "cut" }[s.how] || s.how, tracks = s.how === "silence" ? s.tracks || [...conf.tracks] : s.tracks || null, t = au.currentTime;
+        const at = "at_bar" in s ? barTime(s.at_bar) : "at_sec" in s ? Math.min(s.at_sec, D.seconds) : near(t);
+        if (loop.on && !tracks && kind !== "repeat") { au.pause(); loop.on = false; el.currentTime = t; press("loop", false); }
+        act("part", null, { kind, s: q[0], e: q[1], tracks, times: s.times, at });
+      },
+      notes(s) {
+        noted(); const q = spanOf(s), mine = s.tracks || (q || !picked.size ? ids().map(i => conf.tracks[i]) : null);
+        if (q || s.tracks || !picked.size) {
+          if (!mine.length && !q) throw "어느 트랙의 음인지 말해 주세요. 예: 베이스 음을 박자에 맞춰 줘";
+          picked.clear(); D.notes.forEach((n, i) => { if ((!mine.length || mine.includes(n.t)) && (!q || n.s >= q[0] - 0.03 && n.s < q[1] - 0.03)) picked.add(i); });
+        }
+        const only = (ok, why) => { [...picked].forEach(i => { if (!ok(D.notes[i])) picked.delete(i); }); if (!picked.size) throw why; };
+        if (!picked.size) throw "그 자리에는 음표가 없어요.";
+        if (["pitch", "length", "move", "chord", "legato"].includes(s.how)) only(n => !isHit(n), "드럼 음은 높이·길이·트랙을 바꿀 수 없어요.");
+        if (["tune", "vibrato"].includes(s.how)) only(n => !isHit(n) && !conf.made.includes(n.t), "드럼과 새 악기 트랙은 음정을 고칠 수 없어요.");
+        if (s.how === "move") only(n => n.t !== s.to, "이미 그 트랙에 있는 음이에요.");
+        tell();
+        ({ snap: does.snap, chord: () => act("fit"), tune: does.tfit, vibrato: does.tflat, legato: does.legato, erase: does.erase, select() {}, move: () => act("move", s.to), pitch: () => edit({ up: s.value }),
+          shift: () => edit({ later: s.value * beatLen() }), length: () => edit({ longer: s.value * beatLen() }), loud: () => edit({ louder: s.value }) })[s.how]();
+        return `음표 ${picked.size}개`;
+      },
+      async track(s) {
+        noted(); if (s.how === "merge" && saver) await tellPC();
+        join(s.how, s.tracks || [], s.name ? { value: s.name } : undefined);
+      },
+      play(s) {
+        const q = spanOf(s), start = () => { if (mixing) { hold = true; face(); } else if (au.paused) go(); }, off = () => { if (loop.on) cycle(false); };
+        if (["original", "instrument"].includes(s.how)) { if (!swapped().length) throw "악기로 바꾼 트랙이 없어서 모두 원본 소리예요."; hear(s.how === "original"); return start(); }
+        if (s.how === "stop") return does.stop(); if (s.how === "pause") { hold = false; au.pause(); return face(); } if (s.how === "unloop") return off();
+        if (s.how === "loop") { if (q) cycle(true, q[0], q[1]); else if (!loop.on) does.loop(); return start(); }
+        if (q) { off(); seek(q[0]); } if (s.how === "play") { hush(); start(); }
+      },
+      async history(s) { if (!conf[s.how]) throw s.how === "undo" ? "되돌릴 일이 없어요." : "다시 할 일이 없어요."; await step1(s.how); },
+      async open(s) {
+        if (s.where === "tracks") { side = ""; setLow(""); } else if (["notes", "sheet", "fx"].includes(s.where)) setLow(s.where);
+        else if (s.where === "track") { if (fit() === "pc") { insp = true; layout(); keep(); } else setSide("track"); } else if (["parts", "beats", "keys"].includes(s.where)) setSide(s.where);
+        else await tab({ split: "나누기", info: "곡 정보", samples: "샘플", export: "내보내기" }[s.where]);
+      },
+      async make(s) {
+        if (s.how === "export") return tab("내보내기", "#tt-export"); if (s.how === "similar") return tab("샘플", "#tt-smp-search"); if (s.how === "suggest") return tab("샘플", "#tt-smp-recommend");
+        noted(); if (s.how === "mark") act("marks", null, { marks: [...(D.marks || []), { s: near(au.currentTime), n: s.name || "표시 " + ((D.marks || []).length + 1) }] }); else act(s.how);
+      },
+    };
+    window.ttApp = { root, conf, sent: () => busy, working: () => root.classList.contains("tt-busy") || stepping || Date.now() - busy < 1600,
+      async run(s) {
+        const gone = [...(s.tracks || []), ...(s.to ? [s.to] : [])].filter(t => !conf.tracks.includes(t)); if (gone.length) throw "그 트랙이 이제 없어요.";
+        if (s.tracks && s.cmd !== "part") { chosen.clear(); s.tracks.forEach(t => chosen.add(t)); choose(); }
+        return jobs1[s.cmd](s);
+      } };
   }
+  // AI가 시킨 일을 차례로 한다. 편집은 화면이 새로 그려지므로, 끝난 뒤 새 화면에서 다음 일을 잇는다. 하나가 안 되면 거기서 멈추고 결과를 대화에 적는다
+  let didAI = 0;
+  window.ttDo = async text => {
+    let q; try { q = JSON.parse(text); } catch (e) { return; }
+    if (!q.n || q.n === didAI) return; didAI = q.n;
+    const nap = ms => new Promise(r => setTimeout(r, ms)), making = () => (document.querySelector("#tt-jobs")?.textContent || "").includes("⏳"), toast = () => [...document.querySelectorAll(".toast-body")].filter(x => /error|warning/.test(x.className)).map(x => (x.querySelector("[data-testid=toast-text]") || x).textContent.trim());
+    const ready = async () => { for (let i = 0; i < 2400; i++) { const a = window.ttApp; if (a && a.root.isConnected && !a.working() && !making()) return a; await nap(250); } return null; };
+    const done = []; let bad = false;
+    for (const [i, s] of q.steps.entries()) for (let k = s.cmd === "history" ? s.times : 1; k > 0; k--) {
+      const row = { line: q.lines[i] || s.cmd, err: "" };
+      if (bad) { if (k === 1 && done[done.length - 1].line !== row.line) done.push({ ...row, err: "앞의 일이 되지 않아 하지 않았어요." }); continue; }
+      try {
+        const a = await ready(); if (!a) throw "다른 일이 끝나지 않아 하지 못했어요."; if (a.conf.dir !== q.dir) throw "그사이 다른 곡을 열어서 하지 않았어요.";
+        const was = a.sent(), old = toast(), note = await a.run(s); if (note) row.line += ` (${note})`;
+        if (a.sent() !== was) {  // PC가 하는 일: 끝나면 PC가 그 번호로 됐는지 알린다. 됐으면 화면이 새로 그려진다
+          const n = a.sent(), end = () => { try { const r = JSON.parse(document.querySelector("#tt-ai-end textarea, #tt-ai-end input").value); return r.n === n ? r : null; } catch (_) { return null; } };
+          let r = null; for (let i = 0; !(r = end()) && i < 14400; i++) await nap(250);
+          if (r && r.ok) for (let i = 0; window.ttApp === a && i < 240; i++) await nap(250); else await nap(300);
+          const said = toast().filter(x => !old.includes(x)); if (!r || !r.ok || window.ttApp === a) throw said[said.length - 1] || "앱이 이 일을 하지 못했어요.";
+          if (said.length) row.line += ` (${said[said.length - 1]})`;
+        }
+      } catch (e) { row.err = typeof e === "string" ? e : "앱이 이 일을 하지 못했어요."; bad = true; if (typeof e !== "string") console.error(e); }
+      if (k === 1 || bad) done.push(row);
+    }
+    const box = document.querySelector("#tt-ai-said textarea, #tt-ai-said input"); if (box) { box.value = JSON.stringify({ n: q.n, done }); box.dispatchEvent(new Event("input", { bubbles: true })); }
+  };
   // 편집 화면이 보이는 동안에는 화면 전체를 쓴다(html.tt-studio). 어두운 바탕이므로 Gradio 칸도 어두운 색으로 맞춘다
   let wasDark = null;
   const studio = () => {
