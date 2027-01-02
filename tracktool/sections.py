@@ -153,11 +153,16 @@ def find_sections(harmony: np.ndarray, full: np.ndarray, beats, bar: int = 0, me
     return marks
 
 
-def from_stems(stems: dict, score: dict) -> list[dict]:
-    """앱에서 부를 때: 트랙 파일과 score.json 자료(박·마디)로 표시 후보를 만든다."""
+def tonal(track: str) -> bool:
+    """화음을 들을 반주 트랙인가(드럼과 노래가 아닌 것)."""
+    from .score import is_drum, sings
+    return not is_drum(track) and not sings(track)
+
+
+def load_mono(stems: dict, score: dict) -> dict[str, np.ndarray]:
+    """트랙마다 SR 모노 소리(길이를 맞춤). 박을 모르는 곡은 못 쓴다."""
     import librosa
     from .audio_io import load_audio
-    from .score import is_drum, sings
     if not score.get("beats"):
         raise ValueError("박자를 찾지 못했거나 너무 짧은 곡이라 구간을 나눌 수 없어요.")
     mono = {}
@@ -166,9 +171,16 @@ def from_stems(stems: dict, score: dict) -> list[dict]:
             continue
         a, r = load_audio(p)
         mono[k] = librosa.resample(a.mean(0), orig_sr=r, target_sr=SR)
+    if not mono:
+        raise ValueError("새 악기 트랙만 있는 곡이라 들어 볼 소리가 없어요. 녹음된 트랙이 있어야 할 수 있어요.")
     n = max(len(v) for v in mono.values())
-    pad = {k: np.pad(v, (0, n - len(v))) for k, v in mono.items()}
+    return {k: np.pad(v, (0, n - len(v))) for k, v in mono.items()}
+
+
+def from_stems(stems: dict, score: dict) -> list[dict]:
+    """앱에서 부를 때: 트랙 파일과 score.json 자료(박·마디)로 표시 후보를 만든다."""
+    pad = load_mono(stems, score)
     full = sum(pad.values())
-    tones = [k for k in pad if not is_drum(k) and not sings(k)]
+    tones = [k for k in pad if tonal(k)]
     harmony = sum(pad[k] for k in tones) if tones else full
     return find_sections(harmony, full, score["beats"], score.get("bar", 0), score.get("meter") or 4)

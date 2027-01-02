@@ -16,7 +16,7 @@ import html
 import json
 import re
 
-from .ai_app import TASKS, AT_ONCE, EXAMPLES as APP_EXAMPLES, GUIDE, RULES, help_text, normalize_steps, said_so, screen_for, step_line, step_schemas
+from .ai_app import TASKS, AT_ONCE, EXAMPLES as APP_EXAMPLES, GUIDE, RULES, help_text, normalize_steps, said_so, said_time, screen_for, step_line, step_schemas
 from .ai_edit import ALIASES, SCHEMA as EDIT_SCHEMA, AIUnavailable, _chat, _match_track, normalize_plan, pick_model
 from .plan import MAX_AUTO
 from .separate import STEM_KO
@@ -171,7 +171,18 @@ def heed(message: str, raw: dict, ctx: dict) -> dict:
         return {"action": "do", "reply": "효과를 바꿀게요. 적용을 누르면 반영돼요.", "do": [{"cmd": "fx", "tracks": on, "kind": sound[0], "amount": amount}]}
     if raw.get("action") == "separate" and re.search(r"선율", message) and len(on := named(message, tracks, labels)) == 1:   # 이미 있는 트랙 하나를 나누는 것
         return {"action": "do", "reply": "그 트랙을 선율별로 나눌게요. 적용을 누르면 반영돼요.", "do": [{"cmd": "split", "track": on[0], "way": "lines"}]}
+    if tracks and (name := re.search(r"(\S+?)(?:이)?라고 ", message)) and re.search(r"(이름표|표시)", message):   # "여기에 2절이라고 표시해 줘"
+        return {"action": "do", "reply": "이름표를 달게요. 적용을 누르면 반영돼요.", "do": [{"cmd": "make", "how": "mark", "name": name[1]}]}
     edit = raw.get("edit")
+    if raw.get("action") == "edit" and isinstance(edit, dict) and tracks:   # 곡의 편집으로 들은 것 가운데 명령인 것
+        on = named(message, tracks, labels)
+        if re.search(r"(분|초|반) ?(짜리|길이)(로|에)|길이\S* .*(분|초|반) ?(에|으로|로) ", message + " ") and (sec := said_time(message)):
+            return {"action": "do", "reply": "그 길이로 줄일게요.", "do": [{"cmd": "shorten", "seconds": sec}]}
+        if on and (way := re.search(r"트랙\S* ?(?:을|를)? ?(?:한 ?칸|맨)? ?(아래|위)로", message)) and not re.search(r"볼륨|소리|dB", message):
+            return {"action": "do", "reply": "트랙의 순서를 바꿀게요. 적용을 누르면 반영돼요.", "do": [{"cmd": "track", "how": "up" if way[1] == "위" else "down", "tracks": on}]}
+        a, b = edit.get("start_sec"), edit.get("end_sec")
+        if on and b and re.search(r"무음|음소거|비워|비우|소리\S* ?없애", message):   # 편집의 구간은 내보낼 범위라, 그대로 두면 트랙이 통째로 꺼진다
+            return {"action": "do", "reply": "그 구간의 소리만 비울게요. 적용을 누르면 반영돼요.", "do": [{"cmd": "part", "how": "silence", "tracks": on, "range": {"from_sec": a or 0, "to_sec": b}}]}
     only = re.search(r"^(.*?)만 *(들려|들을|듣|틀어|남)", message)
     if raw.get("action") == "edit" and only and isinstance(edit, dict) and isinstance(edit.get("tracks"), dict) and any(isinstance(v, dict) and v.get("solo") for v in edit["tracks"].values()):
         for t in named(re.split(r"고 |,", only[1])[-1] if re.search(r"(올리|내리|끄|하)고 ", only[1]) else only[1], tracks, labels):

@@ -186,13 +186,14 @@ def runs_of(score: dict, track: str) -> Runs | None:
     return [(s, n) for s, n in got] if got else None
 
 
-def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float = 0.0, times: int = 1, names: list[str] | None = None) -> dict:
-    """[start, end)초를 고친다. names가 없으면 곡 전체(음표·박·화음·표시가 함께 움직인다), 있으면 그 트랙들만."""
+def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float = 0.0, times: int = 1, names: list[str] | None = None,
+              keep: list[tuple[float, float]] | None = None) -> dict:
+    """keep을 주면 그 구간들(초)만 차례로 이어 남긴다(곡 전체, 한 번에 되돌린다). 아니면 [start, end)초를 고친다. names가 없으면 곡 전체(음표·박·화음·표시가 함께 움직인다), 있으면 그 트랙들만."""
     from . import score as S
     score = S._open(stems, folder)
     n, sr = _length(stems)
     a, b, to = (min(max(int(round(float(t) * sr)), 0), n) for t in (start, end, at))
-    if b - a < int(0.05 * sr):
+    if keep is None and b - a < int(0.05 * sr):
         raise ValueError("고칠 구간이 너무 짧아요. 반복 구간을 먼저 고르세요.")
     whole, times = names is None, min(max(int(times), 1), 16)
     on = list(stems) if whole else [k for k in stems if k in names]
@@ -202,7 +203,11 @@ def edit_part(stems: dict, folder, op: str, start: float, end: float, at: float 
         raise ValueError("빈 자리는 곡 전체에만 넣을 수 있어요.")
     if not whole and op in ("copy", "repeat") and (b if op == "repeat" else to) >= n:
         raise ValueError("곡이 끝난 뒤에는 붙일 수 없어요.")
-    runs = plan(op, n, a, b, to, 1 if op == "move" else times, whole)  # 옮기기는 늘 한 번이다
+    if keep is not None:
+        cut = [(min(max(int(round(x * sr)), 0), n), min(max(int(round(y * sr)), 0), n)) for x, y in keep]
+        runs = tidy_runs([(x, y - x) for x, y in cut if y > x])
+    else:
+        runs = plan(op, n, a, b, to, 1 if op == "move" else times, whole)  # 옮기기는 늘 한 번이다
     size = sum(m for _, m in runs)
     if size < sr // 10:
         raise ValueError("곡 전체를 뺄 수는 없어요.")

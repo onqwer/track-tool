@@ -110,6 +110,16 @@ def test_steps():
     assert part("1마디에서 3마디를 20마디에 한 번 더 붙여")["how"] == "copy"
     give = {"cmd": "give", "from": ["guitar"], "to": "synth"}
     assert w("기타 음표를 전부 신스로 옮겨 줘", give)["cmd"] == "notes" and w("신스 트랙에 보컬이 섞여 있으니 구분해서 해당 노트 보컬로 합쳐", give) == give
+    sec = lambda m: w(m, {"cmd": "shorten", "seconds": 7})["seconds"]  # noqa: E731
+    assert [sec(m) for m in ("1분으로 줄여 줘", "1분 30초로 줄여", "45초짜리로 만들어", "2분 반으로 맞춰", "3분짜리를 1분으로")] == [60, 90, 45, 150, 7]
+    steps, lost = A.normalize_steps([{"cmd": "곡 길이 줄이기", "seconds": 60}, {"cmd": "연주 다듬기"}, {"cmd": "연주 다듬기", "tracks": ["bass"]}, {"cmd": "곡 길이 줄이기"}], HAVE)
+    assert [A.step_line(x, str) for x in steps] == ["곡을 1분쯤으로 줄이기", "곡 전체 연주 다듬기: 박자가 튀는 음만 고치기", "bass 연주 다듬기: 박자가 튀는 음만 고치기"] and len(lost) == 1, (steps, lost)
+    cut = json.dumps({"action": "edit", "reply": "", "edit": {"tracks": {"vocals": {"mute": True}}, "start_sec": 10.0, "end_sec": 15.0}})
+    assert hear("10초에서 15초까지 보컬만 무음으로", cut)["do"][0] == {"cmd": "part", "tracks": ["vocals"], "how": "silence", "from_sec": 10, "to_sec": 15, "times": 1}
+    assert hear("1분 20초짜리로 편집해 줘", cut)["do"] == [{"cmd": "shorten", "seconds": 80}] and hear("보컬 트랙을 한 칸 아래로", cut)["do"][0]["how"] == "down"
+    assert hear("10초부터 15초까지 보컬 빼고 내보내", cut)["action"] == "edit"
+    assert hear("전체 길이를 90초에 맞춰", cut)["do"][0]["seconds"] == 90
+    assert [hear(m, cut)["do"][0]["name"] for m in ("여기에 2절이라고 표시해 줘", "여기 이름표로 브릿지라고 달아")] == ["2절", "브릿지"]
     vol = json.dumps({"action": "edit", "reply": "", "edit": {"tracks": {"vocals": {"gain_db": -1}}}})
     assert hear("보컬 리버브 좀 줄여", vol)["do"][0]["kind"] == "reverb" and all(hear(m, vol)["action"] == "edit" for m in ("보컬 줄여", "보컬 리버브 빼고 볼륨 내려", "보컬 1dB 내려"))
     assert hear("베이스를 선율별로 나눠 줘", json.dumps({"action": "separate", "reply": "", "separate": {"keep": []}}))["do"][0]["cmd"] == "split"

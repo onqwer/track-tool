@@ -1,6 +1,8 @@
 """AI 대화에 맡기는 일: 단추 하나로는 안 되고, 재고 판단하고 여러 곳을 고쳐야 하는 일.
 
 give: 다른 트랙에 섞인 소리를 찾아 제 트랙으로 옮긴다(소리와 음표).
+shorten: 곡을 말한 길이로 줄인다(자연스럽게 이어지는 자리만 골라 자른다).
+polish: 연주자의 버릇에서 벗어나 박자가 튀는 음만 고친다.
 balance: 믹스를 재서 고치고, 고친 소리를 다시 재어 앞뒤를 견준다.
 모두 되돌릴 수 있게 저장하고, 한 일을 잰 값과 함께 글로 돌려준다."""
 from __future__ import annotations
@@ -10,10 +12,11 @@ from typing import Callable
 
 import numpy as np
 
-from . import effects, mix_ai, session
-from .audio_io import save_audio
+from . import effects, mix_ai, polish as polish_by, session, shorten as shorten_by
+from .arrange import edit_part
+from .audio_io import load_audio, save_audio, to_stereo
 from .separate import STEM_KO, find_in, root
-from .score import give_sound, load_score, set_auto
+from .score import change_notes, give_sound, is_drum, load_score, set_auto, sings
 
 Say = Callable[[float, str], None]
 VOCAL = {"vocals", "lead-vocal", "back-vocal"}
@@ -93,6 +96,75 @@ def give(stems: dict, folder, froms: list[str] | None, to: str, label: Callable[
     if clean:
         lines.append(f"{', '.join(map(label, clean))}에는 섞인 것이 없었어요.")
     return lines
+
+
+def length_ko(t: float) -> str:
+    m, s = divmod(round(t), 60)
+    return " ".join(x for x in (f"{m}분" if m else "", f"{s}초" if s or not m else "") if x)
+
+
+def shorten(stems: dict, folder, seconds: float, say: Say) -> tuple[list[str], list[float]]:
+    """곡을 seconds초쯤으로 줄인다 → (결과 글 줄들, 줄인 곡에서 이어 붙인 자리(초))."""
+    score = load_score(stems, folder)
+    if score is None:
+        raise ValueError("노트가 있어야 할 수 있어요. 작업을 다시 열어 주세요.")
+    total = float(score["seconds"])
+    if seconds < 15:
+        raise ValueError("15초보다 짧게는 줄일 수 없어요.")
+    if seconds > total * 0.95:
+        raise ValueError(f"이 곡은 {length_ko(total)}라서 {length_ko(seconds)}로 줄일 것이 없어요.")
+    say(0.1, "이어 붙여도 자연스러운 자리를 찾는 중")
+    keep = shorten_by.from_stems(stems, score, seconds)
+    say(0.7, "이어 붙이는 중")
+    edit_part(stems, folder, "keep", 0, 0, keep=keep)
+    at = np.cumsum([b - a for a, b in keep])
+    rows = [f"{length_ko(total)} → {length_ko(at[-1])}. 원래 곡에서 남긴 곳: " + ", ".join(f"{clock(a)}~{clock(b)}" for a, b in keep)]
+    joins = [float(x) for x in at[:-1]]
+    if joins:
+        rows.append("이어 붙인 자리: " + ", ".join(clock(x) for x in joins) + ". 노래 중간을 피해 마디가 바뀌는 곳에서 이었어요. 한번 들어 보세요.")
+    return rows, joins
+
+
+def _places(times: list[float]) -> str:
+    at = list(dict.fromkeys(clock(t) for t in sorted(times)))
+    return ", ".join(at[:8]) + (f" 등 {len(at)}곳" if len(at) > 8 else "")
+
+
+def polish(stems: dict, folder, on: list[str] | None, label: Callable[[str], str], say: Say) -> tuple[list[str], list[Path], int]:
+    """on(None이면 모든 트랙)에서 박자가 튀는 음만 제자리로 → (결과 글, [앞, 뒤 소리], 되돌리는 횟수)."""
+    score = load_score(stems, folder)
+    if score is None:
+        raise ValueError("노트가 있어야 할 수 있어요. 작업을 다시 열어 주세요.")
+    if not score.get("beats"):
+        raise ValueError("박자를 찾지 못한 곡이라 어느 음이 튀는지 알 수 없어요.")
+    look = [k for k in (on or stems) if k in stems]
+    played = [k for k in look if not sings(k) and not is_drum(k)]
+    rest = ([f"{', '.join(map(label, v))}: 노래는 어느 음이 틀렸는지 확실하게 가려낼 수 없어 손대지 않았어요. 모든 음을 맞추려면 \"{label(v[0])} 음정 맞춰 줘\"라고 하세요."] if (v := [k for k in look if sings(k)]) else []) + (
+        [f"{', '.join(map(label, d))}: 타격을 모두 맞추려면 \"{label(d[0])} 박자 맞춰 줘\"라고 하세요."] if (d := [k for k in look if is_drum(k)]) else [])
+    if not played:
+        raise ValueError(" ".join(rest))
+    rows, move = [], {}
+    say(0.1, "박자에서 튀는 음을 찾는 중")
+    for k in played:
+        ids = [i for i, x in enumerate(score["notes"]) if x["t"] == k]
+        starts = [score["notes"][i]["s"] for i in ids]
+        bad = polish_by.late(starts, score["beats"], [x["s"] for x in score["notes"] if x["t"] != k])
+        move |= {ids[i]: v for i, v in bad.items()}
+        if bad:
+            rows.append(f"{label(k)}: 음 {len(ids)}개 가운데 {len(bad)}개가 튀어 제자리로 옮겼어요. {_places([starts[i] for i in bad])}")
+        elif ids:
+            rows.append(f"{label(k)}: 음 {len(ids)}개에서 뚜렷하게 튀는 음을 찾지 못했어요.")
+    if not move:
+        return rows + rest + ["바꾼 것은 없어요."], [], 0
+    before = {k: load_audio(p) for k, p in stems.items()}
+    say(0.3, "튀는 음을 옮기는 중")
+    change_notes(stems, folder, list(move), at=move)
+    rows += ["다른 악기와 함께 친 음과 나머지 음은 연주의 느낌이 남게 그대로 두었어요.", *rest]
+    say(0.9, "앞뒤를 들려줄 준비 중")
+    sr = next(iter(before.values()))[1]
+    size = max(a.shape[1] for a, _ in before.values())
+    fit = lambda a: np.pad(to_stereo(a), ((0, 0), (0, max(size - a.shape[1], 0))))[:, :size]  # noqa: E731
+    return rows, listen({k: fit(a) for k, (a, _) in before.items()}, {k: fit(load_audio(stems[k])[0]) for k in before}, sr, Path(folder)), 1
 
 
 def _say_value(what: str, v: float) -> str:

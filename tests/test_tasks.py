@@ -183,6 +183,46 @@ def test_balance_edges():
             pass
 
 
+def test_polish():
+    """늘 15ms 늦게 치는 연주는 그대로 두고, 튀는 음만 그 버릇의 자리로 옮긴다. 다른 악기와 함께 당긴 음과 꾸밈음은 둔다."""
+    from tracktool import polish
+    beats = np.arange(0, 40, .5)
+    good = np.arange(1, 37, .5) + .015
+    assert polish.late(good, beats) == {} and polish.late(good[:8], beats) == {} and polish.late(np.sort(np.random.default_rng(0).uniform(1, 38, 70)), beats) == {}
+    bad = good.copy()
+    bad[20], bad[41] = bad[20] + .09, bad[41] - .08
+    got = polish.late(bad, beats)
+    assert set(got) == {20, 41} and all(abs(got[i] - good[i]) < .003 for i in got), got
+    assert set(polish.late(bad, beats, [bad[20] + .01])) == {41}   # 다른 악기와 함께 친 음
+    assert 0 not in polish.late(np.r_[good[30] - .08, good], beats)   # 꾸밈음
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "stems").mkdir()
+        n, x = 40 * SR, np.zeros(40 * SR, np.float32)
+        t = np.arange(int(.35 * SR)) / SR
+        for s in bad:
+            i = int(s * SR)
+            x[i:i + len(t)] += (.3 * np.sin(2 * np.pi * 110 * t) * np.exp(-t * 6)).astype("f4")
+        p = {"bass": np.stack([x, x]), "vocals": np.stack([x, x]) * 0 + np.float32(.05) * np.sin(2 * np.pi * 440 * np.arange(n) / SR).astype("f4")}
+        stems = {k: str(save_audio(a, SR, Path(d) / "stems" / f"{k}.wav", "float")) for k, a in p.items()}
+        score._save({"notes": [{"t": "bass", "s": float(s), "e": float(s) + .3, "p": 45, "v": .8} for s in bad], "maybe": [], "peaks": {k: [50] * 100 for k in stems}, "seconds": 40.0,
+                     "beats": beats.tolist(), "bar": 0, "meter": 4, "chords": [], "easy": [], "tracks": list(stems), "hits": {}, "beats_by": "시험", "beats_tried": 99}, stems, d)
+        rows, clips, steps = tasks.polish(stems, d, None, LABEL, lambda f, m: None)
+        now = sorted(z["s"] for z in score.load_score(stems, d)["notes"])
+        assert np.abs(np.array(now) - good).max() < .004 and steps == 1 and len(clips) == 2 and "2개가 튀어" in rows[0] and any("노래는" in r for r in rows), rows
+        y, loud = load_audio(stems["bass"])[0][0], lambda a, s: float((a[int(s * SR):int((s + .03) * SR)] ** 2).mean())  # noqa: E731
+        assert loud(y, good[20]) > 50 * loud(x, good[20]) and np.array_equal(load_audio(stems["vocals"])[0], p["vocals"])   # 소리도 그 자리로
+        rows, clips, steps = tasks.polish(stems, d, None, LABEL, lambda f, m: None)
+        assert not steps and not clips and "바꾼 것은 없어요." in rows
+        for k in ("vocals",):
+            try:
+                tasks.polish(stems, d, [k], LABEL, lambda f, m: None)
+                raise AssertionError
+            except ValueError as e:
+                assert "노래는" in str(e)
+        score.undo(stems, d)
+        assert np.array_equal(load_audio(stems["bass"])[0], p["bass"])
+
+
 def test_low():
     """저음을 올릴 때는 저음이 모자란 부분을, 줄일 때는 저음을 가장 많이 내는 부분을 고른다."""
     p = {mix_ai.part_of(k): x for k, x in parts().items()}
@@ -202,6 +242,6 @@ def test_parts():
 
 
 if __name__ == "__main__":
-    for t in (test_parts, test_give, test_give_all, test_find, test_balance, test_balance_eq, test_balance_edges, test_low):
+    for t in (test_parts, test_give, test_give_all, test_find, test_balance, test_balance_eq, test_balance_edges, test_polish, test_low):
         t()
         print("통과:", t.__name__)

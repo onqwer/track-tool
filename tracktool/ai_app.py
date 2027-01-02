@@ -53,7 +53,7 @@ GUIDE: dict[str, tuple[str, str, str]] = {
     "화면 구성·확대": ("어디에 무엇이 있나, 확대 축소", "맨 위는 메뉴와 재생, 왼쪽은 고른 트랙의 설정, 가운데는 트랙, 아래는 음표·악보·효과, 오른쪽은 구간·박자·작업·AI예요. 폰과 접은 폴드는 탭으로 하나씩 봐요. 확대는 + 단추나 두 손가락으로 해요.", ""),
     "폰·태블릿에서 쓰기": ("아이패드, 폴드, 휴대폰으로 접속", "PC와 기기에 Tailscale을 깔고 PC의 주소로 들어와요. 순서는 README의 안내에 있어요. 소리 계산은 PC가 하므로 PC가 켜져 있어야 해요.", ""),
     "곡 만들기": ("새 노래 생성", "'추가 기능' 화면의 '곡 만들기'예요. 따로 설치해야 쓸 수 있어요. 스타일과 가사, 길이를 정해요.", ""),
-    "AI에게 시킬 수 있는 일": ("너 뭐 할 수 있어, 도움말", "맡겨 보세요: \"신스에 섞인 보컬을 보컬로 옮겨 줘\", \"보컬이 묻혀\", \"알아서 다듬어 줘\", \"믹스 어디가 문제야?\". 곡을 재고 고친 뒤 무엇을 했는지 적어요. 볼륨·효과·악기 바꾸기, 음표와 박자·화음 고치기, 구간 편집, 트랙 나누기·합치기·지우기, 재생과 되돌리기, 내보내기, 곡 분석, 작업 열기를 말로 시킬 수 있어요. 예: \"드럼 박자 맞춰 줘\", \"5마디부터 8마디까지 빼 줘\". 이런 일은 '적용'을 눌러야 실행돼요. 모두 \"되돌려\"로 되돌릴 수 있어요.", ""),
+    "AI에게 시킬 수 있는 일": ("너 뭐 할 수 있어, 도움말", "맡겨 보세요: \"신스에 섞인 보컬을 보컬로 옮겨 줘\", \"보컬이 묻혀\", \"믹스 어디가 문제야?\", \"1분으로 줄여 줘\", \"기타 연주 다듬어 줘\". 곡을 재고 고친 뒤 무엇을 했는지 적어요. 볼륨·효과·악기 바꾸기, 음표와 박자·화음 고치기, 구간 편집, 트랙 나누기·합치기·지우기, 재생과 되돌리기, 내보내기, 곡 분석, 작업 열기를 말로 시킬 수 있어요. 예: \"드럼 박자 맞춰 줘\", \"5마디부터 8마디까지 빼 줘\". 이런 일은 '적용'을 눌러야 실행돼요. 모두 \"되돌려\"로 되돌릴 수 있어요.", ""),
 }
 
 OPENS = {"tracks": "트랙 화면", "notes": "음표 칸", "sheet": "오선 악보", "fx": "효과 칸", "track": "트랙 설정", "parts": "구간 칸", "beats": "박자·화음 칸",
@@ -78,7 +78,7 @@ MAKES = {"clean": "새어 든 소리 치우기", "again": "노트 새로 찾기 
 # (처음 보는 지시 38개에서 28개, 2027-01-02). 답은 _codes가 부호로 되돌린다
 SAY = {
     "cmd": {"fx": "효과", "voice": "악기 바꾸기", "mix": "볼륨·좌우·끄기", "beats": "박자 고치기", "chord": "화음 이름 바꾸기", "part": "구간 편집", "notes": "음표 고치기", "track": "트랙 관리",
-            "give": "섞인 소리를 제 트랙으로 옮기기", "balance": "믹스 진단하고 고치기", "split": "트랙 더 나누기", "play": "듣기", "history": "되돌리기", "open": "화면 열기", "make": "작업"},
+            "give": "섞인 소리를 제 트랙으로 옮기기", "balance": "믹스 진단하고 고치기", "shorten": "곡 길이 줄이기", "polish": "연주 다듬기", "split": "트랙 더 나누기", "play": "듣기", "history": "되돌리기", "open": "화면 열기", "make": "작업"},
     "kind": {"reverb": "울림(리버브·공간감)", "echo": "메아리(딜레이·에코)", "comp": "컴프레서", "low": "저음", "mid": "가운데 음", "high": "고음", "cut": "웅웅거리는 저음 자르기", "all": "모든 효과"},
     "beats": {"half": "BPM 숫자를 절반으로", "double": "BPM 숫자를 두 배로", "steady": "고르게 펴기", "fine": "소리에 맞추기", "found": "처음 찾은 박으로",
               "meter": "몇 박자인지 바꾸기", "first": "여기를 첫 박으로", "earlier": "앞으로 당기기", "later": "뒤로 밀기"},
@@ -105,7 +105,7 @@ def _codes(step: dict) -> dict:
     return out
 
 
-TASKS = ("give", "balance")   # 재고 판단해서 여러 곳을 고치는 일(tasks.py). 되돌릴 수 있으니 시키면 바로 한다
+TASKS = ("give", "balance", "shorten", "polish")   # 재고 판단해서 여러 곳을 고치는 일(tasks.py). 되돌릴 수 있으니 시키면 바로 한다
 EVERY, AUTO = "모든 트랙", "알아서 살피기"
 AT_ONCE = {"play", "history", "open"}  # 듣기·되돌리기·화면 열기는 묻지 않고 바로 한다
 _INT, _NUM = {"type": "integer"}, {"type": "number"}
@@ -146,6 +146,8 @@ def step_schemas(tracks: list[str]) -> list[dict]:
         shape("track", {"how": one("track", ["new"])}),
         shape("give", {"from": {"anyOf": [some, {"type": "string", "enum": [EVERY]}]}, "to": {"type": "string", "enum": tracks}}),
         shape("balance", {"how": one("balance"), "want": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "enum": [AUTO, *(w[2] for w in WISHES.values())]}}}),
+        shape("shorten", {"seconds": num}),
+        shape("polish", {}, {"tracks": some}),
         shape("split", {"track": {"type": "string", "enum": tracks}, "way": one("split")}),
         shape("play", {"how": rest("play", "seek", "loop")}),
         shape("play", {"how": one("play", ["play", "seek"]), "range": {"anyOf": [*FROM, BARS, SECS]}}),
@@ -171,6 +173,8 @@ RULES = """- 앱의 기능이 어디 있는지, 어떻게 쓰는지, 되는지 *
   트랙 관리: "트랙 지워/삭제해"만 트랙 삭제다. "빼/꺼/없애"는 끄기(mute)다.
   섞인 소리를 제 트랙으로 옮기기: 한 트랙에 다른 악기가 섞여 있으니 가려내 그 악기의 트랙으로 보내라는 것. from은 섞여 있는 트랙(말이 없으면 "모든 트랙"), to는 그 소리가 있어야 할 트랙. 트랙을 통째로 합치는 것(하나로 합치기)이나 고른 음만 옮기는 것과 다르다.
   믹스 진단하고 고치기: dB나 효과 이름 없이 **소리가 어떻다고 불평하거나**("묻혀", "답답해", "시끄러워", "약해") 믹스를 알아서 다듬어 달라고 할 때. want에 불평과 맞는 것, 없으면 "알아서 살피기". 어떤 소리가 안 들려·묻혀·가려 = 그 소리가 묻히거나 약한 것("노래"는 보컬), 쏴·찌르다·따갑다·귀가 아파 = "날카롭고 귀가 아픔", 웅웅·벙벙·답답 = "답답하고 웅웅거림", 먹먹·어두움 = "먹먹하고 어두움". 고치라는 말 없이 어디가 문제인지만 물으면 "문제만 알려 주기".
+  연주 다듬기: 박자가 튀는 음만 찾아 고치라는 것("연주가 서툰데 다듬어 줘", "박자 나간 음만 고쳐"). 트랙을 말하지 않았으면 tracks를 적지 않는다. 믹스(소리 크기·음색)를 다듬는 것은 "믹스 진단하고 고치기"고, 트랙의 음을 **모두** 박자나 음정에 맞추라면 음표 고치기, 박(메트로놈) 간격이 들쭉날쭉하다면 박자 고치기의 "고르게 펴기"다.
+  곡 길이 줄이기: "1분으로 줄여 줘", "30초짜리로 만들어"처럼 곡 전체를 말한 길이로 맞추는 것. seconds는 초(1분 = 60). 어느 구간을 빼라고 말하면 구간 편집이고, 빨리 재생해 달라면 tempo다.
   트랙 더 나누기: 이미 있는 트랙 하나를 나눈다. 곡 전체를 악기로 나누는 것은 separate다."""
 RULES = RULES.replace("TOPICS", ", ".join(f"{k}({v[0]})" for k, v in GUIDE.items()))
 # 답 형식은 AI에게 보이지 않는다. 고를 말을 적어 주지 않으면 첫 글자가 비슷한 엉뚱한 것을 고른다("음정 맞추기" → "음 지우기")
@@ -201,6 +205,8 @@ EXAMPLES = [
     ("기타 트랙에 피아노 소리가 섞였어. 골라서 건반으로 보내 줘", {"action": "do", "reply": "기타에 섞인 건반 소리를 찾아 음표와 함께 옮길게요.", "do": [{"cmd": "섞인 소리를 제 트랙으로 옮기기", "from": ["guitar"], "to": "keys"}]}),
     ("베이스가 너무 커서 정신없어", {"action": "do", "reply": "곡을 재 보고 베이스를 알맞게 줄일게요.", "do": [{"cmd": "믹스 진단하고 고치기", "how": "고치기", "want": ["베이스가 과함"]}]}),
     ("전체적으로 프로처럼 다듬어", {"action": "do", "reply": "곡을 재서 어긋난 곳을 고칠게요.", "do": [{"cmd": "믹스 진단하고 고치기", "how": "고치기", "want": ["알아서 살피기"]}]}),
+    ("기타를 좀 못 쳤어, 이상한 데만 살짝 손봐 줘", {"action": "do", "reply": "기타에서 튀는 음만 찾아 고칠게요.", "do": [{"cmd": "연주 다듬기", "tracks": ["guitar"]}]}),
+    ("쇼츠에 올리게 40초로 만들어 줘", {"action": "do", "reply": "자연스럽게 이어지는 자리를 골라 40초쯤으로 줄일게요.", "do": [{"cmd": "곡 길이 줄이기", "seconds": 40}]}),
     ("소리에서 이상한 데 있으면 짚어 줘", {"action": "do", "reply": "곡을 재서 어긋난 곳을 알려 드릴게요.", "do": [{"cmd": "믹스 진단하고 고치기", "how": "문제만 알려 주기", "want": ["알아서 살피기"]}]}),
 ]
 
@@ -285,6 +291,15 @@ def _count(word: str | None) -> int:
     return COUNT.get(word or "한") or int(word)
 
 
+def said_time(message: str) -> int | None:
+    """시간을 한 번만 말했으면 그 초. 없거나 여러 번이면 None"""
+    times = re.findall(r"(?:(\d+) ?분(?: ?(\d+) ?초| ?(반))?|(\d+) ?초)", message)
+    if len(times) != 1:
+        return None
+    m, sec, half, only = times[0]
+    return int(only) if only else int(m) * 60 + int(sec or 0) + (30 if half else 0)
+
+
 def as_written(message: str, s: dict) -> dict:
     """글에 답이 그대로 적혀 있는 것은 AI가 적은 값 대신 글에서 읽는다(2027-01-02, gemma4:e4b가 자주 틀린 것들). 지시가 하나일 때만 부른다."""
     s, cmd, how, number = dict(s), s.get("cmd"), s.get("how"), r"(\d+|" + "|".join(COUNT) + r")? ?"
@@ -311,6 +326,8 @@ def as_written(message: str, s: dict) -> dict:
             s.pop("to", None)
             if more := re.search(r"(\d+|" + "|".join(COUNT) + r") ?번", message):
                 s["times"] = _count(more[1])
+    elif cmd == "shorten":
+        s["seconds"] = said_time(message) or s.get("seconds")
     elif cmd == "give" and re.search(r"음표|노트", message) and not re.search(r"섞|구분|가려|골라|새어|샌|묻|들어", message):
         froms = s.get("from")
         s = {"cmd": "notes", "how": "move", "tracks": [froms] if isinstance(froms, str) else froms or [], "to": s.get("to"), "range": "전체"}
@@ -404,6 +421,13 @@ def normalize_steps(raw: list, tracks: list[str], voices: dict[str, str] | None 
         elif cmd == "balance" and how in SAY["balance"]:
             back = {w[2]: k for k, w in WISHES.items()}
             s |= {"how": how, "want": list(dict.fromkeys(back.get(w, w) for w in x.get("want") or [] if back.get(w, w) in WISHES))}
+        elif cmd == "polish":
+            pass
+        elif cmd == "shorten":
+            if not (sec := _num(x.get("seconds"), 0, 36000) if x.get("seconds") is not None else None):
+                lost.append("몇 분이나 몇 초로 줄일지 말해 주세요. 예: 1분으로 줄여 줘")
+                continue
+            s["seconds"] = sec
         elif cmd == "split" and x.get("way") in SPLITS and (t := _match_track(str(x.get("track") or ""), tracks)):
             s |= {"track": t, "way": x["way"]}
         elif cmd == "play" and how in PLAYS:
@@ -465,6 +489,11 @@ def step_line(s: dict, label) -> str:
         return (f"{at}: " if at else "") + TRACKS[s["how"]] + (f" → {s['name']}" if "name" in s else "")
     if cmd == "give":
         return f"{', '.join(map(label, s['from'])) or '다른 모든 트랙'}에 섞인 {label(s['to'])} 소리를 찾아 {label(s['to'])} 트랙으로 옮기기"
+    if cmd == "polish":
+        return f"{at or '곡 전체'} 연주 다듬기: 박자가 튀는 음만 고치기"
+    if cmd == "shorten":
+        m, sec = divmod(round(s["seconds"]), 60)
+        return "곡을 " + " ".join(x for x in (f"{m}분" if m else "", f"{sec}초" if sec or not m else "") if x) + "쯤으로 줄이기"
     if cmd == "balance":
         return f"믹스 {'진단' if s['how'] == 'tell' else '고치기'}: {', '.join(WISHES[w][2] for w in s['want']) or '알아서 살피기'}"
     if cmd == "split":

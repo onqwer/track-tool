@@ -703,9 +703,10 @@ def _one(a: np.ndarray, sr: int, note: dict, same: list[dict]) -> tuple[np.ndarr
 
 def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike, ids: list[int], up: int = 0, later: float = 0.0,
                  longer: float = 0.0, louder: float = 0.0, snap: float = 0.0, legato: bool = False, swing: bool = False,
-                 ups: dict[int, int] | None = None, pull: float = 1.0) -> dict:
+                 ups: dict[int, int] | None = None, pull: float = 1.0, at: dict[int, float] | None = None) -> dict:
     """고른 음의 높이(반음)·위치(초)·길이(초)·세기(dB)를 바꾼다. snap은 한 박을 몇으로 나눈 자리에 맞출지(0이면 안 맞춤). swing이면 둘째 자리를 셋잇단만큼 늦춘다.
     pull은 맞추는 세기(0~1). 0.5면 박자까지의 거리를 절반만 줄여 연주의 느낌을 남긴다.
+    at은 음마다 다른 시작 시각 {번호: 초}(고른 음 모두).
     ups는 음마다 다르게 올릴 반음 수 {번호: 반음}.
     legato는 같은 트랙의 다음 음이 시작할 때까지로 길이를 맞춘다(빈틈은 잇고 겹침은 줄인다).
     원본에서 그 음의 소리만 떼어 내 바꾸고, 나머지 소리는 비트까지 그대로 둔다."""
@@ -732,7 +733,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
                 want = {}
                 for i in [i for i in chosen if score["notes"][i]["t"] == k]:
                     n = score["notes"][i]
-                    s = _toward(grid, n["s"], pull) if snap else n["s"] + later
+                    s = at[i] if at else _toward(grid, n["s"], pull) if snap else n["s"] + later
                     s = round(min(max(s, 0.0), a.shape[1] / sr - 0.05), 3)
                     want[i] = {**n, "s": s, "e": round(s + n["e"] - n["s"], 3), "gain": 10 ** (louder / 20),
                                "v": round(float(np.clip(n["v"] * 10 ** (louder / 20), 0.05, 1)), 3)}
@@ -746,7 +747,7 @@ def change_notes(stems: dict[str, str | os.PathLike], folder: str | os.PathLike,
             same, out, end = [n for n in score["notes"] if n["t"] == k], a.copy(), score["seconds"] if soft else a.shape[1] / sr
             for i in [i for i in chosen if score["notes"][i]["t"] == k]:
                 n = score["notes"][i]
-                s = _toward(grid, n["s"], pull) if snap else n["s"] + later
+                s = at[i] if at else _toward(grid, n["s"], pull) if snap else n["s"] + later
                 size = max(n["e"] - n["s"] + longer, 0.05)
                 if legato:  # 0.05초 안에 함께 시작한 음은 같은 화음이다
                     after = [m["s"] for m in same if m["s"] > n["s"] + 0.05]

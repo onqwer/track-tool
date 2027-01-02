@@ -1934,7 +1934,7 @@ def _say(history, user, bot):
     return (history or []) + [{"role": "user", "content": user}, {"role": "assistant", "content": bot}]
 
 
-CHAT_SAYS = ["다른 트랙에 섞인 보컬 찾아서 옮겨 줘", "보컬이 묻혀", "믹스 어디가 문제야?", "뭐 할 수 있어?"]  # 누르면 그대로 보낸다
+CHAT_SAYS = ["다른 트랙에 섞인 보컬 찾아서 옮겨 줘", "보컬이 묻혀", "1분으로 줄여 줘", "뭐 할 수 있어?"]  # 누르면 그대로 보낸다
 
 
 def _hide2():
@@ -2078,6 +2078,10 @@ def _task(state, step, line, out, progress):
                 if pick_device("auto") == "cuda":
                     unload_model()
                 rows = tasks.give(state["stems"], state["dir"], step["from"] or None, step["to"], label, say)
+            elif step["cmd"] == "polish":
+                rows, clips, steps = tasks.polish(state["stems"], state["dir"], step.get("tracks"), label, say)
+            elif step["cmd"] == "shorten":
+                rows, _ = tasks.shorten(state["stems"], state["dir"], step["seconds"], say)
             else:
                 kept = session.values(state["dir"], state["stems"])
                 now = Session(_sources(state), {k: TrackSettings(gain_db=v["gain"], pan=v["pan"], mute=v["mute"], solo=v["solo"]) for k, v in kept.items()}, **_shape(state))
@@ -2090,7 +2094,7 @@ def _task(state, step, line, out, progress):
         return [{"role": "assistant", "content": f"⚠️ {_plain(line)} — {_plain(str(e))}"}], out
     finally:
         free_gpu()
-    changed = step["cmd"] == "give" or steps > 0
+    changed = step["cmd"] in ("give", "shorten") or steps > 0
     text = f"{'✅' if changed else '🔎'} {_plain(line)}\n" + "\n".join(f"- {_plain(r)}" for r in rows) + ("\n\n마음에 들지 않으면 \"" + ("되돌려" if steps < 2 else f"{steps}번 되돌려") + "\"라고 하세요." if changed else "")
     more = [{"role": "assistant", "content": {"path": str(p), "alt_text": t}} for p, t in zip(clips, ("고치기 전", "고친 뒤"))]
     if more:
