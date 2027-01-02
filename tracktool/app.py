@@ -28,7 +28,7 @@ from . import __version__, effects, loops, pack, sections, session, sounds
 from .analyze import analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
-from .ai_chat import describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
+from .ai_chat import changes as chat_changes, describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret
 from .ai_edit import OLLAMA_MODEL, AIUnavailable, _match_track, ollama_status, unload_model
 from .dawproject import export_dawproject, fit_notes
 from .fission import has_weights
@@ -1887,6 +1887,9 @@ def _say(history, user, bot):
     return (history or []) + [{"role": "user", "content": user}, {"role": "assistant", "content": bot}]
 
 
+CHAT_SAYS = ["BPM이랑 키 알려 줘", "보컬 3dB 올려 줘", "보컬만 들려줘", "끝에 3초 페이드아웃"]  # 누르면 그대로 보낸다
+
+
 def _hide2():
     return gr.update(visible=False), gr.update(visible=False)
 
@@ -1961,8 +1964,17 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
                                       "'나누기'를 쓰거나, 원본 음원을 '곡 열기'에 올린 뒤 다시 말해 주세요."), {}, "", *_hide2()
     if a == "separate" and not (src_path or (state or {}).get("raw") or (state or {}).get("source")):
         return _say(history, msg, "분리할 음원을 먼저 올리거나 링크를 불러와 주세요."), {}, "", *_hide2()
+    if a == "edit":
+        shown, now = dict(act["edit"]), {**ctx["current"], "normalize": edit_vals[6]}
+        if "normalize" in shown:
+            shown["normalize"] = LEVELS[0 if shown["normalize"] else 1]  # do_ai_apply가 넣는 값
+        if not chat_changes(shown, now):  # 적용해도 달라질 것이 없다
+            return _say(history, msg, "이미 그 값이라 바꿀 것이 없어요."), {}, "", *_hide2()
+        text, act = chat_describe({**act, "edit": shown}, ctx["labels"], now), {**act, "dir": Path(state["dir"]).name}
+    else:
+        text = chat_describe(act, ctx.get("labels"))
     tail = "" if "적용" in act["reply"] else "\n\n**적용**을 누르면 반영돼요."
-    text = (act["reply"] + "\n\n" if act["reply"] else "") + chat_describe(act, ctx.get("labels")) + tail
+    text = (act["reply"] + "\n\n" if act["reply"] else "") + text + tail
     return _say(history, msg, text), act, "", gr.update(visible=True), gr.update(visible=True)
 
 
@@ -1985,6 +1997,8 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
     a = act["action"]
     try:
         if a == "edit":
+            if act.get("dir") and act["dir"] != Path((state or {}).get("dir") or "").name:
+                raise gr.Error("제안한 뒤에 다른 곡을 열어서 적용하지 않았어요. 이 곡에서 다시 말해 주세요.")
             ups = do_ai_apply(state, act["edit"])
             h = history + [{"role": "assistant", "content": "✅ 적용했어요. 편집 탭에서 ▶ 재생을 누르면 볼륨이 바뀐 소리가 들려요. 구간·페이드·피치·템포는 '내보내기'를 누를 때 반영돼요."}]
             return head(h) + ups + no_plan + no_gen + [gr.Tabs(selected=1)]
@@ -2142,11 +2156,14 @@ def build() -> gr.Blocks:
             chat_status = gr.Markdown()
             chat = gr.Chatbot(height=280, label="AI 대화", show_label=False, elem_id="tt-chat", buttons=["copy"],
                               placeholder="예: 최근 작업 열어 줘 · 보컬만 분리해 줘 · BPM이랑 키 알려 줘 · 베이스 3dB 올리고 1분까지 잘라 줘")
+            with gr.Row():  # 바뀔 내용 바로 아래
+                chat_apply = gr.Button("적용", variant="primary", visible=False, elem_id="tt-chat-apply")
+                chat_cancel = gr.Button("취소", visible=False, elem_id="tt-chat-cancel")
             with gr.Row():
-                chat_box = gr.Textbox(show_label=False, placeholder="여기에 지시를 쓰고 Enter", scale=6)
+                chat_box = gr.Textbox(show_label=False, elem_id="tt-chat-box", placeholder="여기에 지시를 쓰고 Enter", scale=6)
                 chat_send = gr.Button("보내기", scale=1)
-                chat_apply = gr.Button("적용", variant="primary", scale=1, visible=False)
-                chat_cancel = gr.Button("취소", scale=1, visible=False)
+            with gr.Row():
+                chat_says = [gr.Button(x, size="sm", min_width=120, elem_classes="tt-say") for x in CHAT_SAYS]
             chat_pending = gr.State({})
 
         with gr.Tabs() as tabs:
@@ -2402,6 +2419,8 @@ def build() -> gr.Blocks:
         chat_in = [chat_box, chat, state, src, gen_audio] + edit_fields + controls
         for ev in (chat_send.click, chat_box.submit):
             ev(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
+        for b in chat_says:
+            b.click(lambda x=b.value: x, None, chat_box, show_progress="hidden").then(do_chat_send, chat_in, [chat, chat_pending, chat_box, chat_apply, chat_cancel])
         chat_apply.click(do_chat_apply, [chat_pending, chat, state, src],
                          [chat, chat_pending, chat_apply, chat_cancel] + controls + edit_fields + plan_outputs
                          + [gen_audio, gen_info] + gen_fields + [tabs]).then(do_show_score, state, score_box).then(

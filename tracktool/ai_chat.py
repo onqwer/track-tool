@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 
@@ -186,9 +187,43 @@ def normalize_action(raw: dict, tracks: list[str], jobs: list[str] = ()) -> dict
     return out
 
 
-def describe(action: dict, labels: dict | None = None) -> str:
-    """적용 전 대화창에 보여 줄 '바뀔 내용' 요약 (사람이 읽는 문장)."""
+_FORMATS = {"wav": "WAV 24비트", "wav16": "WAV 16비트", "flac": "FLAC", "mp3": "MP3"}
+
+
+def _clock(sec) -> str:
+    sec = float(sec or 0)
+    return f"{int(sec // 60)}:{sec % 60:04.1f}"
+
+
+def changes(edit: dict, now: dict, labels: dict | None = None) -> list[tuple[str, str, str]]:
+    """편집안에서 지금과 달라지는 것만 [(무엇, 지금, 바뀐 뒤)]. 편집안의 값은 더할 양이 아니라 바뀐 뒤의 값이다.
+
+    now: 지금 값(편집안과 같은 꼴). normalize는 화면에 보이는 음량 이름으로 받는다(맞춤이 여러 가지라 참·거짓으로는 못 가린다)."""
+    onoff = lambda on, off: lambda v: on if v else off  # noqa: E731
+    per_track = (("gain_db", "볼륨", lambda v: f"{float(v or 0):+.1f}dB"),
+                 ("pan", "좌우", lambda v: "가운데" if abs(float(v or 0)) < .005 else f"{'왼쪽' if v < 0 else '오른쪽'} {abs(float(v)) * 100:.0f}%"),
+                 ("mute", "끄기", onoff("꺼짐", "켜짐")), ("solo", "이것만", onoff("이것만", "아님")))
+    whole = (("start_sec", "시작", _clock), ("end_sec", "끝", lambda v: _clock(v) if v else "곡 끝까지"),
+             ("fade_in_sec", "페이드 인", lambda v: f"{float(v or 0):g}초"), ("fade_out_sec", "페이드 아웃", lambda v: f"{float(v or 0):g}초"),
+             ("semitones", "높이", lambda v: f"{float(v or 0):+g}반음"), ("tempo", "빠르기", lambda v: f"{float(v or 1):g}배"),
+             ("normalize", "완성본 음량", str), ("format", "형식", lambda v: _FORMATS.get(v, str(v))))
+    rows = []
+    for t, v in edit.get("tracks", {}).items():
+        was = now.get("tracks", {}).get(t, {})
+        rows += [(f"{(labels or {}).get(t) or STEM_KO.get(t, t)} {n}", f(was.get(k)), f(v[k])) for k, n, f in per_track if k in v]
+    rows += [(n, f(now.get(k)), f(edit[k])) for k, n, f in whole if k in edit]
+    return [r for r in rows if r[1] != r[2]]
+
+
+def describe(action: dict, labels: dict | None = None, now: dict | None = None) -> str:
+    """적용 전 대화창에 보여 줄 '바뀔 내용'. 지금 값(now)을 알면 지금과 바뀐 뒤를 나란히 보인다."""
     a = action["action"]
+    if a == "edit" and now:
+        safe = lambda s: re.sub(r"([\\`*_|\[\]~$])", r"\\\1", html.escape(" ".join(s.split()), quote=False))  # noqa: E731  이름은 사용자가 짓는다
+        rows = changes(action["edit"], now, labels)
+        lost = action["edit"].get("ignored_tracks")
+        return ("| 바뀔 것 | 지금 | 바뀐 뒤 |\n|---|---|---|\n" + "\n".join(f"| {safe(w)} | {x} | **{y}** |" for w, x, y in rows) if rows else "") \
+            + (f"\n\n없는 트랙이라 뺐어요: {', '.join(map(safe, lost))}" if lost else "")
     if a == "edit":
         e = action["edit"]
         parts = []
