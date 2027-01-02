@@ -36,7 +36,7 @@ from .fetch import NOTICE, FetchError, fetch
 from .generate import KEYS as GEN_KEYS, LANGS as GEN_LANGS, NOTICE as GEN_NOTICE, GenUnavailable, generate as gen_song
 from .generate import health as gen_health
 from .notes import NotesUnavailable, read_midi, summarize, transcribe, write_notes
-from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, load_index, recommend, search
+from .samples import ROLES, STEM_ROLE, SamplesUnavailable, build_index, last_folder, load_index, recommend, search
 from .jobs import Step, finished, job as _job, status_html
 from .mobile import BELL, CSS, HEAD, ICON
 from .insight import classify, estimate_effects, insight_markdown, metadata
@@ -253,7 +253,7 @@ def _after_load(state: dict):
     choices = (["원본"] if state.get("source") else []) + [_label(n, names) for n in state["stems"]]
     msg = f"**{_job_label(Path(state['dir']).name)}** · 트랙 {len(state['stems'])}개 준비됨"
     dd = gr.update(choices=choices, value=choices[0])
-    return [state, msg, dd, dd] + _track_updates(state)
+    return [state, msg, dd] + _track_updates(state)
 
 
 def _keep_label(s) -> str:
@@ -413,8 +413,8 @@ def _score_view(state):
 def do_pick_track(state, name):
     """노트 왼쪽에서 고른 트랙을 '나누기'와 '곡 정보'의 대상으로도 쓴다."""
     if name not in ((state or {}).get("stems") or {}):
-        return [gr.skip()] * 3
-    return [gr.update(value=_label(name, _names(state)))] * 3
+        return [gr.skip()] * 2
+    return [gr.update(value=_label(name, _names(state)))] * 2
 
 
 @awake
@@ -969,7 +969,7 @@ def do_merge(state, ask, *controls):
 def do_midi(state, file, *controls):
     """MIDI 파일의 트랙마다 새 악기 트랙을 만든다. 시각은 파일에 적힌 그대로다."""
     if not file:
-        return [gr.skip()] * (4 + MAX_TRACKS * 5 + N_PLAN)
+        return [gr.skip()] * (3 + MAX_TRACKS * 5 + N_PLAN)
     if not state or not state.get("stems"):
         raise gr.Error("곡을 먼저 열어 주세요.")
     parts = read_midi(file)
@@ -1000,16 +1000,39 @@ def do_midi(state, file, *controls):
         return _tracks_changed(state)
 
 
+def _put_once(state, x, rate, at, name, controls):
+    """소리 하나를 그 시각에 한 번만 넣은 새 트랙. 빠르기와 높이는 바꾸지 않는다."""
+    info = sf.info(next(iter(state["stems"].values())))
+    if not 0 <= at < info.frames / info.samplerate - 0.05:
+        raise gr.Error("곡이 끝나기 전 자리에 재생 위치를 두고 눌러 주세요.")
+    try:
+        _room(state, 1)
+        if rate != info.samplerate:
+            import librosa
+            x = librosa.resample(x, orig_sr=rate, target_sr=info.samplerate)
+        y, a = np.zeros((2, info.frames), np.float32), int(at * info.samplerate)
+        x = x[:, :info.frames - a]
+        y[:, a:a + x.shape[1]] = x
+        _controls_in(state, controls)
+        new = add_audio(state["stems"], state["dir"], y, info.samplerate, _taken(state))
+    except ValueError as e:
+        raise gr.Error(str(e))
+    session.hand_over(state["dir"], {new: {}})
+    session.describe(state["dir"], "names", {new: name[:40]})
+    return _tracks_changed(state)
+
+
 @job("루프 넣기")
 def do_loop(state, file, ask, *controls):
-    """루프 파일을 곡의 빠르기와 조에 맞춰 새 트랙으로 넣는다. ask: {"at": 초, "bars": 마디 수, "speed": "auto|half|double", "key": 조 맞추기}"""
+    """루프 파일을 곡의 빠르기와 조에 맞춰 새 트랙으로 넣는다. ask: {"at": 초, "bars": 마디 수, "speed": "auto|half|double", "key": 조 맞추기, "once": 그대로 한 번만}"""
     if not file:
-        return [gr.skip()] * (4 + MAX_TRACKS * 5 + N_PLAN)
+        return [gr.skip()] * (3 + MAX_TRACKS * 5 + N_PLAN)
     if not state or not state.get("stems"):
         raise gr.Error("곡을 먼저 열어 주세요.")
     try:
         want = json.loads(ask or "{}")
         at, bars, speed, tune = float(want.get("at") or 0), min(max(int(want.get("bars") or 8), 1), 400), want.get("speed"), bool(want.get("key", True))
+        once = bool(want.get("once"))
     except (ValueError, TypeError, AttributeError):
         raise gr.Error("알 수 없는 명령이에요. 새로고침해 주세요.")
     try:
@@ -1019,10 +1042,14 @@ def do_loop(state, file, ask, *controls):
     x = to_stereo(x).astype(np.float32)
     if not x.size or np.abs(x).max() < 1e-4:
         raise gr.Error("소리가 없는 파일이에요.")
-    if not 0.3 <= x.shape[1] / rate <= LOOP_MOST:
+    if once and x.shape[1] / rate > LOOP_MOST:
+        raise gr.Error(f"{LOOP_MOST}초까지만 넣을 수 있어요.")
+    if not once and not 0.3 <= x.shape[1] / rate <= LOOP_MOST:
         raise gr.Error(f"루프는 0.3초에서 {LOOP_MOST}초 사이여야 해요. 딱 한 바퀴만 잘라 낸 파일을 넣어 주세요.")
     with _note_lock(state):
         score = load_score(state["stems"], state["dir"])
+        if once:
+            return _put_once(state, x, rate, at, Path(file).stem, controls)
         if not score or len(score["beats"]) < 8:
             raise gr.Error("박자를 찾은 곡에만 루프를 넣을 수 있어요.")
         beats, meter = score["beats"], score.get("meter") or 4
@@ -1797,17 +1824,23 @@ def _preview(path):
     return str(dst)
 
 
-def _samples_table(rows):
-    data = []
-    for i, (s, score, why) in enumerate(rows, 1):
+def _found_list(rows) -> tuple[str, list[tuple[str, str]]]:
+    """찾은 샘플 [(샘플, 점수, 이유)] → [목록 HTML, 파일들]. 단추는 몇 번째인지만 알리고(mobile.py의 FOUND_JS) 파일은 서버가 고른다."""
+    import html
+    out = []
+    for i, (s, score, why) in enumerate(rows):
         if s.audio_role and s.audio_role != s.role:
             why += f" · 이름과 다름(음향 추정 {ROLES[s.audio_role][0]})"
         elif s.role_by == "clap":
             why += " · 음향 추정"
-        data.append([i, s.name, ROLES.get(s.role, (s.role,))[0], s.kind, s.bpm or "-", s.key or "-",
-                     f"{s.duration:.1f}s", f"{score:.2f}", why])
-    choices = [(f"{i}. {s.name}", s.path) for i, (s, _, _) in enumerate(rows, 1)]
-    return data, gr.update(choices=choices, value=choices[0][1] if choices else None), _preview(rows[0][0].path if rows else None)
+        loop = s.kind == "loop"
+        facts = [ROLES.get(s.role, (s.role,))[0], "루프" if loop else "한 번 소리", f"{s.bpm:g}BPM" if s.bpm else "", s.key or "", f"{s.duration:.1f}초"]
+        name = html.escape(s.name, quote=True)
+        out.append(f'<div class="tt-frow" data-i="{i}"><button type="button" data-fact="hear" aria-label="{name} 듣기">▶</button>'
+                   f'<div class="tt-ftext"><b title="{name}">{name}</b><small>{html.escape(" · ".join(x for x in facts if x))}</small>'
+                   f'<small>{html.escape(why)} · 점수 {score:.2f}</small></div>'
+                   f'<button type="button" data-fact="put" aria-label="{name} 트랙에 넣기" title="{"재생 위치(반복 중이면 반복 구간)에 박자와 조를 맞춰" if loop else "재생 위치에 한 번만"} 새 트랙으로 넣습니다">트랙에 넣기</button></div>')
+    return f'<div class="tt-found">{"".join(out)}</div>' if out else '<p class="tt-small">고른 조건에 맞는 샘플이 없어요.</p>', [(s.path, s.kind) for s, _, _ in rows]
 
 
 def do_gen_status():
@@ -1944,7 +1977,7 @@ N_PLAN = 7  # _plan_updates가 돌려주는 개수
 @job("AI 지시 실행")
 def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
     no_edit = [gr.update()] * N_EDIT
-    no_plan = [state] + [gr.update()] * (3 + MAX_TRACKS * 5 + N_PLAN)
+    no_plan = [state] + [gr.update()] * (2 + MAX_TRACKS * 5 + N_PLAN)
     no_gen = [gr.update()] * 2 + [gr.update()] * 8
     head = lambda h: [h, {}, *_hide2()]  # noqa: E731
     if not act:
@@ -2022,32 +2055,80 @@ def _index_or_error(folder):
     return infos, vecs
 
 
+KINDS = [("모두", ""), ("루프", "loop"), ("한 번 소리", "one-shot")]
+
+
+def _only(infos, vecs, role, sort):
+    """고른 역할·종류의 샘플만."""
+    keep = [i for i, s in enumerate(infos) if (not role or s.role == role) and (not sort or s.kind == sort)]
+    return [infos[i] for i in keep], vecs[keep]
+
+
 @job("샘플 찾기")
-def do_search(state, folder, which, start, end, top_n):
+def do_search(state, folder, ask, top_n, role="", sort=""):
+    """ask(score.js의 ttPlace): {"dir", "tracks": 악보에서 고른 트랙, "loop": [시작, 끝] 또는 없음} → [찾은 목록, 파일들, 무엇을 듣고 찾았는지]"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
-    infos, vecs = _index_or_error(folder)
-    path, _ = _pick(state, which)
+    infos, vecs = _only(*_index_or_error(folder), role, sort)
     try:
-        res = search(path, infos, vecs, start=float(start or 0), end=float(end) if end else None, top_n=int(top_n))
+        want = json.loads(ask)
+        picked, same = [k for k in state["stems"] if k in want["tracks"]], want["dir"] == Path(state["dir"]).name
+        start, end = [float(x) for x in want["loop"]] if want.get("loop") else (0., None)
+    except (ValueError, KeyError, TypeError):
+        raise gr.Error("악보를 읽지 못했어요. 새로고침해 주세요.")
+    if not same:
+        raise gr.Error("곡이 바뀌었어요. 다시 눌러 주세요.")
+    if len(picked) > 1:
+        raise gr.Error("위 악보에서 트랙을 하나만 골라 주세요.")
+    path, name = (_file(state, picked[0]), picked[0]) if picked else (_song_path(state), "원본")
+    try:
+        res = search(path, infos, vecs, start=start, end=end, top_n=int(top_n)) if infos else []
     except SamplesUnavailable as e:
         raise gr.Error(str(e))
-    return _samples_table([(s, sc, "소리 유사도") for s, sc in res])
+    what = _label(name, _names(state)) if picked else "원곡"
+    return *_found_list([(s, sc, "소리 유사도") for s, sc in res]), f"**{what}** " + (f"{start // 60:.0f}:{start % 60:04.1f}~{end // 60:.0f}:{end % 60:04.1f}" if end else "전체") + "와 소리가 비슷한 차례예요."
 
 
 @job("샘플 추천")
-def do_recommend(state, folder):
+def do_recommend(state, folder, role="", sort=""):
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
-    infos, vecs = _index_or_error(folder)
+    infos, vecs = _only(*_index_or_error(folder), role, sort)
     bpm, key = _song_info(state)
     present = {STEM_ROLE[k] for k in map(kind, state["stems"]) if k in STEM_ROLE}
     try:
-        recs = recommend(bpm, key, present, infos, vecs, song_clip=state.get("source"))
+        recs = recommend(bpm, key, present, infos, vecs, song_clip=state.get("source")) if infos else []
     except SamplesUnavailable as e:
         raise gr.Error(str(e))
-    head = f"곡 BPM {bpm or '?'} · 키 {key or '?'} · 곡에 있는 역할: {', '.join(ROLES[r][0] for r in present) or '없음'}"
-    return (*_samples_table([(c["sample"], c["score"], c["reason"]) for c in recs]), head, state)
+    head = f"곡 {f'{bpm:g}' if bpm else '?'}BPM · 키 {key or '?'} · 곡에 있는 역할: {', '.join(ROLES[r][0] for r in present) or '없음'}"
+    return *_found_list([(c["sample"], c["score"], c["reason"]) for c in recs]), head, state
+
+
+def _found_one(found, ask):
+    """화면이 누른 줄 → (파일, 명령). 찾은 목록에 있는 파일만 연다."""
+    try:
+        want = json.loads(ask)
+        i = int(want["i"])
+        if not 0 <= i < len(found or []):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise gr.Error("목록이 바뀌었어요. 다시 찾아 주세요.")
+    path, want["once"] = found[i][0], found[i][1] != "loop"
+    if not os.path.isfile(path):
+        raise gr.Error("샘플 파일이 없어졌어요. 색인을 갱신해 주세요.")
+    return path, want
+
+
+def do_hear_sample(found, ask):
+    return _preview(_found_one(found, ask)[0])
+
+
+def do_put_sample(state, found, ask, *controls):
+    """찾은 샘플을 새 트랙으로 넣는다. 루프는 박자와 조에 맞추고, 한 번 소리는 재생 위치에 그대로 한 번."""
+    path, want = _found_one(found, ask)
+    if want.get("dir") != Path((state or {}).get("dir", "")).name:
+        raise gr.Error("곡이 바뀌었어요. 다시 찾아 주세요.")
+    return do_loop(state, path, json.dumps(want), *controls)
 
 
 def build() -> gr.Blocks:
@@ -2173,6 +2254,28 @@ def build() -> gr.Blocks:
                             an_md = gr.Markdown()
                             in_md = gr.Markdown()
                         spec_img = gr.Image(label="스펙트로그램 (시간에 따른 소리의 높낮이)", type="filepath", buttons=["download", "fullscreen"], visible=False)
+                    with gr.Tab("샘플", render_children=True):
+                        with gr.Accordion("내 샘플 폴더", open=not last_folder(OUTPUT_ROOT)):
+                            gr.Markdown("샘플이 든 폴더를 한 번 색인하면 소리로 찾을 수 있어요(처음 한 번 음악 모델 약 800MB 다운로드). 샘플을 더 넣었으면 다시 눌러 갱신하세요.")
+                            with gr.Row(elem_classes="tt-stack"):
+                                folder = gr.Textbox(lambda: last_folder(OUTPUT_ROOT), label="샘플 폴더 경로", placeholder=r"D:\Samples", scale=4, elem_id="tt-smp-folder")
+                                idx_btn = gr.Button("색인 만들기·갱신", scale=1)
+                            idx_msg = gr.Markdown()
+                        with gr.Row(elem_classes="tt-stack"):
+                            s_role = gr.Dropdown([("모두", "")] + [(v[0], k) for k, v in ROLES.items()], value="", label="악기")
+                            s_kind = gr.Radio(KINDS, value="", label="종류")
+                            top_n = gr.Slider(3, 30, value=10, step=1, label="개수")
+                        gr.Markdown("위 악보에서 고른 트랙의 소리로 찾아요. 고른 것이 없으면 원곡 전체로, ⟲ 반복을 켜 두었으면 그 구간만 듣고 찾아요.", elem_classes="tt-small")
+                        with gr.Row(elem_classes="tt-stack"):
+                            srch_btn = gr.Button("고른 트랙과 비슷한 샘플", variant="primary", elem_id="tt-smp-search")
+                            rec_btn = gr.Button("곡에 어울리는 샘플", variant="primary", elem_id="tt-smp-recommend")
+                        s_head = gr.Markdown(elem_id="tt-smp-head")
+                        s_list = gr.HTML("", elem_id="tt-found")
+                        s_audio = gr.Audio(type="filepath", interactive=False, autoplay=True, buttons=["download"], label="듣기", elem_id="tt-smp-audio")
+                        found = gr.State([])
+                        s_span = gr.Textbox("", show_label=False, elem_id="tt-smp-span", container=False)
+                        s_hear = gr.Textbox("", show_label=False, elem_id="tt-smp-hear", container=False)
+                        s_put = gr.Textbox("", show_label=False, elem_id="tt-smp-put", container=False)
                     with gr.Tab("내보내기", render_children=True) as exp_tab:
                         with gr.Row(elem_classes="tt-stack"):
                             with gr.Column(scale=1, min_width=280):
@@ -2230,32 +2333,11 @@ def build() -> gr.Blocks:
                         gen_audio = gr.Audio(label="만든 곡", type="filepath", interactive=False, buttons=["download"])
                         gen_info = gr.Markdown()
                         gen_auto = gr.Button("이 곡을 트랙으로 나누기")
-                with gr.Accordion("🔎 내 샘플 찾기 — 트랙과 비슷하거나 곡에 어울리는 소리", open=False):
-                    gr.Markdown("**1.** 내 PC의 샘플 폴더를 한 번 색인하세요 (처음 한 번 음악 모델 약 800MB 다운로드).  \n"
-                                "**2.** 편집 탭에서 곡을 연 상태로 아래 버튼을 누르세요.")
-                    with gr.Row(elem_classes="tt-stack"):
-                        folder = gr.Textbox(label="샘플 폴더 경로", placeholder=r"D:\Samples", scale=4)
-                        idx_btn = gr.Button("색인 만들기·갱신", scale=1)
-                    idx_msg = gr.Markdown()
-                    with gr.Row():
-                        which2 = gr.Dropdown([], label="기준 트랙")
-                        s_start = gr.Number(0, label="구간 시작(초)")
-                        s_end = gr.Number(0, label="구간 끝(초, 0=끝까지)")
-                        top_n = gr.Slider(3, 30, value=10, step=1, label="개수")
-                    with gr.Row(elem_classes="tt-stack"):
-                        srch_btn = gr.Button("이 트랙과 비슷한 샘플", variant="primary")
-                        rec_btn = gr.Button("곡에 어울리는 샘플", variant="primary")
-                    rec_head = gr.Markdown()
-                    s_table = gr.Dataframe(headers=["#", "파일", "역할", "종류", "BPM", "키", "길이", "점수", "이유"],
-                                           interactive=False, wrap=True)
-                    with gr.Row(elem_classes="tt-stack"):
-                        s_pick = gr.Dropdown([], label="들어 볼 샘플")
-                        s_audio = gr.Audio(type="filepath", interactive=False, buttons=["download"], label="듣기")
 
         track_outputs = []
         for i, g in enumerate(rows):
             track_outputs += [g] + controls[i * 4: i * 4 + 4]
-        plan_outputs = [state, status, which, which2] + track_outputs + [plan_md, keep_box, replan_btn, preset, cut_from, no_plan, panels]
+        plan_outputs = [state, status, which] + track_outputs + [plan_md, keep_box, replan_btn, preset, cut_from, no_plan, panels]
         to_edit = lambda: gr.Tabs(selected=1)  # noqa: E731
 
         kept_fields = [start, end, fade_in, fade_out, semitones, tempo, loud, fmt, rm_clear, stems_too, midi, daw]
@@ -2301,7 +2383,7 @@ def build() -> gr.Blocks:
         span_btn.click(do_span_hint, span_on, None, show_progress="hidden",
                        js="() => { const on = document.querySelector('.tt-score [data-a=loop]')?.getAttribute('aria-pressed') === 'true'; if (on) document.querySelector('.tt-score [data-a=span]').click(); return on ? '1' : ''; }")
         whole_btn.click(lambda: (0, 0), None, [start, end], show_progress="hidden")
-        pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which, which2], show_progress="hidden")
+        pick_ask.change(do_pick_track, [state, pick_ask], [cut_from, which], show_progress="hidden")
         for c in controls:  # 볼륨을 바꾸면 위 재생기가 새 소리를 받아 온다
             c.change(None, js="() => { window.ttMix && window.ttMix(); }")
         preset.input(do_preset, [state, preset], keep_box)
@@ -2332,9 +2414,11 @@ def build() -> gr.Blocks:
         gen_btn.click(do_generate, gen_fields, [gen_audio, gen_info])
         opens(gen_auto.click(do_gen_auto, [gen_audio], [src] + plan_outputs + [tabs]), ready=True)
         idx_btn.click(do_index, [folder], idx_msg)
-        srch_btn.click(do_search, [state, folder, which2, s_start, s_end, top_n], [s_table, s_pick, s_audio])
-        rec_btn.click(do_recommend, [state, folder], [s_table, s_pick, s_audio, rec_head, state])
-        s_pick.change(_preview, s_pick, s_audio)
+        srch_btn.click(None, None, s_span, js="() => JSON.stringify({ ...(window.ttPlace && window.ttPlace()), n: Date.now() })").then(
+            do_search, [state, folder, s_span, top_n, s_role, s_kind], [s_list, found, s_head])
+        rec_btn.click(do_recommend, [state, folder, s_role, s_kind], [s_list, found, s_head, state])
+        s_hear.change(do_hear_sample, [found, s_hear], s_audio, show_progress="hidden")
+        opens(s_put.change(do_put_sample, [state, found, s_put] + controls, plan_outputs))
     return demo
 
 

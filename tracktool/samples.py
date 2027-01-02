@@ -267,6 +267,17 @@ def build_index(folder: str | os.PathLike, index_root: str | os.PathLike, embedd
     return infos, matrix
 
 
+def last_folder(index_root: str | os.PathLike) -> str:
+    """가장 최근에 색인한 샘플 폴더. 없거나 못 읽으면 빈 글."""
+    for p in sorted(Path(index_root).glob("sample_index/*/index-v2.npz"), key=lambda p: -p.stat().st_mtime):
+        try:
+            with np.load(p, allow_pickle=False) as data:
+                return str(json.loads(data["metadata"].tobytes())["folder"])
+        except (ValueError, TypeError, KeyError, OSError, EOFError, zipfile.BadZipFile):
+            continue
+    return ""
+
+
 def load_index(folder, index_root) -> tuple[list[SampleInfo], np.ndarray | None]:
     idx = index_dir(folder, index_root)
     path = idx / "index-v2.npz"

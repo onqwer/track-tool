@@ -38,6 +38,24 @@ OPEN_JS = """
 })();
 """
 
+# 찾은 샘플 목록(app._found_list): ▶는 듣기, '트랙에 넣기'는 재생 위치(반복 중이면 반복 구간의 처음)에 넣기. 몇 번째인지만 보낸다.
+FOUND_JS = """
+(() => {
+  const put = (id, v) => { const b = document.querySelector(`#${id} textarea, #${id} input`); if (!b) return; b.value = v; b.dispatchEvent(new Event("input", { bubbles: true })); };
+  let last = 0, lastBtn = null;
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.("#tt-found [data-fact]"); if (!b) return;
+    const row = b.closest(".tt-frow"), i = +row.dataset.i, n = Date.now();
+    if (b === lastBtn && n - last < 600) return;  // 두 번 눌러 두 번 들어가지 않게
+    last = n; lastBtn = b;
+    document.querySelectorAll("#tt-found .tt-frow").forEach(r => r.classList.toggle("tt-on", r === row));
+    if (b.dataset.fact === "hear") { document.querySelectorAll("audio").forEach(a => a.pause()); put("tt-smp-hear", JSON.stringify({ i, n })); return; }
+    const p = window.ttPlace && window.ttPlace(true); if (!p) return;
+    put("tt-smp-put", JSON.stringify({ i, n, dir: p.dir, at: p.loop ? p.loop[0] : p.now, bars: p.bars, speed: p.speed, key: p.key }));
+  });
+})();
+"""
+
 # 끝나면 알림: 오래 걸린 일이 끝났을 때 이 창을 보고 있지 않으면 창 제목에 적고, 켜 두었으면 브라우저 알림도 띄운다.
 # 숨은 창은 브라우저가 시계를 1분에 한 번까지 늦추므로 '완료' 글(jobs.DONE_SEC초)을 못 볼 수 있다. 그때는 끝났다고만 적는다.
 DONE_JS = """
@@ -80,7 +98,7 @@ BELL = '<button type="button" class="tt-bell" aria-pressed="false" hidden>🔔 �
 HEAD = ('<meta name="theme-color" content="#1f2937">'
         '<meta name="apple-mobile-web-app-title" content="TrackTool">'
         '<link rel="apple-touch-icon" href="/pwa_icon/192">'
-        + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS, DONE_JS]))
+        + "".join(f"<script>{x}</script>" for x in [*JS, OPEN_JS, FOUND_JS, DONE_JS]))
 
 # 640px 이하: 폰, 접은 폴드. 펼친 폴드·태블릿은 데스크톱 배치를 그대로 쓴다.
 CSS = """
@@ -225,11 +243,19 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 /* Gradio가 전체에 건 overflow: hidden은 스크롤 칸이 되어 위 막대와 고른 음 칸이 화면에 붙지 못한다. clip은 넘침만 자르고 스크롤 칸을 만들지 않는다 */
 .gradio-container { overflow: clip !important; }
 .tt-score .tt-pick { max-height: 42vh; overflow-y: auto; box-sizing: border-box; }  /* 좁은 화면에서 악보를 다 가리지 않게 */
-#tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-smp-span, #tt-smp-hear, #tt-smp-put, #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
   margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }
+.tt-found { display: flex; flex-direction: column; gap: 4px; }
+.tt-frow { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px; }
+.tt-frow:hover { background: var(--background-fill-secondary); }
+.tt-frow.tt-on { background: rgba(59, 130, 246, .22); }
+.tt-ftext { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tt-ftext b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-ftext small { color: var(--body-text-color-subdued); font-size: 13px; }
+.tt-frow button { flex: none; min-width: 44px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border-color-primary); border-radius: 8px; background: none; color: var(--body-text-color); cursor: pointer; }
 .tt-bell { min-height: 36px; padding: 0 12px; border: 1px solid var(--border-color-primary); border-radius: 8px; background: none; color: var(--body-text-color); font-size: 14px; cursor: pointer; }
 .tt-bell[aria-pressed=true] { border-color: #f97316; }
 #tt-jobs .tt-job { background: #1f2937; color: #f9fafb; font-size: 14px; line-height: 1.5; padding: 10px 16px;

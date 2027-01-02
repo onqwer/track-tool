@@ -699,6 +699,12 @@
       $('[data-a="markdel"]').hidden = mark < 0;
     };
     const beatLen = () => { const g = D.beats.slice(1).map((t, i) => t - D.beats[i]).sort((x, y) => x - y); return g[g.length >> 1] || 0.5; };
+    // 찾은 샘플을 넣을 자리(mobile.py의 FOUND_JS). fresh: 새로 생긴 트랙을 골라 펼쳐 준다
+    window.ttPlace = fresh => {
+      if (!root.isConnected) return null;
+      if (fresh) { keep(); window.ttView.fresh = [...conf.tracks]; au.pause(); }
+      return { dir: conf.dir, tracks: conf.tracks.filter(t => chosen.has(t)), loop: loop.on ? [+loop.s.toFixed(3), +loop.e.toFixed(3)] : null, now: au.currentTime, bars: loop.on ? Math.max(Math.round((loop.e - loop.s) / (beatLen() * M)), 1) : 8, speed: $("[data-loopspeed]").value, key: $("[data-loopkey]").checked };
+    };
     const parts = {
       pcut() { part("cut"); }, prepeat() { part("repeat"); }, pblank() { part("blank"); }, pcopy() { hold1(false); }, pmove() { hold1(true); }, pdrop() { held = null; range(); keep(); },
       plonger() { part("stretch", { size: loop.e - loop.s + beatLen() }); }, pshorter() { part("stretch", { size: loop.e - loop.s - beatLen() }); },
