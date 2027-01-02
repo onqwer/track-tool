@@ -855,6 +855,26 @@ def do_add_note(state, track, how):
     return _score_view(state)
 
 
+@job("섞인 소리 옮기기")
+def do_give(state, froms, to, progress=gr.Progress()):
+    """메뉴의 '섞인 소리 옮기기': froms(빈 목록이면 모든 트랙)에서 to의 소리를 찾아 옮긴다. AI에게 말로 맡기는 것과 같은 일이다."""
+    from . import tasks
+    from .mega import ModelError
+    if to not in state["stems"] or not isinstance(froms, list) or not set(froms) <= set(state["stems"]):
+        raise gr.Error("그 사이에 트랙이 바뀌었어요. 다시 골라 주세요.")
+    if pick_device("auto") == "cuda":
+        unload_model()
+    try:
+        rows = tasks.give(state["stems"], state["dir"], froms or None, to, lambda k: _short(k, _names(state)), lambda f, m: progress(f, desc=m))
+    except (ValueError, ModelError) as e:
+        gr.Warning(str(e))
+        return _score_view(state)
+    finally:
+        free_gpu()
+    gr.Info(" ".join(rows) + " 되돌리기로 되돌릴 수 있어요.", duration=15)
+    return _score_view(state)
+
+
 @job("새어 든 소리 치우기")
 def do_clean(state):
     names = clean_stems(state["stems"], state["dir"])
@@ -1133,7 +1153,7 @@ def _check_ask(op, want: dict) -> None:
 
 @awake
 def do_note_cmd(state, ask, progress=gr.Progress()):
-    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex|again, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
+    """노트 화면의 편집 명령. ask: {"op": move|erase|back|undo|redo|edit|add|clean|part|marks|beats|chord|fit|auto|tune|flex|again|give, "ids": [...], "to": 트랙, "dir": 작업 폴더, "rev": 보고 있던 판}"""
     if not state or not state.get("stems"):
         raise gr.Error("트랙을 먼저 분리하거나 불러와 주세요.")
     try:
@@ -1141,7 +1161,7 @@ def do_note_cmd(state, ask, progress=gr.Progress()):
         op, ids, to = want["op"], [int(i) for i in want.get("ids") or []], want.get("to")
         _check_ask(op, want)
         same = want["dir"] == Path(state["dir"]).name
-        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto", "tune", "flex", "again") or (op in ("move", "add", "auto") and not isinstance(to, str)):
+        if op not in ("move", "erase", "back", "undo", "redo", "edit", "add", "clean", "part", "marks", "beats", "chord", "fit", "auto", "tune", "flex", "again", "give") or (op in ("move", "add", "auto", "give") and not isinstance(to, str)):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError):
         raise gr.Error("알 수 없는 편집 명령이에요. 새로고침해 주세요.")
@@ -1161,6 +1181,9 @@ def do_note_cmd(state, ask, progress=gr.Progress()):
             if op == "again":
                 with _note_lock.long(state):
                     return _make_notes(state, progress, True)
+            if op == "give":
+                with _note_lock.long(state):
+                    return do_give(state, want["from"], to, progress)
             if op in ("tune", "flex"):
                 return (do_tune if op == "tune" else do_flex)(state, ids, want)
             if op == "fit":

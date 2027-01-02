@@ -67,6 +67,18 @@ def test_give():
         assert sum(n["t"] == "synth" for n in score.load_score(stems, d)["notes"]) == 3
 
 
+def test_give_warn():
+    """트랙의 절반 넘게 옮겨 가면 알린다. 신스를 찾을 때는 덜 찾을 수 있다고 적는다."""
+    with tempfile.TemporaryDirectory() as d:
+        stems, _ = make(d)
+        rows = tasks.give(stems, d, ["synth"], "vocals", LABEL, lambda f, m: None, "cpu", HighIsVoice())
+        assert not any("절반 넘게" in r or "가지각색" in r for r in rows), rows
+        score.undo(stems, d)
+        rows = tasks.give(stems, d, ["drums"], "synth", LABEL, lambda f, m: None, "cpu", HighIsVoice())   # 드럼 트랙을 통째로 신스로 듣는다
+        assert any("드럼 소리의 절반 넘게" in r for r in rows) and any("가지각색" in r for r in rows), rows
+        score.undo(stems, d)
+
+
 def test_give_all():
     """트랙을 말하지 않으면 모두 살피고, 섞이지 않은 트랙은 비트까지 그대로다. 찾지 못하면 아무것도 바꾸지 않는다."""
     with tempfile.TemporaryDirectory() as d:
@@ -242,6 +254,6 @@ def test_parts():
 
 
 if __name__ == "__main__":
-    for t in (test_parts, test_give, test_give_all, test_find, test_balance, test_balance_eq, test_balance_edges, test_polish, test_low):
+    for t in (test_parts, test_give, test_give_warn, test_give_all, test_find, test_balance, test_balance_eq, test_balance_edges, test_polish, test_low):
         t()
         print("통과:", t.__name__)

@@ -91,8 +91,13 @@ def give(stems: dict, folder, froms: list[str] | None, to: str, label: Callable[
         at = spans(x, sr)
         where = ", ".join(f"{clock(a)}~{clock(b)}" for a, b in at[:6]) + (f" 등 {len(at)}곳" if len(at) > 6 else "")
         lines.append(f"{label(k)}에서 {STEM_KO.get(want, want)} 소리 {sum(b - a for a, b in at):.0f}초를 찾아 {josa(label(to), '으로/로')} 옮겼어요: {where}")
+        whole = to_stereo(load_audio(stems[k])[0]).astype(np.float64)
+        if np.sum((whole - x) ** 2) < .5 * np.sum(whole ** 2):   # 모델이 그 트랙의 악기 자체를 다른 이름으로 들었을 수도 있다
+            lines.append(f"⚠️ {label(k)} 소리의 절반 넘게 옮겨 갔어요. 섞인 것이 아니라 {label(k)} 자체일 수 있으니 들어 보고, 아니면 되돌리세요.")
     n = give_sound(stems, folder, {k: x for k, (x, _) in found.items()}, to)
     lines.append(f"음표 {n}개도 함께 옮겼어요." if n else "함께 옮길 음표는 없었어요.")
+    if want == "synth":   # 안 본 곡에서도 가운데값 64%만 되찾았다. 나머지 악기는 78~99%(tests/measure_move.py)
+        lines.append("신스는 소리가 가지각색이라 섞인 것의 일부만 찾을 때가 많아요. 아직 남아 들릴 수 있어요.")
     if clean:
         lines.append(f"{', '.join(map(label, clean))}에는 섞인 것이 없었어요.")
     return lines

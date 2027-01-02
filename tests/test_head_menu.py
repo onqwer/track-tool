@@ -101,7 +101,7 @@ def test_screen():
             names = order()
             assert len(names) == 2
             got = menu(1)
-            assert on() == [names[1]] and got == ["이것만 듣기", "끄기", "복제", "위로", "아래로", "더 나누기·다시 분리…", "지우기…"], got
+            assert on() == [names[1]] and got == ["이것만 듣기", "끄기", "복제", "위로", "아래로", "더 나누기·다시 분리…", "섞인 소리 옮기기…", "지우기…"], got
             pick("이것만 듣기")
             assert pg.locator('.tt-head1 [data-k="solo"]').nth(1).get_attribute("aria-pressed") == "true" and menu(1)[0] == "'이것만' 풀기"
             pick("풀기")
@@ -136,6 +136,55 @@ def test_screen():
             assert s and len(stems()) == 2
             pg.click('[data-a="undo"]:visible')
             until(lambda: len(order()) == 3, "되돌려지지 않음")
+
+            # 섞인 소리 옮기기: 어느 트랙으로 보낼지 고르면 소리와 음표가 옮겨 가고, 되돌릴 수 있다. 위쪽 '트랙' 메뉴에서도 된다
+            from tracktool import tasks
+            from tracktool.score import load_audio
+            real, asked = tasks.find_in, []
+
+            def half(path, want, device, tick, model=None):   # 그 트랙 소리의 절반이 섞인 것이라고 하는 모델
+                asked.append(want)
+                x, sr = load_audio(path)
+                return x * .5, sr
+            tasks.find_in = half
+            loud = lambda k: float(abs(load_audio(stems()[k])[0]).sum())  # noqa: E731
+            try:
+                src, dst = "synth", "bass"
+                was = loud(src), loud(dst)
+                label = order()
+                pg.evaluate("[...document.querySelectorAll('.tt-nm[aria-checked=true]')].forEach(x => x.click())")
+                menu(label.index(next(x for x in label if x.startswith(app._short(src, {})))))
+                pick("섞인 소리 옮기기")
+                got = items()
+                assert len(got) == 2 and all("소리를" in x and "트랙으로" in x for x in got), got
+                pick(f"섞인 '{app._short(dst, {})}'")
+                until(lambda: abs(loud(src) - was[0] / 2) < was[0] * .01, "소리가 옮겨지지 않음")
+                assert loud(dst) != was[1] and asked == [dst.split("-")[0]], (asked, loud(dst), was)
+                pg.click('[data-a="undo"]:visible')
+                until(lambda: loud(src) == was[0] and loud(dst) == was[1], "옮긴 것이 되돌려지지 않음")
+                pg.evaluate("[...document.querySelectorAll('.tt-nm[aria-checked=true]')].forEach(x => x.click())")
+                pg.locator(".tt-dd summary", has_text="트랙").first.click()
+                pg.click('[data-a="give"]:visible')
+                pg.wait_for_timeout(300)
+                assert items()[0] == "모든 트랙에서 찾기" and len(items()) == 4, items()
+                pick("모든 트랙에서 찾기")
+                assert len(items()) == 3 and all("소리를" in x for x in items()), items()
+                was = {k: loud(k) for k in stems()}
+                del asked[:]
+                pick(f"섞인 '{app._short(dst, {})}'")
+                until(lambda: loud(src) < was[src] * .6, "모든 트랙에서 옮겨지지 않음")
+                pg.click('[data-a="undo"]:visible')
+                until(lambda: {k: loud(k) for k in stems()} == was, "모두에서 옮긴 것이 되돌려지지 않음")
+                # 모두 고른 채로 열어도 모든 트랙에서 찾는다
+                pg.evaluate("[...document.querySelectorAll('.tt-nm[aria-checked=true]')].forEach(x => x.click())")
+                for n in range(3):
+                    pg.locator(".tt-head1 .tt-nm").nth(n).click(modifiers=["Control"])
+                menu(0)
+                pick("섞인 소리 옮기기")
+                assert len(items()) == 3 and all("소리를" in x for x in items()), items()
+                pg.keyboard.press("Escape")
+            finally:
+                tasks.find_in = real
             assert not errors, errors
     finally:
         demo.close()

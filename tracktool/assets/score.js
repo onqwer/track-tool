@@ -955,7 +955,7 @@
         if (!conf.rev) return; if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; return act("again"); }
         b.dataset.sure = 1; b.textContent = "편집한 음표가 사라져요 — 한 번 더 누르기"; setTimeout(() => { if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "노트 새로 찾기"; } }, 6000);
       },
-      undo() { step1("undo"); }, redo() { step1("redo"); }, clean() { act("clean"); },
+      undo() { step1("undo"); }, redo() { step1("redo"); }, clean() { act("clean"); }, give(b) { const r = (b?.closest("details")?.querySelector("summary") || b || root).getBoundingClientRect(); setTimeout(() => giveMenu({ preventDefault() {}, clientX: r.left, clientY: r.bottom }), 50); },
       soft() {
         const by = {}; (picked.size > 1 ? [...picked] : D.notes.map((n, i) => i).filter(i => [...picked].some(j => D.notes[j].t === D.notes[i].t))).forEach(i => (by[D.notes[i].t] ??= []).push(i));
         const got = Object.values(by).flatMap(is => { const v = is.map(i => D.notes[i].v).sort((x, y) => x - y), mid = v[v.length >> 1]; return is.filter(i => D.notes[i].v < mid * 0.6); });
@@ -1030,8 +1030,20 @@
       const n = ids().length, many = n > 1 ? `고른 트랙 ${n}개 ` : "", on = b => b.getAttribute("aria-pressed") === "true";
       openMenu(e, [[() => x.solo.click(), on(x.solo) ? "'이것만' 풀기" : "이것만 듣기"], [() => x.mute.click(), on(x.mute) ? "다시 켜기" : "끄기"],
         ["copy", many + "복제"], ["trackup", many + "위로"], ["trackdown", many + "아래로"], ...(n > 1 ? [["merge", many + "하나로 합치기"]] : []),
-        ...(lanes[i].made ? [] : [[() => { chosen.clear(); chosen.add(t); choose(); toCut(); }, "더 나누기·다시 분리…"]]),
+        ...(lanes[i].made ? [] : [[() => { chosen.clear(); chosen.add(t); choose(); toCut(); }, "더 나누기·다시 분리…"], [() => setTimeout(() => giveMenu(at), 50), "섞인 소리 옮기기…"]]),
         [() => { const names = ids().map(j => conf.tracks[j]); setTimeout(() => openMenu(at, [[() => join("delete", names), (many || `'${lanes[i].label}' `) + "지우기 (되돌릴 수 있음)"], [() => {}, "그만두기"]]), 50); }, many + "지우기…"]]);
+    };
+    // 섞인 소리 옮기기: 어디에서(고른 트랙이 있으면 그것, 빈 목록은 모든 트랙) → 어느 트랙으로
+    const giveMenu = (at, from) => {
+      const real = conf.tracks.filter((t, j) => !lanes[j].made), name = t => lanes[conf.tracks.indexOf(t)].label;
+      if (!from && chosen.size) {
+        from = [...chosen].filter(t => real.includes(t));
+        if (!from.length) return say("새 악기 트랙은 음표로 연주하는 트랙이라 섞인 소리가 없어요. 녹음된 트랙을 골라 주세요.");
+        if (from.length === real.length) from = [];   // 모두 골랐으면 모든 트랙에서
+      }
+      if (real.length < 2) return say("녹음된 트랙이 둘 이상 있어야 해요.");
+      if (!from) return openMenu(at, [[() => setTimeout(() => giveMenu(at, []), 50), "모든 트랙에서 찾기"], ...real.map(t => [() => setTimeout(() => giveMenu(at, [t]), 50), `'${name(t)}'에서 찾기`])]);
+      openMenu(at, real.filter(t => !from.includes(t)).map(t => [() => act("give", t, { from }), `섞인 '${name(t)}' 소리를 '${name(t)}' 트랙으로`]));
     };
     const toCut = async () => {
       setSide("work");

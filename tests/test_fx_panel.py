@@ -129,7 +129,10 @@ def test_fx_panel():
             for q in range(1, 6):
                 send("touchMove", x, y + (far - y) * q / 5)
             send("touchEnd")
-            pg.wait_for_timeout(200)
+            for _ in range(25):   # PC가 바쁘면 늦게 바뀐다
+                if abs(val("high") - 12) <= 1:
+                    break
+                pg.wait_for_timeout(200)
             assert abs(val("high") - 12) <= 1, val("high")
             assert pg.evaluate("document.querySelector('.tt-adjust').scrollWidth <= document.querySelector('.tt-adjust').clientWidth")
             assert not errors, errors

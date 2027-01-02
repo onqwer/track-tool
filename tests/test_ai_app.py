@@ -118,6 +118,8 @@ def test_steps():
     assert hear("10초에서 15초까지 보컬만 무음으로", cut)["do"][0] == {"cmd": "part", "tracks": ["vocals"], "how": "silence", "from_sec": 10, "to_sec": 15, "times": 1}
     assert hear("1분 20초짜리로 편집해 줘", cut)["do"] == [{"cmd": "shorten", "seconds": 80}] and hear("보컬 트랙을 한 칸 아래로", cut)["do"][0]["how"] == "down"
     assert hear("10초부터 15초까지 보컬 빼고 내보내", cut)["action"] == "edit"
+    some = json.dumps({"action": "do", "reply": "", "do": [{"cmd": "give", "from": ["bass"], "to": "vocals"}]})
+    assert hear("보컬이 다른 트랙 여기저기 섞였어 다 찾아서 보컬로", some)["do"][0]["from"] == [] and hear("베이스에 섞인 보컬을 보컬로", some)["do"][0]["from"] == ["bass"]
     assert hear("전체 길이를 90초에 맞춰", cut)["do"][0]["seconds"] == 90
     assert [hear(m, cut)["do"][0]["name"] for m in ("여기에 2절이라고 표시해 줘", "여기 이름표로 브릿지라고 달아")] == ["2절", "브릿지"]
     vol = json.dumps({"action": "edit", "reply": "", "edit": {"tracks": {"vocals": {"gain_db": -1}}}})
