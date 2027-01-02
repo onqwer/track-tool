@@ -48,7 +48,7 @@ def test_plan_is_what_comes_out():
     assert "많아야" not in plan_of((0, 0, 0, 0, 0, 1, L, "wav", 0, True, True, True), [0, 0, True, False] * app.MAX_TRACKS)
     assert "끝이 시작보다 앞" in plan_of((9, 3, 0, 0, 0, 1, L, "wav", 0, True, True, True), [0, 0, False, False] * 3 + off)
     assert app.do_export_plan(None, *[0] * 12) == ""
-    assert app._plain("[a](b) *c* <d>_") == r"\[a\](b) \*c\* \<d\>\_" and app._plain("베이스 2 (synth)") == "베이스 2 (synth)"
+    assert app._plain("[a](b) *c* <d>_") == r"\[a\](b) \*c\* &lt;d&gt;\_" and app._plain("베이스 2 (synth)") == "베이스 2 (synth)"
 
 
 def test_export_screen():

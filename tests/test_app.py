@@ -228,7 +228,7 @@ def test_track_player():
         save_audio(np.stack([a, a]), SR, d / "stems" / f"{n}.wav", "float")
     from tracktool.player import player_html
     out = app.do_reopen(d.name)
-    assert out[3 + 2 * 5]["visible"] is True and out[3 + 3 * 5]["visible"] is False
+    assert out[2 + 2 * 5]["visible"] is True and out[2 + 3 * 5]["visible"] is False
     play = lambda n: player_html(n, d / "stems" / f"{n}.wav", d / "listen")  # noqa: E731
     boxes = {n: play(n) for n in out[0]["stems"]}
     assert 'data-from="6"' in boxes["vocals"] and "0:06부터" in boxes["vocals"], boxes["vocals"]
@@ -911,7 +911,7 @@ def test_note_edit():
     out = app.do_merge(st, json.dumps({"op": "merge", "names": ["guitar", "keys"], "dir": d.name, "rev": score_rev(d)}), *on)
     left = [k for k in st["stems"] if k in ("guitar", "keys")]
     assert len(left) == 1 and len(list((d / "stems").glob("*.wav"))) == 3 and np.abs(heard(left[0]) - both).max() < 1e-6
-    assert {n["t"] for n in S.load_score(st["stems"], d)["notes"]} == set(left) and out[4]["value"] == -3
+    assert {n["t"] for n in S.load_score(st["stems"], d)["notes"]} == set(left) and out[3]["value"] == -3
     assert S.can_undo(st["stems"], d) == "merge"
     app.do_merge(st, json.dumps({"op": "undo", "dir": d.name, "rev": score_rev(d)}), *on)
     assert raw() == first and list(st["stems"]) == order and len(S.load_score(st["stems"], d)["notes"]) == 4

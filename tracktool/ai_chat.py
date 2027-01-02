@@ -215,15 +215,19 @@ def changes(edit: dict, now: dict, labels: dict | None = None) -> list[tuple[str
     return [r for r in rows if r[1] != r[2]]
 
 
+def plain(s: str) -> str:
+    """사용자가 지은 이름을 마크다운에 글자 그대로 보이게."""
+    return re.sub(r"([\\`*_|\[\]~$#])", r"\\\1", html.escape(" ".join(s.split()), quote=False))
+
+
 def describe(action: dict, labels: dict | None = None, now: dict | None = None) -> str:
     """적용 전 대화창에 보여 줄 '바뀔 내용'. 지금 값(now)을 알면 지금과 바뀐 뒤를 나란히 보인다."""
     a = action["action"]
     if a == "edit" and now:
-        safe = lambda s: re.sub(r"([\\`*_|\[\]~$])", r"\\\1", html.escape(" ".join(s.split()), quote=False))  # noqa: E731  이름은 사용자가 짓는다
         rows = changes(action["edit"], now, labels)
         lost = action["edit"].get("ignored_tracks")
-        return ("| 바뀔 것 | 지금 | 바뀐 뒤 |\n|---|---|---|\n" + "\n".join(f"| {safe(w)} | {x} | **{y}** |" for w, x, y in rows) if rows else "") \
-            + (f"\n\n없는 트랙이라 뺐어요: {', '.join(map(safe, lost))}" if lost else "")
+        return ("| 바뀔 것 | 지금 | 바뀐 뒤 |\n|---|---|---|\n" + "\n".join(f"| {plain(w)} | {x} | **{y}** |" for w, x, y in rows) if rows else "") \
+            + (f"\n\n없는 트랙이라 뺐어요: {', '.join(map(plain, lost))}" if lost else "")
     if a == "edit":
         e = action["edit"]
         parts = []

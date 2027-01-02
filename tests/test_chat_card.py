@@ -61,7 +61,7 @@ def test_send():
     out = app.do_chat_apply(pending, [], other, None)
     assert "다른 곡" in out[0][-1]["content"] and all("value" not in u for u in out[4:4 + app.N_EDIT])
     out = app.do_chat_apply(pending, [], st, None)
-    assert "적용했어요" in out[0][-1]["content"] and out[4]["value"] == 1.0 and len(out) == 4 + app.N_EDIT + 3 + app.MAX_TRACKS * 5 + app.N_PLAN + 10 + 1
+    assert "적용했어요" in out[0][-1]["content"] and out[4]["value"] == 1.0 and len(out) == 4 + app.N_EDIT + 2 + app.MAX_TRACKS * 5 + app.N_PLAN + 10 + 1
 
 
 def test_screen():

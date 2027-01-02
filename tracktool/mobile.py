@@ -243,11 +243,15 @@ body:has(#tt-jobs .tt-job) .tt-score .tt-pick { bottom: 64px; }  /* 진행 막�
 /* Gradio가 전체에 건 overflow: hidden은 스크롤 칸이 되어 위 막대와 고른 음 칸이 화면에 붙지 못한다. clip은 넘침만 자르고 스크롤 칸을 만들지 않는다 */
 .gradio-container { overflow: clip !important; }
 .tt-score .tt-pick { max-height: 42vh; overflow-y: auto; box-sizing: border-box; }  /* 좁은 화면에서 악보를 다 가리지 않게 */
-#tt-smp-span, #tt-smp-hear, #tt-smp-put, #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
+#tt-info-ask, #tt-smp-span, #tt-smp-hear, #tt-smp-put, #tt-note-ask, #tt-merge-ask, #tt-mix-ask, #tt-mix-out, #tt-sheet-ask, #tt-sheet-out, #tt-hear-ask, #tt-hear-out, #tt-pick-ask, #tt-save-ask, #tt-save-out, #tt-midi, #tt-own, #tt-loop, #tt-loop-ask, #tt-job-pick, #tt-job-del, #tt-recent { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0 !important; overflow: hidden !important;
   opacity: 0; pointer-events: none; }
 /* 진행 막대: 어느 탭, 어느 위치에서도 보이게 화면 아래에 고정 */
 #tt-jobs { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 900; pointer-events: none;
   margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; overflow: visible !important; }
+.tt-cards2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.tt-cards2 > div { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--border-color-primary); border-radius: 10px; background: var(--background-fill-secondary); }
+.tt-cards2 b { font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+.tt-cards2 small { color: var(--body-text-color-subdued); font-size: 13px; }
 .tt-found { display: flex; flex-direction: column; gap: 4px; }
 .tt-frow { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px; }
 .tt-frow:hover { background: var(--background-fill-secondary); }
