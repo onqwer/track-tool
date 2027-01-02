@@ -14,7 +14,7 @@ import html
 import json
 import re
 
-from .ai_edit import OLLAMA_MODEL, SCHEMA as EDIT_SCHEMA, AIUnavailable, _chat, _match_track, normalize_plan
+from .ai_edit import SCHEMA as EDIT_SCHEMA, AIUnavailable, _chat, _match_track, normalize_plan, pick_model
 from .plan import MAX_AUTO
 from .separate import STEM_KO
 
@@ -41,6 +41,27 @@ SCHEMA = {
     "required": ["action", "reply"],
 }
 
+
+def schema_for(tracks: list[str], actions: list[str] = ACTIONS) -> dict:
+    """행동마다 그 행동의 값을 반드시 적게 하는 답 형식. 트랙 이름은 지금 있는 것만 쓸 수 있다.
+
+    값을 '없어도 됨'으로 두면 "3dB 올릴게요"라고 말만 하고 값 칸을 비우는 모델이 있다(2027-01-02, qwen3.5:9b로 확인)."""
+    one, props = EDIT_SCHEMA["properties"]["tracks"]["additionalProperties"], EDIT_SCHEMA["properties"]
+    song = {k: v for k, v in props.items() if k not in ("tracks", "summary")}
+    some = {"type": "object", "properties": {t: {**one, "minProperties": 1} for t in tracks}, "additionalProperties": False, "minProperties": 1}
+    # 트랙을 고치는 답(곡 전체 값도 함께 적을 수 있다)과, 곡 전체 값만 고치는 답(키·빠르기·페이드·구간. 하나는 꼭)
+    edits = [{"type": "object", "properties": {"scope": {"type": "string", "enum": ["트랙"]}, "summary": props["summary"], "tracks": some, **song}, "required": ["scope", "tracks", "summary"]},
+             *({"type": "object", "properties": {"scope": {"type": "string", "enum": ["곡"]}, "summary": props["summary"], **song}, "required": ["scope", k, "summary"]} for k in song)]
+    need = {"separate": ["keep"], "analyze": ["track", "items"], "generate": ["caption"], "open": ["job"]}
+
+    def shape(a: str) -> dict:
+        props, req = {"action": {"type": "string", "enum": [a]}, "reply": {"type": "string"}}, ["action", "reply"]
+        if a != "answer":
+            props[a] = {"anyOf": edits} if a == "edit" else {**SCHEMA["properties"][a], "required": need[a]}
+            req.append(a)
+        return {"type": "object", "properties": props, "required": req}
+    return {"anyOf": [shape(a) for a in actions if a != "edit" or tracks]}
+
 SYSTEM = """너는 음악 트랙 분리·분석·편집·생성 도구 TrackTool의 도우미다. 사용자의 한국어 지시를 JSON으로 바꾼다.
 현재 상태 읽기: open_job이 있으면 그 곡이 지금 열려 있고 이미 트랙으로 나뉘어 있다. 음원을 올리라고 하지 말고 그 곡으로 답한다. 무슨 곡이냐고 물으면 open_job에 적힌 이름을 줄이지 말고 그대로 말한다.
   tracks는 지금 있는 트랙(영문: 한글)이다. open_job이 없으면 열린 곡이 없다. new_upload는 올렸지만 아직 나누지 않은 곡이다. recent_jobs는 저장돼 있어 다시 열 수 있는 작업(최신순)이다.
@@ -48,8 +69,9 @@ action 고르기:
 - 곡/트랙의 BPM·키·길이·음량·악기·효과·음표·트랙 구성을 묻는다 → "analyze". analyze.track은 트랙 이름(영문) 또는 "원본",
   analyze.items는 물은 것만. 숫자는 네가 지어내지 말고 reply에는 "분석해 볼게요" 정도만.
 - 이미 있는 트랙의 볼륨·팬·뮤트·솔로, 자르기·페이드·피치·템포·내보내기 형식 변경 → "edit". 트랙을 "빼/없애/꺼/~만 들려" 달라는
-  말은 분리가 아니라 edit이다. edit 규칙: tracks의 키는 주어진 트랙 이름(영문),
-  gain_db는 현재값 기준 절대값(올려 N = 현재+N, 내려 N = 현재-N, 숫자 없으면 3), "빼/없애/꺼" = mute true, "~만 들려줘" = solo.
+  말은 분리가 아니라 edit이다. edit 규칙: 먼저 scope를 고른다. 트랙의 볼륨·팬·뮤트·솔로가 들어 있으면 "트랙"(곡 전체 값도 같이 적을 수 있다), 키·빠르기·페이드·자르기·형식만 바꾸면 "곡". summary에 말한 값을 모두 적고, summary에 적은 것을 그 아래 값으로 하나도 빠짐없이 옮긴다. tracks의 키는 주어진 트랙 이름(영문),
+  볼륨을 올려·키워·내려·줄여 = gain_change_db에 바꿀 양만(올려 3 = 3, 내려 3 = -3, 숫자 없으면 3, "조금"도 3). 지금 값에 더하는 계산은 하지 않는다.
+  "볼륨을 N으로 맞춰"처럼 값을 정해 말할 때만 gain_db = N. 키·반음을 올려·내려 = semitones_change에 바꿀 반음 수(올려 2 = 2, 내려 2 = -2). pan은 왼쪽 -1 ~ 가운데 0 ~ 오른쪽 1. "다시 켜" = mute false. "빼/없애/꺼" = mute true, "~만 들려줘" = solo.
   시간은 초(1분 30초 = 90, "~까지" = end_sec, "~부터" = start_sec). 저장·내보내기 형식 = format(wav, flac, mp3). 말한 값은 하나도 빠뜨리지 말고, 말하지 않은 값은 넣지 않는다.
 - 음원을 트랙으로 분리하라는 지시(분리·나누기·따로 뽑기) → "separate". keep은 따로 둘 트랙의 영문 이름이고, 넣지 않은 소리는 '나머지' 트랙 하나로 모인다. "보컬만 분리" = keep ["vocals"],
   "드럼이랑 베이스 따로" = keep ["drums","bass"], "킥이랑 스네어 따로" = keep ["kick","snare"]. 사용자가 말한 악기만 한 번씩 넣는다.
@@ -57,7 +79,7 @@ action 고르기:
   악기 이름은 이 목록에서 한글이 같은 것을 고른다: STEM_NAMES
 - 곡을 만들어 달라 → "generate". caption은 영어 또는 한국어 스타일 설명(장르·분위기·악기·보컬), "이 곡 스타일로"면 현재 곡 정보를
   참고해 caption을 쓴다. lyrics는 사용자가 준 가사만(없으면 빈 문자열), duration 초, bpm·key("A minor" 형식)는 말했거나 "이 곡처럼"일 때만.
-- 저장된 작업·아까 하던 작업을 열어/불러와 달라 → "open". open.job은 recent_jobs에서 고른 이름 그대로, 말한 것이 없으면 맨 앞의 것.
+- 저장된 작업·아까 하던 작업을 열어/불러와 달라 → "open". open.job은 recent_jobs에서 고른 이름 그대로, 작업 이름을 말하지 않았으면("최근 작업", "하던 거") 빈 문자열.
 - 그 밖의 질문(사용법, 지금 열린 곡이나 트랙이 무엇인지 등) → "answer", reply에 현재 상태를 보고 짧게 답한다.
 reply: 무엇을 할지 한국어 한두 문장. 값을 바꾸는 지시는 "적용을 누르면 반영돼요"로 끝낸다.""".replace(
     "STEM_NAMES", ", ".join(f"{k}={STEM_KO[k]}" for k in SEP_NAMES))
@@ -69,10 +91,10 @@ EXAMPLES = [
     ("목소리하고 MR로 나눠", {"action": "separate", "reply": "보컬과 나머지로 분리할게요. 적용을 누르면 반영돼요.", "separate": {"keep": ["vocals"]}}),
     ("트랙별로 쪼개 줘", {"action": "separate", "reply": "곡에 있는 악기를 찾아 분리할게요. 적용을 누르면 반영돼요.", "separate": {"keep": []}}),
     ("드럼 4dB 내리고 2분까지만 남겨", {"action": "edit", "reply": "드럼을 4dB 낮추고 2분까지 남길게요. 적용을 누르면 반영돼요.",
-                             "edit": {"tracks": {"drums": {"gain_db": -4}}, "end_sec": 120, "summary": "드럼 -4dB, 2분까지"}}),
+                             "edit": {"scope": "트랙", "summary": "드럼 -4dB, 2분까지", "tracks": {"drums": {"gain_change_db": -4}}, "end_sec": 120}}),
     ("앞에 2초 페이드인", {"action": "edit", "reply": "앞에 2초 페이드 인을 넣을게요. 적용을 누르면 반영돼요.",
-                     "edit": {"fade_in_sec": 2, "summary": "페이드 인 2초"}}),
-    ("wav로 저장해", {"action": "edit", "reply": "형식을 wav로 바꿀게요. 적용을 누르면 반영돼요.", "edit": {"format": "wav", "summary": "wav"}}),
+                     "edit": {"scope": "곡", "summary": "페이드 인 2초", "fade_in_sec": 2}}),
+    ("wav로 저장해", {"action": "edit", "reply": "형식을 wav로 바꿀게요. 적용을 누르면 반영돼요.", "edit": {"scope": "곡", "summary": "wav", "format": "wav"}}),
     ("베이스랑 건반 나눠 줘", {"action": "separate", "reply": "베이스와 건반을 분리할게요. 적용을 누르면 반영돼요.",
                        "separate": {"keep": ["bass", "keys"]}}),
     ("보컬에 리버브 걸렸어?", {"action": "analyze", "reply": "분석해 볼게요.", "analyze": {"track": "vocals", "items": ["effects"]}}),
@@ -121,14 +143,14 @@ def interpret(message: str, ctx: dict, history: list[dict] | None = None, chat_f
         if h.get("role") in ("user", "assistant") and text:
             msgs.append({"role": h["role"], "content": text[:500]})
     msgs.append({"role": "user", "content": f"현재 상태: {_context(ctx)}\n지시: {message.strip()}"})
-    ask = chat_fn or (lambda m, mdl, schema=SCHEMA: _chat(m, mdl, schema=schema))
-    text = ask(msgs, model or OLLAMA_MODEL)
+    ask = chat_fn or (lambda m, mdl, schema=schema_for(ctx.get("tracks") or []): _chat(m, mdl, schema=schema))
+    model = model or pick_model()[0]
+    text = ask(msgs, model)
     raw = _parse(text)
     if raw.get("action") == "answer" and "적용을 누르면" in str(raw.get("reply")):
         msgs += [{"role": "assistant", "content": text}, {"role": "user", "content": RETRY}]
-        do_it = {**SCHEMA, "properties": {**SCHEMA["properties"], "action": {"type": "string", "enum": ACTIONS[1:]}}}
-        raw = _parse(ask(msgs, model or OLLAMA_MODEL, *([] if chat_fn else [do_it])))
-    return normalize_action(raw, ctx.get("tracks") or [], ctx.get("recent_jobs") or [])
+        raw = _parse(ask(msgs, model, *([] if chat_fn else [schema_for(ctx.get("tracks") or [], ACTIONS[1:])])))
+    return normalize_action(raw, ctx.get("tracks") or [], ctx.get("recent_jobs") or [], ctx.get("current"))
 
 
 NO_VALUE = "바꿀 값을 찾지 못했어요. 트랙 이름과 값을 같이 말해 주세요. 예: 베이스 3dB 올려 줘"
@@ -143,13 +165,13 @@ def _match_job(said: str, jobs: list[str]) -> str | None:
     return next((j for j in jobs if flat(j) == want), None) or next((j for j in jobs if want in flat(j) or flat(j) in want), None)
 
 
-def normalize_action(raw: dict, tracks: list[str], jobs: list[str] = ()) -> dict:
+def normalize_action(raw: dict, tracks: list[str], jobs: list[str] = (), now: dict | None = None) -> dict:
     act = raw.get("action") if raw.get("action") in ACTIONS else "answer"
     out = {"action": act, "reply": str(raw.get("reply") or "").strip()[:500]}
     if act == "answer" and "적용을 누르면" in out["reply"]:  # 누를 버튼이 없는데 누르라고 하지 않게
         out["reply"] = NO_VALUE
     if act == "edit":
-        e = normalize_plan(raw.get("edit") or {}, tracks)
+        e = normalize_plan(raw.get("edit") or {}, tracks, now)
         if not e["tracks"] and not (set(e) - {"tracks", "summary", "ignored_tracks"}):
             return {"action": "answer", "reply": NO_VALUE}
         out["edit"] = e

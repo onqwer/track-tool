@@ -1,7 +1,7 @@
 @echo off
 rem Optional: local AI for prompt editing (Ollama). Nothing is sent to the internet when editing.
 cd /d "%~dp0"
-set MODEL=qwen3:4b
+set MODEL=gemma4:e4b
 if not "%TRACKTOOL_OLLAMA_MODEL%"=="" set MODEL=%TRACKTOOL_OLLAMA_MODEL%
 where ollama >nul 2>&1
 if errorlevel 1 (
@@ -11,7 +11,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Downloading model %MODEL% (about 2.5 GB, only once)...
+echo Downloading model %MODEL% (about 6.6 GB; for a smaller PC set TRACKTOOL_OLLAMA_MODEL=qwen3:4b, 2.5 GB, only once)...
 ollama pull %MODEL% || (echo [ERROR] Model download failed & pause & exit /b 1)
 echo [OK] Local AI ready. Start TrackTool with run.bat.
 pause

@@ -1,5 +1,5 @@
 """실제 로컬 AI(Ollama)에 말로 지시하고 해석과 결과를 확인한다. Ollama가 켜져 있어야 하고 test.bat에는 들어 있지 않다.
-   python tests/live_ai.py              # 해석만 (모델: TRACKTOOL_OLLAMA_MODEL, 기본 qwen3:4b)
+   python tests/live_ai.py              # 해석만 (모델: TRACKTOOL_OLLAMA_MODEL, 기본은 앱이 고르는 것)
    python tests/live_ai.py 노래.mp3     # 이어서 실제로 분리·편집·내보내기까지 하고 소리를 잰다
 """
 import os
@@ -15,7 +15,7 @@ os.environ.setdefault("TRACKTOOL_OUTPUT", tempfile.mkdtemp(prefix="tracktool_liv
 
 from tracktool import app  # noqa: E402
 from tracktool.ai_chat import interpret  # noqa: E402
-from tracktool.ai_edit import OLLAMA_MODEL, ollama_status  # noqa: E402
+from tracktool.ai_edit import ollama_status, pick_model  # noqa: E402
 from tracktool.audio_io import load_audio  # noqa: E402
 
 TRACKS = ["drums", "guitar", "bass", "vocals", "other"]
@@ -186,9 +186,10 @@ def check_song(song: str):
 
 if __name__ == "__main__":
     ok, models = ollama_status()
-    if OLLAMA_MODEL not in models:
-        sys.exit(f"Ollama가 꺼져 있거나 {OLLAMA_MODEL} 모델이 없습니다. 있는 모델: {models}")
-    print("모델:", OLLAMA_MODEL)
+    model, has = pick_model(models)
+    if not has:
+        sys.exit(f"Ollama가 꺼져 있거나 {model} 모델이 없습니다. 있는 모델: {models}")
+    print("모델:", model)
     failed = check_jobs() + check_words()
     if len(sys.argv) > 1:
         check_song(sys.argv[1])

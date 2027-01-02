@@ -13,7 +13,7 @@ from .plan import CHILDREN, PARENT
 from .separate import STEM_KO
 
 OLLAMA_URL = os.environ.get("TRACKTOOL_OLLAMA_URL", "http://127.0.0.1:11434")
-OLLAMA_MODEL = os.environ.get("TRACKTOOL_OLLAMA_MODEL", "qwen3:4b")
+MODELS = ["gemma4:e4b", "qwen3.5:9b", "qwen3:8b", "qwen3:4b"]  # 알아듣는 순서(tests/live_ai.py로 잼). 이 가운데 이 PC에 있는 첫째를 쓴다
 MAX_TOKENS = 2048  # 같은 말을 끝없이 되풀이할 때 멈추는 한도 (긴 가사도 들어가는 크기)
 FORMATS = ["wav", "wav16", "flac", "mp3"]
 
@@ -34,11 +34,11 @@ SCHEMA = {
     "properties": {
         "tracks": {"type": "object", "additionalProperties": {
             "type": "object",
-            "properties": {"gain_db": {"type": "number"}, "pan": {"type": "number"},
+            "properties": {"gain_change_db": {"type": "number"}, "gain_db": {"type": "number"}, "pan": {"type": "number"},
                            "mute": {"type": "boolean"}, "solo": {"type": "boolean"}}}},
         "start_sec": {"type": "number"}, "end_sec": {"type": "number"},
         "fade_in_sec": {"type": "number"}, "fade_out_sec": {"type": "number"},
-        "semitones": {"type": "number"}, "tempo": {"type": "number"},
+        "semitones_change": {"type": "number"}, "semitones": {"type": "number"}, "tempo": {"type": "number"},
         "normalize": {"type": "boolean"}, "format": {"type": "string", "enum": FORMATS},
         "summary": {"type": "string"},
     },
@@ -73,9 +73,19 @@ def ollama_status(timeout: float = 2.0) -> tuple[bool, list[str]]:
         return False, []
 
 
+def pick_model(installed: list[str] | None = None) -> tuple[str, bool]:
+    """(쓸 모델, 이 PC에 있는지). TRACKTOOL_OLLAMA_MODEL로 정했으면 그것, 아니면 MODELS 가운데 설치된 첫째.
+
+    이름 하나만 찾으면 더 좋은 모델이 있어도 '모델이 없다'고 하게 된다."""
+    have = ollama_status()[1] if installed is None else installed
+    want = [os.environ["TRACKTOOL_OLLAMA_MODEL"]] if os.environ.get("TRACKTOOL_OLLAMA_MODEL") else MODELS
+    found = next((h for m in want for h in (m, m + ":latest") if h in have), None)
+    return (found, True) if found else (want[0], False)
+
+
 def unload_model(model: str | None = None) -> None:
     """Ollama가 그래픽카드에 올려 둔 모델을 내린다(다음 대화 때 저절로 다시 올라감). 꺼져 있으면 아무 일도 안 한다."""
-    body = json.dumps({"model": model or OLLAMA_MODEL, "keep_alive": 0}).encode()
+    body = json.dumps({"model": model or pick_model()[0], "keep_alive": 0}).encode()
     try:
         req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=body, headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=10).close()
@@ -83,7 +93,7 @@ def unload_model(model: str | None = None) -> None:
         pass
 
 
-def _chat(messages: list[dict], model: str, timeout: float = 120, schema: dict | None = None) -> str:
+def _chat(messages: list[dict], model: str, timeout: float = 300, schema: dict | None = None) -> str:
     body = json.dumps({"model": model, "messages": messages, "stream": False, "format": schema or SCHEMA,
                        "think": False, "options": {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": 8192}}).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"})
@@ -124,8 +134,12 @@ def _num(v, lo, hi):
         return None
 
 
-def normalize_plan(raw: dict, tracks: list[str]) -> dict:
-    """AI 답을 안전한 범위로 정리하고, 모르는 트랙 이름은 버린다."""
+def normalize_plan(raw: dict, tracks: list[str], now: dict | None = None) -> dict:
+    """AI 답을 안전한 범위로 정리하고, 모르는 트랙 이름은 버린다.
+
+    '올려·내려'는 AI가 바꿀 양(gain_change_db, semitones_change)만 읽고, 지금 값(now)에 더하는 계산은 여기서 한다.
+    작은 AI에게 계산까지 맡기면 -2dB에서 3dB 올리라는 말에 +1이 아니라 +3을 답한다(2027-01-02, qwen3:8b로 확인)."""
+    now = now or {}
     out: dict = {"tracks": {}, "summary": str(raw.get("summary", "")).strip()[:200]}
     unknown = []
     for name, vals in (raw.get("tracks") or {}).items():
@@ -136,6 +150,9 @@ def normalize_plan(raw: dict, tracks: list[str]) -> dict:
         t = {}
         if "gain_db" in vals and (g := _num(vals["gain_db"], -30, 12)) is not None:
             t["gain_db"] = round(g * 2) / 2
+        if (d := _num(vals.get("gain_change_db"), -42, 42)) is not None:
+            was = ((now.get("tracks") or {}).get(real) or {}).get("gain_db") or 0
+            t["gain_db"] = round(min(12., max(-30., was + d)) * 2) / 2
         if "pan" in vals and (p := _num(vals["pan"], -1, 1)) is not None:
             t["pan"] = round(p, 2)
         for b in ("mute", "solo"):
@@ -143,11 +160,19 @@ def normalize_plan(raw: dict, tracks: list[str]) -> dict:
                 t[b] = vals[b]
         if t:
             out["tracks"].setdefault(real, {}).update(t)
+    if any(t.get("solo") for t in out["tracks"].values()):
+        # '이것만'을 켜면 다른 트랙은 어차피 안 들린다. AI가 덧붙인 끄기를 남기면 '이것만'을 풀었을 때 그 트랙이 사라져 있다
+        for name in [n for n, t in out["tracks"].items() if t.get("mute") and not t.get("solo")]:
+            del out["tracks"][name]["mute"]
+            if not out["tracks"][name] or out["tracks"][name] == {"solo": False}:
+                del out["tracks"][name]
     ranges = {"start_sec": (0, 36000), "end_sec": (0, 36000), "fade_in_sec": (0, 60), "fade_out_sec": (0, 60),
               "semitones": (-12, 12), "tempo": (0.5, 1.5)}
     for k, (lo, hi) in ranges.items():
         if k in raw and (v := _num(raw[k], lo, hi)) is not None:
             out[k] = round(v, 2) if k != "semitones" else round(v)
+    if (d := _num(raw.get("semitones_change"), -24, 24)) is not None:
+        out["semitones"] = round(min(12., max(-12., (now.get("semitones") or 0) + d)))
     if isinstance(raw.get("normalize"), bool):
         out["normalize"] = raw["normalize"]
     if raw.get("format") in FORMATS:
@@ -161,7 +186,7 @@ def interpret(prompt: str, tracks: list[str], current: dict, model: str | None =
     """지시문 → 정리된 편집 값. current: {"tracks": {이름: {...}}, "start_sec": ...} 현재 값."""
     if not prompt or not prompt.strip():
         raise ValueError("지시문을 입력해 주세요.")
-    model = model or OLLAMA_MODEL
+    model = model or pick_model()[0]
     user = (f"트랙 이름: {', '.join(tracks)}\n현재 값: {json.dumps(current, ensure_ascii=False)}\n"
             f"지시: {prompt.strip()}")
     msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]

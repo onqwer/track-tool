@@ -29,7 +29,7 @@ from .analyze import NOTES, analyze, plot_spectrogram
 from .edit import EditOptions, Session, TrackSettings, active_tracks, apply_edit, apply_track, export_all, mixdown
 from .audio_io import discard, load_audio, save_audio, tidy, to_stereo
 from .ai_chat import changes as chat_changes, describe as chat_describe, format_analysis as chat_format, interpret as chat_interpret, plain as _plain
-from .ai_edit import OLLAMA_MODEL, AIUnavailable, _match_track, ollama_status, unload_model
+from .ai_edit import AIUnavailable, _match_track, ollama_status, pick_model, unload_model
 from .dawproject import export_dawproject, fit_notes
 from .fission import has_weights
 from .fetch import NOTICE, FetchError, fetch
@@ -1632,10 +1632,10 @@ def do_ai_status():
     if not ok:
         return ("🔴 로컬 AI(Ollama)가 꺼져 있어 AI 대화는 쓸 수 없어요. 나머지 기능은 그대로 됩니다. "
                 "설치 방법은 README의 'AI 대화'를 보세요.")
-    has = any(m == OLLAMA_MODEL or m.startswith(OLLAMA_MODEL + ":") for m in models)
+    model, has = pick_model(models)
     if not has:
-        return f"🟡 Ollama는 켜져 있지만 '{OLLAMA_MODEL}' 모델이 없어요. 명령창에서 `ollama pull {OLLAMA_MODEL}` 을 실행하세요."
-    return f"🟢 로컬 AI 준비됨 ({OLLAMA_MODEL})"
+        return f"🟡 Ollama는 켜져 있지만 쓸 수 있는 모델이 없어요. 명령창에서 `ollama pull {model}` 을 실행하세요."
+    return f"🟢 로컬 AI 준비됨 ({model})"
 
 
 @awake

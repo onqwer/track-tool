@@ -18,6 +18,45 @@ def edit(**e):
     return {"action": "edit", "reply": "", "edit": {"tracks": {}, **e}}
 
 
+def test_relative():
+    """'올려·내려'는 AI가 바꿀 양만 읽고, 지금 값에 더하는 계산은 앱이 한다."""
+    from tracktool.ai_chat import normalize_action
+    now = {"tracks": {"bass": {"gain_db": -2}, "synth": {"gain_db": 11}}, "semitones": 1}
+
+    def got(e, now=now):
+        return normalize_action({"action": "edit", "reply": "", "edit": e}, ["bass", "synth"], (), now)["edit"]
+    assert got({"tracks": {"베이스": {"gain_change_db": 3}}})["tracks"] == {"bass": {"gain_db": 1.0}}
+    assert got({"tracks": {"bass": {"gain_change_db": -3}, "synth": {"gain_change_db": 6}}})["tracks"] == {"bass": {"gain_db": -5.0}, "synth": {"gain_db": 12.0}}
+    assert got({"tracks": {"bass": {"gain_db": 0}}})["tracks"] == {"bass": {"gain_db": 0.0}}  # 값을 정해 말한 것
+    assert got({"semitones_change": 2})["semitones"] == 3 and got({"semitones_change": -1})["semitones"] == 0 and got({"semitones": 5})["semitones"] == 5
+    assert got({"tracks": {"bass": {"gain_change_db": 3}}}, None)["tracks"] == {"bass": {"gain_db": 3.0}}
+
+    # '이것만'에 덧붙인 다른 트랙의 끄기는 뺀다. 함께 말한 다른 값은 남는다
+    assert got({"tracks": {"bass": {"solo": True}, "synth": {"mute": True, "solo": False}}})["tracks"] == {"bass": {"solo": True}}
+    assert got({"tracks": {"bass": {"solo": True}, "synth": {"mute": True, "pan": .5}}})["tracks"] == {"bass": {"solo": True}, "synth": {"pan": .5}}
+    assert got({"tracks": {"synth": {"mute": True}}})["tracks"] == {"synth": {"mute": True}}
+
+
+def test_pick_model():
+    """이 PC에 있는 모델 가운데 가장 나은 것을 쓴다. 이름 하나만 찾다가 '모델이 없다'고 하지 않는다."""
+    import os
+    from tracktool import ai_edit
+    best, last = ai_edit.MODELS[0], ai_edit.MODELS[-1]
+    was = os.environ.pop("TRACKTOOL_OLLAMA_MODEL", None)
+    try:
+        assert ai_edit.pick_model([last]) == (last, True) and ai_edit.pick_model([last, "다른것:1b", best]) == (best, True)
+        assert ai_edit.pick_model(["다른것:1b"]) == (best, False) and ai_edit.pick_model([]) == (best, False)
+        os.environ["TRACKTOOL_OLLAMA_MODEL"] = "내모델"
+        assert ai_edit.pick_model([best]) == ("내모델", False) and ai_edit.pick_model(["내모델:latest"]) == ("내모델:latest", True)
+    finally:
+        os.environ.pop("TRACKTOOL_OLLAMA_MODEL", None)
+        if was:
+            os.environ["TRACKTOOL_OLLAMA_MODEL"] = was
+    from tracktool.ai_edit import MODELS
+    bat = (Path(__file__).resolve().parents[1] / "install_ai.bat").read_text(encoding="utf-8")
+    assert f"set MODEL={MODELS[0]}\n" in bat.replace("\r", ""), "install_ai.bat이 받는 모델과 앱이 먼저 찾는 모델이 다름"
+
+
 def test_changes():
     now = {"tracks": {"bass": {"gain_db": -2, "pan": 0, "mute": False, "solo": False}}, "start_sec": 0, "end_sec": 0, "fade_in_sec": 0,
            "fade_out_sec": 0, "semitones": 0, "tempo": 1, "normalize": "크게 (-10)", "format": "wav"}
