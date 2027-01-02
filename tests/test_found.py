@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_top_bar as T  # noqa: E402  곡과 임시 작업 폴더를 함께 쓴다
-from test_open_screen import _port  # noqa: E402
+from test_open_screen import _port, panel  # noqa: E402
 from tracktool import samples  # noqa: E402
 from tracktool.audio_io import load_audio, save_audio  # noqa: E402
 
@@ -170,7 +170,7 @@ def test_screen():
                 return on[0], on[-1]
             # 악보에서 고른 트랙이 기준이다. 샘플 칸을 아직 열지 않았어도 된다
             pg.locator(".tt-nm").nth(1).click()
-            pg.locator("[role=tab]", has_text="샘플").click()
+            panel(pg, "샘플")
             pg.wait_for_selector("#tt-smp-search", state="visible")
             pg.wait_for_timeout(500)
             pg.click("#tt-smp-search")
@@ -199,7 +199,7 @@ def test_screen():
             assert abs(s - at) < .02 and e < at + 2.1, (s, e)
             # 루프: 반복 구간에만
             pg.evaluate("document.querySelector('.tt-top').scrollIntoView({block: 'center'})")
-            pg.click("[data-a=loop]")
+            pg.click("[data-a=loop]:visible")
             pg.wait_for_timeout(300)
             span = pg.evaluate("window.ttPlace().loop")
             assert span and span[1] > span[0]
@@ -209,7 +209,7 @@ def test_screen():
             s, e = sound("loop2")
             assert abs(s - span[0]) < .1 and abs(e - span[1]) < .6, (s, e, span)
             pg.evaluate("document.querySelector('.tt-top').scrollIntoView({block: 'center'})")
-            pg.click('[data-a="undo"]')
+            pg.click('[data-a="undo"]:visible')
             until(lambda: len(names()) == 3, "되돌려지지 않음")
             assert json.loads((next(d.rglob("score.json"))).read_text(encoding="utf-8"))["tracks"]
             # 폰 너비에서 옆으로 넘치지 않는다

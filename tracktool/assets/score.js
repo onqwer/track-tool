@@ -23,64 +23,33 @@
     47: "중간 탐 2", 48: "높은 탐", 49: "크래시", 50: "높은 탐 2", 51: "라이드", 52: "차이나", 53: "라이드 벨", 54: "탬버린", 55: "스플래시", 56: "카우벨", 57: "크래시 2" };
   const pitch = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 
+  // 단추 그림(24x24, 선). 모두 새로 그린 것이다
+  const ICONS = { play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>', pause: '<path d="M8 6v12M16 6v12" stroke-width="3.4"/>', stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1" fill="currentColor"/>', loop: '<path d="M7 7h9a4 4 0 0 1 4 4v1M17 17H8a4 4 0 0 1-4-4v-1M9.5 4 6.5 7l3 3M14.5 14l3 3-3 3"/>',
+    back: '<path d="M14.5 5.5 8 12l6.5 6.5"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', info: '<path d="M6 4v9M6 17v3M12 4v3M12 11v9M18 4v11M18 19v1M3.5 15h5M9.5 9h5M15.5 17h5"/>', undo: '<path d="M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11H9"/>', redo: '<path d="m16 5 4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h5"/>',
+    minus: '<path d="M6 12h12"/>', plus: '<path d="M6 12h12M12 6v12"/>', wide: '<path d="M4 6v12M20 6v12M7 12h10M9.5 9.5 7 12l2.5 2.5M14.5 9.5 17 12l-2.5 2.5"/>', cut: '<path d="M4 6h5v12H4M20 6h-5v12h5M12 3v18" stroke-dasharray="none"/>', beat: '<path d="M8.500 4h7L19 20H5zM12 15l5-9M7 15h10"/>',
+    work: '<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M14 5v14M16.5 9h1M16.5 12h1"/>', chat: '<path d="M4 5.5h16v10.5h-9L7 19.5V16H4z"/>', help: '<path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4M12 17.5v.5"/><circle cx="12" cy="12" r="9"/>', up: '<path d="m6 14 6-6 6 6"/>', down: '<path d="m6 10 6 6 6-6"/>', box: '<rect x="4.5" y="5.5" width="15" height="13" stroke-dasharray="3 2.5"/>',
+    pen: '<path d="m5 19 1-4L16 5l3 3L9 18z"/>', shut: '<path d="m7 7 10 10M17 7 7 17"/>', tracks: '<path d="M4 6h10M4 12h16M4 18h7" stroke-width="3.2"/>', notes: '<path d="M4 17h5M8 12h6M13 7h7" stroke-width="3.2"/>' };
+  const icon = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`;
+  // 기기별 배치: pc 마우스와 넓은 화면 / pad 아이패드 가로 / tall 폴드 펼침·아이패드 세로·좁은 창 / slim 폴드 접힘·폰
+  const flat = () => matchMedia("(pointer: coarse)").matches && innerHeight < 600 && innerWidth > innerHeight;  // 옆으로 눕힌 폰·접은 폴드: 탭을 왼쪽 세로 줄로
+  const fitOf = () => { const w = innerWidth, touch = matchMedia("(pointer: coarse)").matches; return w < 700 || flat() ? "slim" : w >= 1000 && w > innerHeight ? touch ? "pad" : "pc" : w >= 1100 && !touch ? "pc" : "tall"; };
+  const remember = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { /* 저장을 막은 브라우저 */ } return null; };
+
   // Gradio는 새 내용을 그릴 때 바깥 상자(host)를 다시 쓴다. 상자에 동작을 걸면 다시 그릴 때마다 쌓이므로 안에 새 칸을 만들어 쓴다
   async function start(host) {
     const conf = JSON.parse(host.dataset.conf), voices = Object.fromEntries(Object.entries(conf.voices).filter(([t]) => conf.tracks.includes(t)));  // 악기로 연주하는 트랙 {트랙: 악기}
     const root = document.createElement("div");
-    root.className = "tt-score"; host.replaceChildren(root);
+    root.className = "tt-score tt-daw"; root.dataset.fit = fitOf(); host.replaceChildren(root);
     root.textContent = "노트를 불러오는 중…";
     let D;
-    try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; return; }
+    try { D = await (await fetch(conf.data)).json(); } catch (e) { root.textContent = "노트를 불러오지 못했어요. 새로고침해 주세요."; root.classList.remove("tt-daw"); studio(); return; }
     if (!root.isConnected) return;  // 받는 사이에 또 새로 그렸다
-    // 위: 듣기와 재생(넘겨도 화면에 붙어 있다) / 가운데: 악보 / 아래: 음표를 고르면 나오는 편집 줄
-    root.innerHTML = `<div class="tt-top"><div class="tt-bar"><button data-a="play" class="tt-go">▶ 재생</button><button data-a="stop" title="멈추고 처음으로">■ 정지</button><button data-a="loop" aria-pressed="false" title="구간 반복 (C)">⟲ 반복</button><span class="tt-ab" role="group" aria-label="듣는 소리" hidden><button data-a="hearraw" title="분리된 원래 소리로 듣기 (A)">원본 재생</button><button data-a="hearplay" title="고른 악기로 연주한 소리로 듣기 (A)">악기 연주</button><label title="악기로 연주할 때만 쓰입니다. 원래 소리와 노트는 그대로예요">박자 <select data-grid aria-label="연주 박자"><option value="1">딱 맞춤</option><option value="0.5">반쯤 맞춤</option><option value="0">친 그대로</option></select></label></span><span class="tt-lcd" role="group" aria-label="지금 자리와 곡의 빠르기·박자·조·화음"><span class="tt-pos" title="마디 . 박"></span><span class="tt-now" title="지금 / 전체"></span><button data-a="totempo" title="빠르기 고치기"></button><button data-a="tometer" title="박자 고치기"></button><span class="tt-key" title="지금 자리의 조"></span><button data-a="tochord" title="지금 자리의 화음 고치기"></button></span>
-        <span class="tt-right"><button data-a="out" aria-label="축소" title="축소 (-)">−</button><button data-a="in" aria-label="확대" title="확대 (+)">+</button><button
-        data-a="fit" aria-label="곡 전체를 한 화면에" title="곡 전체를 한 화면에">⤢</button><button data-a="keys" aria-expanded="false" aria-label="단축키" title="단축키 보기">⌨</button></span></div>
-      <div class="tt-shorts" hidden></div>
-      <div class="tt-mix" role="status"></div></div>
-      <div class="tt-body"><div class="tt-heads" role="group" aria-label="트랙"><div class="tt-corner"><button data-a="pickall"></button><button data-a="all" hidden>모두 듣기</button></div></div>
-        <div class="tt-roll" tabindex="0" aria-label="화음과 트랙별 음표"><canvas></canvas><div class="tt-space"></div><div class="tt-ruler" title="끌어서 재생 위치 옮기기"></div><div class="tt-line" title="끌어서 재생 위치 옮기기"></div></div></div>
-      <div class="tt-adjust"><b></b><label>볼륨 <input type="range" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨"><input
-        type="number" data-k="gain" min="-30" max="12" step="0.5" aria-label="볼륨 숫자"> dB</label><label>좌우 <input type="range" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우"><input
-        type="number" data-k="pan" min="-1" max="1" step="0.05" aria-label="좌우 숫자"></label><label class="tt-voice">소리 <select data-k="voice" aria-label="소리"></select></label><span class="tt-hits" hidden title="찾은 타격만 바뀝니다. 심벌과 못 찾은 약한 타격은 원래 소리로 남습니다">타격 소리 <label>모두 <select data-hit="all"></select></label><label>킥 <select data-hit="36"></select></label><label>스네어 <select data-hit="38"></select></label><label>하이햇 <select data-hit="42"></select></label><label>탐 <select data-hit="45"></select></label></span><button data-a="own" title="한 음이나 한 번 친 소리(20초까지)를 넣어 악기나 드럼 타격으로 씁니다">내 소리 넣기</button><span class="tt-own"><label class="tt-name">이름 <input type="text" maxlength="40" data-name aria-label="트랙 이름"></label><input type="color" data-color aria-label="트랙 색" title="트랙 색"><button data-a="trackup" aria-label="트랙을 위로" title="트랙을 위로">▲</button><button data-a="trackdown" aria-label="트랙을 아래로" title="트랙을 아래로">▼</button><button data-a="copy">복제</button><button data-a="drop">트랙 지우기</button><button data-a="zero">처음 값으로</button><button data-a="merge" title="한 악기가 두 트랙으로 갈라졌을 때 하나로 더합니다">고른 트랙 합치기</button></span><small class="tt-cover"></small>
-        <details class="tt-fx"><summary></summary><div class="tt-slots" role="group" aria-label="효과"></div><div class="tt-knobs2"></div><div class="tt-bar"><b>자동화</b><button data-a="rgain" aria-pressed="false">볼륨 그리기</button><button data-a="rpan" aria-pressed="false">좌우 그리기</button><button data-a="rclear">선 지우기</button><button data-a="fxoff">효과 모두 끄기</button><small class="tt-ride"></small></div></details></div>
-      <div class="tt-tools"><button data-a="box" aria-pressed="false">⬚ 끌어서 고르기</button><button data-a="fixed">옮긴 음표 고르기</button><button
-        data-a="undo">↶ 되돌리기</button><button data-a="redo">↷ 다시 하기</button><button data-a="add" aria-pressed="false">＋ 음 넣기</button><button data-a="newtrack" title="음표를 직접 넣어 악기로 연주하는 빈 트랙">＋ 새 악기 트랙</button><span class="tt-hint"></span></div>
-      <details class="tt-more tt-sheet"><summary>오선 악보 — 고른 트랙만, 고르지 않으면 모든 트랙</summary><p class="tt-hint" role="status"></p><div></div></details>
-      <details class="tt-more tt-parts"><summary>구간 편집 — 빼기·되풀이·복사·옮기기·늘이기·루프·표시</summary>
-        <div class="tt-bar"><b>구간</b><span class="tt-range" role="status"></span></div>
-        <div class="tt-bar"><b>고칠 곳</b><select data-where aria-label="고칠 곳"><option value="all">곡 전체</option><option value="some">고른 트랙만</option></select><button data-a="pcut"></button><button data-a="prepeat">바로 뒤에 한 번 더</button><button data-a="pcopy">복사</button><button data-a="pmove">오려 두기</button><button data-a="pblank" title="이 구간 앞에 같은 길이의 빈 자리를 넣습니다">앞에 빈 자리 넣기</button><button data-a="plonger" title="고른 트랙의 이 구간을 한 박 길게. 늘어난 만큼 뒤를 덮습니다">한 박 늘이기</button><button data-a="pshorter" title="고른 트랙의 이 구간을 한 박 짧게. 줄어든 만큼 빕니다">한 박 줄이기</button></div>
-        <div class="tt-bar tt-clip" hidden><b>붙이기</b><span></span><button data-a="ppaste" class="tt-go">재생 위치에 붙이기</button><button data-a="pdrop">그만두기</button></div>
-        <div class="tt-bar"><b>루프</b><button data-a="loopadd" title="딱 한 바퀴만 잘라 낸 소리 파일(60초까지)을 곡의 박자에 맞춰 새 트랙으로 넣습니다">루프 파일 넣기</button><label>빠르기 <select data-loopspeed aria-label="루프 빠르기"><option value="auto">자동</option><option value="half">절반으로 보기</option><option value="double">두 배로 보기</option></select></label><label><input type="checkbox" data-loopkey checked> 곡의 조에 맞추기</label><small>⟲ 반복을 켰으면 그 구간에, 아니면 재생 위치의 마디부터 8마디에 넣어요.</small></div>
-        <div class="tt-bar"><b>표시</b><span class="tt-marks"></span><input type="text" data-mark maxlength="24" placeholder="이름 (예: 후렴)" aria-label="표시 이름"><button data-a="markadd">재생 위치에 표시</button><button data-a="markdel" hidden>이 표시 지우기</button><button data-a="markfind" title="화음과 쉬는 트랙이 되풀이되는 모양을 여덟 마디씩 견줍니다. 틀릴 수 있어요">비슷한 구간 찾기</button></div></details>
-      <details class="tt-more tt-beats"><summary>박자·화음 고치기</summary>
-        <div class="tt-bar"><b>빠르기</b><span class="tt-bpm"></span><button data-a="bdouble">2배로</button><button data-a="bhalf">절반으로</button><button data-a="bsteady" title="처음부터 끝까지 같은 빠르기로 만든 곡이면 박을 한 줄로 고르게 맞춥니다">고르게</button></div>
-        <div class="tt-bar"><b>마디</b><select data-meter aria-label="한 마디의 박 수"></select><button data-a="bfirst">재생 위치가 첫 박</button></div>
-        <div class="tt-bar"><b>박 자리</b><button data-a="bpull" title="재생 위치에서 가장 가까운 박 하나를 재생 위치로 옮깁니다">가까운 박을 재생 위치로</button><button data-a="bback" aria-label="모든 박을 0.01초 앞으로">모두 ◀</button><button data-a="bahead" aria-label="모든 박을 0.01초 뒤로">모두 ▶</button><button data-a="bfine" title="박마다 소리가 커지는 순간을 찾아 맞춥니다">소리에 맞추기</button><button data-a="bfound">처음 찾은 박으로</button></div>
-        <div class="tt-bar"><b>화음</b><span class="tt-chord" role="status"></span><select data-root aria-label="근음"></select><select data-shape aria-label="화음 종류"></select><button data-a="cset">바꾸기</button><button data-a="cnone">화음 없음</button></div>
-        <div class="tt-bar"><b>음</b><button data-a="cfit" title="고른 음을 그 자리 화음의 가장 가까운 음으로 옮깁니다">고른 음을 화음에 맞추기</button></div></details>
-      <details class="tt-more"><summary>더보기 — 화음·놓친 음·MIDI·구간·소리 예시</summary>
-        <div class="tt-bar"><b>음표 가져오기</b><button data-a="midi" title="MIDI 파일의 트랙마다 새 악기 트랙을 만듭니다">MIDI 불러오기</button><button data-a="again" title="지금 소리에서 음표를 처음부터 다시 찾습니다. 음표에 한 편집은 사라지고 되돌릴 수 없습니다. 소리와 새 악기 트랙은 그대로입니다">노트 새로 찾기</button></div>
-        <div class="tt-bar"><b>보기</b><button data-a="easy"></button><button data-a="maybe" aria-pressed="false">놓친 음 후보</button></div>
-        <div class="tt-bar"><b>분리 보정</b><button data-a="clean" title="쉬는 트랙에 남은 다른 악기 소리를 제 트랙으로 옮깁니다. 모두 더한 소리는 그대로입니다">새어 든 소리 치우기</button></div>
-        <div class="tt-bar"><b>내보낼 구간</b><button data-a="from">재생 위치부터</button><button data-a="to">재생 위치까지</button><button data-a="span">반복 구간</button><button data-a="whole">곡 전체</button></div>
-        <div class="tt-bar"><b>소리 뽑기 예시</b><button data-a="ex0">예시 시작</button><button data-a="want">여기까지 뽑을 소리</button><button
-          data-a="other">여기까지 다른 소리</button><span class="tt-ex" role="status"></span></div></details>
-      <div class="tt-pick" hidden><span class="tt-picked" role="status"></span><button data-a="note" title="고른 음을 다시 들어 봅니다">♪ 듣기</button><select data-hear aria-label="음표를 누를 때 들을 소리"><option value="track">누르면: 트랙 소리</option><option value="tone">누르면: 그 음만 (맑은 소리)</option><option value="off">누르면: 소리 없음</option></select><button data-a="same">같은 음 모두</button><button data-a="after" title="고른 음부터 같은 트랙의 뒤쪽 음을 모두 고릅니다">뒤의 음 모두</button><button data-a="soft" title="고른 음 가운데 가운데 세기의 6할보다 여린 음만 남깁니다. 하나만 골랐으면 그 트랙 전체에서 찾습니다">여린 음만</button><button data-a="clear">선택 풀기</button>
-        <span class="tt-act"><select aria-label="옮길 트랙"></select><button data-a="move" class="tt-go">옮기기</button><button data-a="back">원래 자리로</button><button
-        data-a="erase">소리 지우기</button></span>
-        <div class="tt-edit"><span>높이 <button data-a="down" aria-label="반음 내리기">♭ −</button><input type="text" data-val="p" aria-label="높이 값" title="음이름(C4, F#3, Bb2)이나 번호(0~127)를 적고 Enter" autocomplete="off" spellcheck="false"><button data-a="up" aria-label="반음 올리기">♯ ＋</button></span>
-        <span>위치 <button data-a="left" aria-label="앞으로 조금">◀</button><input type="text" data-val="s" aria-label="위치 값" title="" autocomplete="off" spellcheck="false"><button data-a="right" aria-label="뒤로 조금">▶</button></span>
-        <span>길이 <button data-a="shorter" aria-label="짧게">−</button><input type="text" data-val="d" aria-label="길이 값" title="" autocomplete="off" spellcheck="false"><small class="tt-unit"></small><button data-a="longer" aria-label="길게">＋</button><button data-a="legato" title="다음 음이 시작할 때까지로 길이를 맞춥니다. 빈틈은 잇고 겹침은 줄여요">다음 음까지</button></span>
-        <span>세기 <button data-a="softer" aria-label="작게">−</button><input type="text" data-val="v" aria-label="세기 값" title="6~127을 적고 Enter" autocomplete="off" spellcheck="false"><button data-a="louder" aria-label="크게">＋</button></span>
-        <span><select data-snap aria-label="맞출 박자"><option value="1">1박</option><option value="2">반 박</option><option value="4" selected>1/4박</option><option value="3">셋잇단</option><option value="2s">8분 스윙</option><option value="4s">16분 스윙</option></select><select data-pull aria-label="맞추는 세기" title="100%는 박자에 딱 맞추고, 낮출수록 연주의 느낌이 남습니다"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option><option value="0.25">25%</option></select><button data-a="snap">박자 맞추기</button></span>
-        <span class="tt-live">노래 음정 <button data-a="tfit" title="음마다 가장 가까운 반음에 맞춥니다. 떨림은 그대로 둡니다">반음에 맞추기</button><button data-a="tdown" aria-label="10센트 내리기">−10</button><button data-a="tup" aria-label="10센트 올리기">＋10</button><button data-a="tflat" title="음 안에서 높이가 흔들리는 폭을 절반으로">떨림 줄이기</button></span>
-        <span class="tt-live"><button data-a="flex" title="음을 떼어 내지 않고 앞뒤 소리를 늘이거나 줄여 박자에 맞춥니다. 노래처럼 이어지는 소리에 좋아요">늘여서 박자 맞추기</button></span></div></div>
-      <div class="tt-menu" role="menu" hidden></div>
-      <audio preload="none"></audio>`;
-    const small = root.clientWidth < 600, finger = matchMedia("(pointer: coarse)").matches, M = D.meter || 4;  // 한 마디의 박 수
+    // 메뉴 막대 / 조작 막대 / 왼쪽 트랙 설정 · 가운데 트랙과 아래 편집 칸 · 오른쪽 옆 칸 / 좁은 화면의 아래 탭. 배치는 studio.css
+    root.innerHTML = window.ttFrame;  // assets/studio_frame.html
+    root.querySelectorAll("i[data-i]").forEach(x => { x.innerHTML = icon(x.dataset.i); x.setAttribute("aria-hidden", "true"); });
+    const finger = matchMedia("(pointer: coarse)").matches, M = D.meter || 4;  // 한 마디의 박 수
     let heard = new Set(conf.tracks);
-    const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $("canvas"), g = cv.getContext("2d"), el = $("audio");
+    const $ = s => root.querySelector(s), roll = $(".tt-roll"), cv = $(".tt-roll canvas"), g0 = cv.getContext("2d"), el = $("audio");
     // 구간 반복: <audio>는 되감을 때 수십 ms가 비므로, 그 구간만 받아 샘플 단위로 되풀이한다. 나머지 코드는 어느 쪽이든 au로만 다룬다
     const loop = { on: false, s: 0, e: 0, buf: null, src: "", node: null, soon: false, t0: 0, at: 0, seq: 0 };  // soon: 막 시작하는 중
     const ctx = () => { if (!window.ttCtx) { window.ttCtx = new (window.AudioContext || window.webkitAudioContext)(); try { navigator.audioSession.type = "playback"; } catch (_) { /* 아이폰만 있는 설정 */ } } return window.ttCtx; };
@@ -111,11 +80,15 @@
       while (hi - lo < 14) { hi++; lo--; }
       const drum = conf.drums.includes(t);
       if (drum) { lo = 35; hi = 50; }  // 심벌(49)까지
-      return { t, ns: drum ? ns.filter(n => n.p >= lo && n.p <= hi) : ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: finger && root.clientWidth < 440 ? 104 : ns.length ? (small ? 72 : 92) : 64, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
+      return { t, ns: drum ? ns.filter(n => n.p >= lo && n.p <= hi) : ns, drum, made, kit, may: may.filter(n => n.p >= lo && n.p <= hi), lo, hi, h: 84, c: conf.colors[t] || COLORS[i % COLORS.length], label: conf.labels[t] || t };
     });
-    let H = HEAD;
-    const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h + (l.vel || 0); }); };  // vel: 펼친 줄 아래에 붙는 세기 막대 줄의 높이
-    lanes.forEach(l => { l.low = l.h; }); stack();
+    // 트랙 줄의 y는 마디 줄 아래부터, 아래 편집 칸의 줄 e는 ED부터 센다. 그래서 누른 자리 하나로 어느 칸의 어느 줄인지 안다
+    const ED = 1e5, $$ = q => root.querySelectorAll(q), press = (a, v) => $$(`[data-a="${a}"]`).forEach(b => b.setAttribute("aria-pressed", v));
+    const roll2 = $(".tt-edroll"), cv2 = roll2.querySelector("canvas"), g2 = cv2.getContext("2d"), keysCv = $(".tt-keys");
+    let H = HEAD, e1 = null;  // e1: 편집 칸에 편 트랙(트랙 줄과 같은 음표를 쓰고 자리와 높이만 다르다)
+    const stack = () => { H = HEAD; lanes.forEach(l => { l.y = H; H += l.h; }); }, rows = () => e1 ? [...lanes, e1] : lanes;
+    const shown = () => root.getClientRects().length > 0;  // 화면에 고정된 칸은 offsetParent가 없다
+    stack();
     const picked = new Set();
     const fixed = D.notes.filter(n => n.f).length;
     let hints = false, exFrom = null;  // 예시를 시작한 때
@@ -133,53 +106,68 @@
     const at0 = () => scrub === null ? au.currentTime : scrub;
     let px = root.clientWidth < 600 ? 50 : 70, easy = true, follow = true, boxing = false, rect = null, busy = 0;
     $(".tt-space").style.height = "0";
-    roll.style.height = H + 16 + "px";
-
     const size = () => {
       if (!$(".tt-space")) return;  // 새 노트로 바뀌어 지워진 화면
-      const w = roll.clientWidth, r = window.devicePixelRatio || 1;
-      cv.width = w * r; cv.height = H * r; cv.style.width = w + "px"; cv.style.height = H + "px";
-      $(".tt-space").style.width = Math.max(D.seconds * px, w) + "px"; $(".tt-ruler").style.width = Math.max(D.seconds * px, w) + "px";
-      g.setTransform(r, 0, 0, r, 0, 0);
+      const r = window.devicePixelRatio || 1, wide = Math.max(D.seconds * px, roll.clientWidth) + "px";
+      const fit = (c, box, q) => { const w = box.clientWidth, h = box.clientHeight; if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); } c.style.width = w + "px"; c.style.height = h + "px"; q.setTransform(r, 0, 0, r, 0, 0); };
+      fit(cv, roll, g); fit(cv2, roll2, g2);
+      Object.assign($(".tt-space").style, { width: wide, height: H + 40 + "px" }); $(".tt-ruler").style.width = wide;
+      if (e1) spread();
+      Object.assign($(".tt-edspace").style, { width: wide, height: (e1 ? e1.h + e1.vel : 0) + "px" });
       draw();
     };
     const noteBox = (l, n, x0) => {
       const u = (l.h - 22) / (l.hi - l.lo + 1);
       return [n.s * px - x0, l.y + 18 + (l.hi - n.p) * u, Math.max((n.e - n.s) * px - 1, 3), Math.max(u - 0.5, 3)];
     };
+    let g = g0;
     function draw() {
-      const w = roll.clientWidth, x0 = roll.scrollLeft, a = x0 / px, b = (x0 + w) / px;
-      if (!w) return;
-      g.fillStyle = "#111827"; g.fillRect(0, 0, w, H);
-      D.beats.forEach((t, i) => {
-        if (t < a - 1 || t > b + 1) return;
-        const x = t * px - x0, k = ((i - D.bar) % M + M) % M === 0;
-        g.fillStyle = k ? "#4b5563" : "#1f2937"; g.fillRect(x, k ? 0 : HEAD, 1, H);
-        if (k) { g.fillStyle = "#9ca3af"; g.font = "10px sans-serif"; g.fillText(Math.floor((i - D.bar) / M) + 1, x + 3, 10); }
+      const w = roll.clientWidth, h = roll.clientHeight, x0 = roll.scrollLeft, a = x0 / px, b = (x0 + w) / px, sy = roll.scrollTop;
+      if (!w || !h) return;
+      g = g0; g.fillStyle = "#1d1e21"; g.fillRect(0, 0, w, h);
+      // 트랙 영역: 마디 줄 아래를 위아래로 넘긴다
+      const top = (H0, draws) => { g.save(); g.beginPath(); g.rect(0, H0, w, h - H0); g.clip(); draws(); g.restore(); };
+      const grid = (y, tall) => D.beats.forEach((t, i) => {
+        if (t < a || t > b) return;
+        const k = ((i - D.bar) % M + M) % M === 0; if (!k && px < 24) return;
+        g.fillStyle = k ? "#3d3f45" : "#292b2f"; g.fillRect(Math.round(t * px - x0), y, 1, tall);
       });
-      (easy ? D.easy : D.chords).forEach((c, i) => {
-        if (c.e < a || c.s > b) return;
-        const x = c.s * px - x0, cw = (c.e - c.s) * px - 2;
-        g.fillStyle = chord && Math.abs(c.s - chord.s) < 0.01 ? "#f97316" : "#1e3a5f"; g.fillRect(x, 14, cw, 26);
-        g.fillStyle = "#e0f2fe"; g.font = "bold 14px sans-serif";
-        g.save(); g.beginPath(); g.rect(x, 14, cw, 26); g.clip(); g.fillText(c.n, Math.max(x, 0) + 5, 32); g.restore();
-      });
-      lanes.forEach(l => {
-        g.fillStyle = "#374151"; g.fillRect(0, l.y, w, 1); const dim = heard.has(l.t) ? 1 : 0.25;  // 지금 안 들리는 트랙은 흐리게
+      top(HEAD, () => { grid(HEAD, h); g.translate(0, -sy); lanes.forEach(l => { if (l.y + l.h > sy + HEAD - 20 && l.y < sy + h) region(l, w, x0, a, b); }); over(w, x0, Math.max(H, sy + h)); });
+      ruler(w, x0, a, b);
+      playhead(w, x0, h, true);
+      if (!e1 || !roll2.clientWidth) return;
+      // 아래 편집 칸: 시간 자리는 위와 같다
+      const h2 = roll2.clientHeight, s2 = roll2.scrollTop, vel = e1.vel; g = g2; g.fillStyle = "#232529"; g.fillRect(0, 0, w, h2);
+      g.save(); g.beginPath(); g.rect(0, 0, w, h2 - vel); g.clip(); g.translate(0, -ED - s2); lane(e1, w, x0, a, b, () => grid(ED + s2, h2)); over(w, x0, ED + e1.h, ED); g.restore();
+      if (vel) { g.save(); g.translate(0, h2 - vel - ED - e1.h); force1(e1, w, x0, a, b); g.restore(); }
+      playhead(w, x0, h2); keyboard(s2, h2);
+    }
+    const round = (x, y, w, h, r) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); };
+    // 트랙 줄: 곡 길이만 한 구간 하나. 위에 이름 띠, 안에 파형과 음표
+    function region(l, w, x0, a, b) {
+      const dim = heard.has(l.t) ? 1 : 0.35, x = Math.max(-x0, -8), r = Math.min(D.seconds * px - x0, w + 8), y = l.y + 2, t = l.h - 4;
+      g.fillStyle = chosen.has(l.t) ? "#ffffff0d" : "#00000022"; g.fillRect(0, l.y, w, l.h); g.fillStyle = "#101113"; g.fillRect(0, l.y + l.h - 1, w, 1);
+      if (r <= x) return;
+      g.save(); round(x, y, r - x, t, 5); g.clip(); g.globalAlpha = 0.26 * dim; g.fillStyle = l.c; g.fillRect(x, y, r - x, t); g.globalAlpha = (chosen.has(l.t) ? 1 : 0.6) * dim; g.fillRect(x, y, r - x, 14);
+      g.globalAlpha = dim < 1 ? .8 : 1; g.fillStyle = dim < 1 ? "#d5d8de" : "#0b0c0e"; g.font = "600 10px sans-serif"; g.fillText(l.label, Math.max(x, 0) + 7, y + 11); g.restore(); g.globalAlpha = 1;
+      lane(l, w, x0, a, b);
+      if (chosen.has(l.t)) { g.strokeStyle = "#ffffffcc"; g.lineWidth = 1; round(x + .5, y + .5, r - x - 1, t - 1, 5); g.stroke(); }
+    }
+    function lane(l, w, x0, a, b, under) {
+        const dim = heard.has(l.t) ? 1 : 0.35, open = l === e1;  // 지금 안 들리는 트랙은 흐리게
         const pk = D.peaks[l.t] || [0], step = D.seconds / pk.length, m = l.y + 9 + l.h / 2;
-        g.fillStyle = l.c; g.globalAlpha = (l.ns.length ? 0.18 : 0.6) * dim;
+        g.fillStyle = l.c; g.globalAlpha = (open ? 0.08 : l.ns.length ? 0.18 : 0.6) * dim;
         for (let i = Math.max(Math.floor(a / step), 0); i < pk.length && i * step < b; i++) {
           const v = pk[i] / 100 * (l.h - 22); g.fillRect(i * step * px - x0, m - v / 2, Math.max(step * px - 0.5, 1), Math.max(v, 0.5));
         }
-        if (l.h > l.low) {  // 펼친 줄: 검은건반 자리를 어둡게, 도(C)마다 이름
+        if (open) {  // 편집 칸: 검은건반 자리를 어둡게, 도(C)마다 줄
           const u = (l.h - 22) / (l.hi - l.lo + 1);
           for (let p = l.lo; p <= l.hi; p++) {
             const ny = l.y + 18 + (l.hi - p) * u; g.globalAlpha = 1;
-            if (l.drum) { if (HITS[p]) { g.fillStyle = "#ffffff10"; g.fillRect(0, ny, w, u); g.fillStyle = "#9ca3af"; g.font = "10px sans-serif"; g.fillText(HITS[p], 3, ny + u - 1); } continue; }
-            if (l.kit) { if (KIT[p]) { g.fillStyle = p % 2 ? "#ffffff08" : "#ffffff14"; g.fillRect(0, ny, w, u); g.fillStyle = "#9ca3af"; g.font = "9px sans-serif"; g.fillText(KIT[p], 3, ny + u - 1); } continue; }
-            if ([1, 3, 6, 8, 10].includes(p % 12)) { g.fillStyle = "#00000055"; g.fillRect(0, ny, w, u); }
-            if (p % 12 === 0) { g.fillStyle = "#4b5563"; g.fillRect(0, ny + u, w, 1); g.fillStyle = "#9ca3af"; g.font = "9px sans-serif"; g.fillText(pitch(p), 3, ny + u - 1); }
+            if (l.drum || l.kit ? p % 2 : [1, 3, 6, 8, 10].includes(p % 12)) { g.fillStyle = "#00000040"; g.fillRect(0, ny, w, u); }
+            if (p % 12 === 0 && !l.drum && !l.kit) { g.fillStyle = "#4b4e55"; g.fillRect(0, Math.round(ny + u) - 1, w, 1); }
           }
+          under();
         }
         g.globalAlpha = 0.6; g.strokeStyle = "#e5e7eb"; g.lineWidth = 1;
         if (hints) l.may.forEach(n => { if (n.e >= a && n.s <= b) g.strokeRect(...noteBox(l, n, x0)); });
@@ -196,16 +184,8 @@
           if (on) { g.strokeStyle = l.c; g.lineWidth = 2; g.strokeRect(x - 1, ny - 1, nw + 2, nh + 2); }
         });
         g.globalAlpha = 1;
-        if (l.vel) {
-          const y0 = l.y + l.h; g.fillStyle = "#0b1120"; g.fillRect(0, y0, w, l.vel); g.fillStyle = "#374151"; g.fillRect(0, y0, w, 1); g.fillRect(0, velY(l, 0.5), w, 1);
-          [false, true].forEach(on => l.ns.forEach(n => {  // 고른 음을 나중에 그려 맨 위에 둔다
-            if (n.s < a - 1 || n.s > b + 1 || picked.has(n.id) !== on) return;
-            const v = force && on ? loud(n, force.v / force.n.v) : n.v, x = n.s * px - x0, y = velY(l, v);
-            g.fillStyle = on ? "#ffffff" : l.c; g.fillRect(x, y, 2, y0 + VEL - 4 - y); g.beginPath(); g.arc(x + 1, y, 4, 0, 7); g.fill();
-          }));
-        }
         ["gain", "pan"].forEach(kind => {
-          const mine = curve && curve.l === l && kind === riding, pts = mine ? curve.pts : (auto[l.t] || {})[kind], hot = riding === kind && chosen.has(l.t);
+          const mine = curve && curve.l.t === l.t && kind === riding, pts = mine ? curve.pts : (auto[l.t] || {})[kind], hot = riding === kind && chosen.has(l.t);
           if (hot) { g.fillStyle = "#ffffff40"; g.fillRect(0, rideY(l, kind, 0), w, 1); }
           if (!pts || !pts.length) return;
           g.globalAlpha = hot ? 1 : 0.5; g.strokeStyle = kind === "gain" ? "#fde047" : "#67e8f9"; g.lineWidth = hot ? 2 : 1; g.beginPath(); g.moveTo(0, rideY(l, kind, pts[0][1]));
@@ -213,25 +193,89 @@
           if (hot) pts.forEach(([t, v]) => { g.fillStyle = g.strokeStyle; g.beginPath(); g.arc(t * px - x0, rideY(l, kind, v), 5, 0, 7); g.fill(); });
           g.globalAlpha = 1;
         });
-      });
-      const num = s => parseFloat((document.querySelector(s + " input") || {}).value) || 0, s0 = num("#tt-start"), e0 = num("#tt-end");
-      g.fillStyle = "#000000a0";  // 내보내지 않는 구간은 어둡게
-      if (s0 > a) g.fillRect(0, 0, s0 * px - x0, H);
-      if (e0 > 0 && e0 < b) g.fillRect(Math.max(e0 * px - x0, 0), 0, w, H);
-      [["want", "#22c55e55"], ["other", "#ef444455"]].forEach(([k, c]) => { g.fillStyle = c; spans(k).forEach(([s, e]) => g.fillRect(s * px - x0, 0, (e - s) * px, H)); });
-      if (exFrom !== null) { g.fillStyle = "#22c55e"; g.fillRect(exFrom * px - x0, 0, 2, H); }
+    }
+    // 세기 막대 줄: 편집 칸 맨 아래에 늘 보인다
+    function force1(l, w, x0, a, b) {
+          const y0 = l.y + l.h; g.fillStyle = "#1a1b1e"; g.fillRect(0, y0, w, l.vel); g.fillStyle = "#3d3f45"; g.fillRect(0, y0, w, 1); g.fillRect(0, velY(l, 0.5), w, 1);
+          [false, true].forEach(on => l.ns.forEach(n => {  // 고른 음을 나중에 그려 맨 위에 둔다
+            if (n.s < a - 1 || n.s > b + 1 || picked.has(n.id) !== on) return;
+            const v = force && on ? loud(n, force.v / force.n.v) : n.v, x = n.s * px - x0, y = velY(l, v);
+            g.fillStyle = on ? "#ffffff" : l.c; g.fillRect(x, y, 2, y0 + VEL - 4 - y); g.beginPath(); g.arc(x + 1, y, 4, 0, 7); g.fill();
+          }));
+    }
+    // 줄 위에 덮는 것: 내보내지 않는 구간, 예시, 끌어서 고르는 네모, 반복 구간, 표시
+    function over(w, x0, end, y = 0) {
+      const a = x0 / px, b = (x0 + w) / px, tall = end - y, num = s => parseFloat((document.querySelector(s + " input") || {}).value) || 0, s0 = num("#tt-start"), e0 = num("#tt-end");
+      g.fillStyle = "#000000a0";
+      if (s0 > a) g.fillRect(0, y, s0 * px - x0, tall);
+      if (e0 > 0 && e0 < b) g.fillRect(Math.max(e0 * px - x0, 0), y, w, tall);
+      [["want", "#22c55e55"], ["other", "#ef444455"]].forEach(([k, c]) => { g.fillStyle = c; spans(k).forEach(([s, e]) => g.fillRect(s * px - x0, y, (e - s) * px, tall)); });
+      if (exFrom !== null) { g.fillStyle = "#22c55e"; g.fillRect(exFrom * px - x0, y, 2, tall); }
+      const band = cycled(); if (band) { const p = band[0] * px - x0, q = (band[1] - band[0]) * px; g.fillStyle = "#facc1512"; g.fillRect(p, y, q, tall); g.fillStyle = "#facc1588"; g.fillRect(p, y, 1, tall); g.fillRect(p + q - 1, y, 1, tall); }
+      g.fillStyle = "#c084fc"; (D.marks || []).forEach(m => { if (m.s <= b && m.s >= a) g.fillRect(m.s * px - x0, y, 1, tall); });
       if (rect) { g.fillStyle = "#ffffff22"; g.strokeStyle = "#ffffff"; g.lineWidth = 1; const q = [rect[0] - x0, rect[1], rect[2] - rect[0], rect[3] - rect[1]]; g.fillRect(...q); g.strokeRect(...q); }
-      const band = sel ? [Math.min(...sel), Math.max(...sel)] : loop.on ? [loop.s, loop.e] : null;
-      if (band) { const p = band[0] * px - x0, q = (band[1] - band[0]) * px; g.fillStyle = "#facc1599"; g.fillRect(p, 0, q, 13); g.fillStyle = "#facc1514"; g.fillRect(p, 13, q, H); g.fillStyle = "#facc15"; g.fillRect(p, 0, 2, H); g.fillRect(p + q - 2, 0, 2, H); }
-      (D.marks || []).forEach((m, i) => {
-        if (m.s > b || m.s < a - 200 / px) return;
-        const x = m.s * px - x0; g.font = "bold 10px sans-serif"; const mw = g.measureText(m.n).width + 8;
-        g.fillStyle = "#c084fc"; g.fillRect(x, 0, 2, H); g.fillRect(x, 0, mw, 13); g.fillStyle = "#1e1b2e"; g.fillText(m.n, x + 5, 10);
+    }
+    const cycled = () => sel ? [Math.min(...sel), Math.max(...sel)] : loop.on ? [loop.s, loop.e] : null;
+    // 마디 줄: 위는 마디 번호와 반복 띠·표시, 아래는 화음
+    function ruler(w, x0, a, b) {
+      g.fillStyle = "#2a2c30"; g.fillRect(0, 0, w, HEAD); g.fillStyle = "#101113"; g.fillRect(0, HEAD - 1, w, 1);
+      const band = cycled(); if (band) { g.fillStyle = "#e3b341"; round(band[0] * px - x0, 1, Math.max((band[1] - band[0]) * px, 2), 13, 3); g.fill(); }
+      const bars = D.beats.filter((_, i) => ((i - D.bar) % M + M) % M === 0), gap = bars.length > 1 ? (bars[bars.length - 1] - bars[0]) / (bars.length - 1) * px : 99, every = [1, 2, 4, 8, 16, 32].find(k => gap * k >= 30) || 64;
+      D.beats.forEach((t, i) => {
+        if (t < a - 1 || t > b + 1 || ((i - D.bar) % M + M) % M) return;
+        const x = t * px - x0, n = Math.floor((i - D.bar) / M) + 1, on = band && t >= band[0] - .01 && t < band[1];
+        if ((n - 1) % every) return;
+        g.fillStyle = on ? "#3a2c05" : "#8b8e96"; g.fillRect(Math.round(x), 2, 1, 12); g.fillStyle = on ? "#1f1703" : "#c9ccd3"; g.font = "10px sans-serif"; g.fillText(n, x + 4, 11);
       });
-      const x = at0() * px - x0; g.fillStyle = "#f87171"; g.fillRect(x, 0, scrub === null ? 2 : 3, H);
-      g.beginPath(); g.moveTo(x - 7, 0); g.lineTo(x + 9, 0); g.lineTo(x + 1, 12); g.fill();  // 잡는 곳
+      (easy ? D.easy : D.chords).forEach(c => {
+        if (c.e < a || c.s > b) return;
+        const x = c.s * px - x0, cw = (c.e - c.s) * px - 2, hot = chord && Math.abs(c.s - chord.s) < 0.01;
+        g.fillStyle = hot ? "#f97316" : "#3b4150"; round(x, 17, cw, 24, 3); g.fill();
+        g.fillStyle = hot ? "#111317" : "#e6ebf5"; g.font = "600 13px sans-serif";
+        g.save(); g.beginPath(); g.rect(x, 17, cw, 24); g.clip(); g.fillText(c.n, Math.max(x, 0) + 6, 34); g.restore();
+      });
+      (D.marks || []).forEach(m => {
+        if (m.s > b || m.s < a - 200 / px) return;
+        const x = m.s * px - x0; g.font = "bold 10px sans-serif"; const mw = g.measureText(m.n).width + 10;
+        g.fillStyle = "#c084fc"; round(x, 1, mw, 13, 3); g.fill(); g.fillStyle = "#1e1b2e"; g.fillText(m.n, x + 5, 11);
+      });
+    }
+    function playhead(w, x0, h, grip) {
+      const x = Math.round(at0() * px - x0); g.fillStyle = "#f4f5f7"; g.fillRect(x, 0, scrub === null ? 1 : 2, h);
+      if (!grip) return;
+      g.beginPath(); g.moveTo(x - 7, 1); g.lineTo(x + 8, 1); g.lineTo(x + .5, 12); g.fill();  // 잡는 곳
       $(".tt-line").style.left = at0() * px - 11 + "px";
     }
+    // 편집 칸 왼쪽의 건반(드럼은 타격 이름). 누르면 그 높이를 들려준다
+    function keyboard(sy, h) {
+      const w = keysCv.parentElement ? keysCv.clientWidth : 0, r = window.devicePixelRatio || 1; if (!w) return;
+      if (keysCv.width !== Math.round(w * r) || keysCv.height !== Math.round(h * r)) { keysCv.width = Math.round(w * r); keysCv.height = Math.round(h * r); }
+      const q = keysCv.getContext("2d"), u = (e1.h - 22) / (e1.hi - e1.lo + 1), named = e1.drum ? HITS : e1.kit ? KIT : null, k0 = Math.max(w - 54, 0), low = h - e1.vel; q.setTransform(r, 0, 0, r, 0, 0);
+      q.fillStyle = "#232529"; q.fillRect(0, 0, w, h); q.save(); q.beginPath(); q.rect(0, 0, w, low); q.clip();
+      if (!named) { q.fillStyle = "#e9eaec"; q.fillRect(k0, 0, w - k0, low); }
+      for (let p = e1.lo; p <= e1.hi; p++) {
+        const y = 18 + (e1.hi - p) * u - sy; if (y > low || y + u < 0) continue;
+        if (named) { if (!named[p]) continue; q.fillStyle = p === ringing ? "#f97316" : "#34363b"; q.fillRect(0, y, w, u - 1); q.fillStyle = "#e6e7ea"; q.font = "11px sans-serif"; q.fillText(named[p], 8, y + u / 2 + 4); continue; }
+        const black = [1, 3, 6, 8, 10].includes(p % 12);
+        if (p === ringing) { q.fillStyle = "#f97316"; q.fillRect(k0, y, w - k0, u); }
+        if (black) { q.fillStyle = p === ringing ? "#f97316" : "#26272b"; q.fillRect(k0, y, 32, u); } else if (p % 12 === 0 || p % 12 === 5) { q.fillStyle = "#9a9da5"; q.fillRect(k0, y + u - .5, w - k0, 1); }
+        if (p % 12 === 0) { q.fillStyle = "#4b4e55"; q.font = "9px sans-serif"; q.fillText(pitch(p), w - 19, y + u - 2); }
+      }
+      q.restore();
+      if (e1.vel) { q.fillStyle = "#1a1b1e"; q.fillRect(0, low, w, e1.vel); q.fillStyle = "#3d3f45"; q.fillRect(0, low, w, 1); q.fillStyle = "#b9bcc4"; q.font = "11px sans-serif"; q.textAlign = "right"; q.fillText("세기", w - 8, low + e1.vel / 2 + 4); q.textAlign = "left"; }
+    }
+    let ringing = -1;
+    keysCv.addEventListener("pointerdown", e => {
+      if (!e1 || !e.isPrimary) return;
+      const u = (e1.h - 22) / (e1.hi - e1.lo + 1), p = e1.hi - Math.floor((e.clientY - keysCv.getBoundingClientRect().top + roll2.scrollTop - 18) / u); if (p < e1.lo || p > e1.hi || e1.drum || e1.kit) return;
+      hush(); const c = ctx(); c.resume(); const o = c.createOscillator(); o.type = "triangle"; o.frequency.value = 440 * 2 ** ((p - 69) / 12); ring(o, .5, .3); ringing = p; draw(); setTimeout(() => { ringing = -1; draw(); }, 300);
+    });
+    // 편집 칸에 보일 높이의 범위와 한 칸의 크기. 칸이 남으면 위아래로 음을 더 보인다
+    const spread = () => {
+      const l = lanes.find(l => l.t === e1.t), room = roll2.clientHeight - e1.vel - 22, named = l.drum || l.kit, u = named || finger ? 18 : 13; if (room <= 0) return;
+      let { lo, hi } = l; for (const n = Math.floor(room / u); !named && hi - lo + 1 < n && (lo > 0 || hi < 127);) { if (hi < 127) hi++; if (hi - lo + 1 < n && lo > 0) lo--; }
+      Object.assign(e1, { lo, hi, h: 22 + (hi - lo + 1) * (named ? Math.max(u, room / (hi - lo + 1)) : u) });
+    };
     const now = () => {
       const t = at0(), c = (easy ? D.easy : D.chords).find(c => c.s <= t && t < c.e);
       const i = D.beats.findLastIndex(b => b <= t + 0.03), k = (D.keys || []).find(k => k.s <= t && t < k.e), put = (s, v) => { const x = $(s); if (x.textContent !== v) x.textContent = v; };  // 재생 중 1초에 60번 오므로 바뀐 칸만 쓴다
@@ -289,7 +333,7 @@
       $(".tt-act select").hidden = $('[data-a="move"]').hidden = beat;
       if (n) showValues(n);
       $('[data-a="back"]').hidden = !ids.some(i => D.notes[i].f);
-      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 더보기의 '노트 새로 찾기'를 누르면 더 정확하게 다시 찾아요(몇 분에서 십여 분). " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
+      $(".tt-hint").textContent = ids.length ? (ids.some(i => isHit(D.notes[i]) && D.notes[i].p === 42) ? "하이햇은 겹쳐 울린 다른 소리가 조금 남을 수 있어요." : "") : (conf.ear === "edited" ? "이 노트는 예전 방식으로 찾은 것이에요. 트랙 메뉴의 '노트 새로 찾기'를 누르면 더 정확하게 다시 찾아요(몇 분에서 십여 분). " : "") + (fixed ? `틀린 자리의 음표 ${fixed}개를 제 트랙으로 옮겨 뒀어요(왼쪽 끝 색 = 원래 트랙). ` : "") + (D.notes.length ? "음표를 누르면 고를 수 있어요." : "");
       draw();
     };
     // 편집은 PC에 맡긴다. rev가 다르면(다른 기기에서 먼저 고침) PC가 거절해 엉뚱한 음표가 바뀌지 않는다
@@ -320,7 +364,7 @@
     const go = () => au.play().catch(e => { if (e.name !== "AbortError") say("재생하지 못했어요. 새로고침해 주세요."); });
     // 듣는 중에 트랙이나 볼륨을 바꾸면 새 소리가 준비될 때까지 멈췄다가 그 자리부터 이어 재생한다
     let mixing = false, hold = false;  // hold: 준비되면 이어서 재생할지
-    const face = () => { $('[data-a="play"]').textContent = !au.paused || hold ? "⏸ 일시정지" : "▶ 재생"; };
+    const face = () => { const b = $('[data-a="play"]'), on = !au.paused || hold; if (b.dataset.on === String(on)) return; b.dataset.on = on; b.innerHTML = icon(on ? "pause" : "play"); b.setAttribute("aria-label", on ? "일시정지" : "재생"); };
     const wait = () => { mixing = true; if (!au.paused) { hold = true; au.pause(); } face(); };
     const load = async url => {
       if (loop.on) {
@@ -331,12 +375,12 @@
           loop.buf = b; loop.src = url; say("");
         }
         const was = !au.paused || hold; mixing = hold = false;
-        if (was && au.paused && root.offsetParent) go();
+        if (was && au.paused && shown()) go();
         return face();
       }
       const was = !au.paused || hold; mixing = hold = false;
       if (el.getAttribute("src") !== url) { const t = el.currentTime; el.src = url; el.currentTime = t; }
-      if (was && au.paused && root.offsetParent) go();
+      if (was && au.paused && shown()) go();
       face();
     };
     const fail = s => { mixing = hold = false; face(); say(s); };
@@ -365,7 +409,7 @@
     // 바꾼 값은 PC에 바로 저장한다. 다시 열어도 그대로이고, 볼륨·좌우·악기는 음표 편집과 한 줄로 되돌린다
     const full = () => conf.tracks.every((_, i) => ["gain", "pan", "mute", "solo"].every(k => knob(k, i)));
     const values = () => Object.fromEntries(conf.tracks.map((t, i) => [t, [...setting(i), voices[t] || "", { ...fx[t] }]]));
-    const buttons = () => { $('[data-a="undo"]').hidden = !conf.undo; $('[data-a="redo"]').hidden = !conf.redo; };
+    const buttons = () => ["undo", "redo"].forEach(a => $$(`[data-a="${a}"]`).forEach(b => { b.disabled = !conf[a]; }));
     let saved = JSON.stringify(Object.fromEntries(conf.tracks.map(t => [t, conf.set[t]]))), saver = 0, queue = Promise.resolve();
     // 한 번에 하나씩 차례로 보낸다. 되돌리기를 연달아 눌러도 앞의 답을 놓치지 않는다
     const tellPC = op => { clearTimeout(saver); saver = 0; const r = queue.then(() => send(op)); queue = r.catch(() => {}); return r; };
@@ -474,12 +518,25 @@
       if (!mine()) return;
       if (page) page.destroy();
       tell("음표를 박자에 맞춰 정리한 악보예요. 누르면 그 자리로 옮겨 가고, 재생하면 따라갑니다.");
-      page = window.ttStaff.mount(box.querySelector("div"), model, { time: () => au.currentTime, seek, height: "min(70vh, 640px)" });
+      page = window.ttStaff.mount(box.querySelector("div"), model, { time: () => au.currentTime, seek, height: "100%" });
     };
-    $(".tt-sheet").addEventListener("toggle", () => { sheet(); keep(); });
+    
     // 왼쪽 트랙 칸: 이름을 누를 때마다 고르거나 푼다(여러 개 가능). 끄기·이것만 = 듣기
     const before = window.ttView && window.ttView.dir === conf.dir ? window.ttView : {};
     const chosen = new Set(before.fresh && conf.tracks.some(t => !before.fresh.includes(t)) ? conf.tracks.filter(t => !before.fresh.includes(t)) : (before.chosen || []).filter(t => conf.tracks.includes(t)));
+    // 노브: 위로 끌면 커지고 아래로 끌면 작아진다. Shift는 잘게, 두 번 누르면 처음 값. 값은 옆에 숨은 막대(input)가 가진다
+    const dials = [];
+    const dial = (n, zero) => {
+      const d = document.createElement("span"), lo = +n.min, hi = +n.max, st = +n.step; d.className = "tt-dial"; d.title = (n.title || n.getAttribute("aria-label") || "") + " — 위아래로 끌기, 두 번 눌러 처음 값"; d.setAttribute("aria-hidden", "true"); n.classList.add("tt-slim"); n.after(d);
+      const face = () => { const z = Math.min(Math.max((0 - lo) / (hi - lo), 0), 1), f = (+n.value - lo) / (hi - lo); d.style.setProperty("--a", -135 + 270 * Math.min(z, f) + "deg"); d.style.setProperty("--b", 270 * Math.abs(f - z) + "deg"); d.style.setProperty("--t", -135 + 270 * f + "deg"); };
+      const put = v => { const x = +(lo + Math.round((Math.min(Math.max(v, lo), hi) - lo) / st) * st).toFixed(4); if (x !== +n.value) { n.value = x; n.dispatchEvent(new Event("input", { bubbles: true })); } face(); };
+      let at = null;
+      d.addEventListener("pointerdown", e => { if (e.button) return; e.preventDefault(); e.stopPropagation(); at = [e.clientY, +n.value]; try { d.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } });
+      d.addEventListener("pointermove", e => { if (!at) return; at[1] = Math.min(Math.max(at[1] + (at[0] - e.clientY) / (e.shiftKey ? 1500 : 150) * (hi - lo), lo), hi); at[0] = e.clientY; put(at[1]); });
+      ["pointerup", "pointercancel"].forEach(k => d.addEventListener(k, () => { if (at) n.dispatchEvent(new Event("change", { bubbles: true })); at = null; }));
+      d.addEventListener("dblclick", e => { e.stopPropagation(); put(zero); n.dispatchEvent(new Event("change", { bubbles: true })); });
+      n.addEventListener("input", face); dials.push(face); face();
+    };
     // 효과: [이름, 처음 값, 최소, 최대, 간격, 표시, 단위]
     const FX = [["음색 (EQ)", [["cut", "저음 자르기", 0, 0, 400, 10, "Hz"], ["low", "저음", 0, -15, 15, 0.5, "dB"], ["mid", "가운데", 0, -15, 15, 0.5, "dB"], ["midf", "가운데 자리", 1000, 200, 6000, 50, "Hz"], ["high", "고음", 0, -15, 15, 0.5, "dB"]]],
       ["컴프레서", [["thr", "누를 크기", 0, -60, 0, 1, "dB"], ["ratio", "비율", 4, 1, 20, 0.5, ":1"], ["attack", "누르기", 10, 1, 100, 1, "ms"], ["release", "풀기", 120, 20, 1000, 10, "ms"], ["make", "키우기", 0, 0, 24, 0.5, "dB"]]],
@@ -495,9 +552,9 @@
     const drawEq = () => {
       const t = conf.tracks[ids()[0]], w = eq.clientWidth; if (!t || !w) return;
       const r = window.devicePixelRatio || 1, q = eq.getContext("2d"), f = fx[t]; eq.width = w * r; eq.height = EQ_H * r; q.setTransform(r, 0, 0, r, 0, 0);
-      q.fillStyle = "#111827"; q.fillRect(0, 0, w, EQ_H); q.font = "10px sans-serif";
-      [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach(v => { q.fillStyle = "#1f2937"; q.fillRect(eqX(v), 0, 1, EQ_H); q.fillStyle = "#9ca3af"; q.fillText(v < 1000 ? v : v / 1000 + "k", eqX(v) + 3, EQ_H - 4); });
-      [-12, 0, 12].forEach(d => { q.fillStyle = d ? "#1f2937" : "#4b5563"; q.fillRect(0, eqY(d), w, 1); q.fillStyle = "#9ca3af"; q.fillText((d > 0 ? "+" : "") + d, 3, eqY(d) - 3); });
+      q.fillStyle = "#17181a"; q.fillRect(0, 0, w, EQ_H); q.font = "10px sans-serif";
+      [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach(v => { q.fillStyle = "#2f3237"; q.fillRect(eqX(v), 0, 1, EQ_H); q.fillStyle = "#9ca3af"; q.fillText(v < 1000 ? v : v / 1000 + "k", eqX(v) + 3, EQ_H - 4); });
+      [-12, 0, 12].forEach(d => { q.fillStyle = d ? "#2f3237" : "#565a63"; q.fillRect(0, eqY(d), w, 1); q.fillStyle = "#9ca3af"; q.fillText((d > 0 ? "+" : "") + d, 3, eqY(d) - 3); });
       q.strokeStyle = "#f97316"; q.lineWidth = 2; q.beginPath(); for (let x = 0; x <= w; x += 2) q.lineTo(x, eqY(Math.max(Math.min(eqDb(f, eqF(x)), EQ_DB + 2), -EQ_DB - 2))); q.stroke();
       eqDots(f).forEach(([k, at, d, n]) => { const on = !!f[k]; q.beginPath(); q.arc(Math.max(eqX(at), 8), eqY(d), 7, 0, 7); q.fillStyle = on ? "#f97316" : "#374151"; q.fill(); q.strokeStyle = "#f9fafb"; q.lineWidth = 1.5; q.stroke(); q.fillStyle = "#f9fafb"; q.fillText(n, Math.max(eqX(at), 8) + 10, eqY(d) + (k === "cut" ? 18 : -8)); });
     };
@@ -514,12 +571,12 @@
     eq.addEventListener("touchstart", e => { if (e.touches.length === 1 && eqFind(e.touches[0])) e.preventDefault(); }, { passive: false });  // 점을 잡은 손가락은 화면을 넘기지 않는다
     new ResizeObserver(drawEq).observe(eq);
     FX.forEach(([name, ks], at) => {
-      const s = document.createElement("button"); s.onclick = () => { slot = at; showFx(ids()); keep(); }; $(".tt-slots").append(s);
+      const s = document.createElement("button"); s.onclick = () => { slot = at; showFx(ids()); low === "fx" ? keep() : setLow("fx"); }; $(".tt-slots").append(s);
       const box = document.createElement("div"); box.className = "tt-bar"; const b = document.createElement("b"); b.textContent = name; box.append(b);
       ks.forEach(([k, label, , lo, hi, step, unit]) => {
         const l = document.createElement("label"), r = document.createElement("input"), o = document.createElement("output"); l.append(label + " ", r, o);
         Object.assign(r, { type: "range", min: lo, max: hi, step }); r.dataset.f = k; r.dataset.u = unit; r.setAttribute("aria-label", name + " " + label);
-        r.oninput = () => setFx({ [k]: +r.value }); box.append(l);
+        r.oninput = () => setFx({ [k]: +r.value }); dial(r, plain[k]); box.append(l);
       });
       if (name.startsWith("메아리")) { const b = document.createElement("button"); b.textContent = "반 박에 맞추기"; b.onclick = () => { const g = D.beats.slice(1).map((t, i) => t - D.beats[i]).sort((x, y) => x - y)[D.beats.length >> 1]; if (g) { const r = $('[data-f="time"]'); r.value = (g / 2).toFixed(2); r.oninput(); } }; box.append(b); }
       const off = document.createElement("button"); off.textContent = "이 효과 끄기"; off.dataset.off = at; off.onclick = () => setFx(Object.fromEntries(ks.map(k => [k[0], plain[k[0]]]))); box.append(off);
@@ -528,13 +585,13 @@
     });
     const showFx = on => {
       const t = conf.tracks[on[0]]; if (t === undefined) return;
-      root.querySelectorAll("[data-f]").forEach(r => { const v = fx[t][r.dataset.f] ?? plain[r.dataset.f]; r.value = v; r.nextSibling.textContent = " " + (r.dataset.f === "thr" && !v || r.dataset.f === "cut" && !v ? "꺼짐" : v + r.dataset.u); });
+      root.querySelectorAll("[data-f]").forEach(r => { const v = fx[t][r.dataset.f] ?? plain[r.dataset.f]; r.value = v; r.parentElement.querySelector("output").textContent = " " + (r.dataset.f === "thr" && !v || r.dataset.f === "cut" && !v ? "꺼짐" : v + r.dataset.u); });
       const used = FX.filter(([, ks]) => lit(t, ks)).map(([n]) => n.split(" ")[0]);
       FX.forEach(([name, ks], i) => {
         const b = $(".tt-slots").children[i], mine = lit(t, ks); b.textContent = (mine ? "● " : "○ ") + name; b.setAttribute("aria-pressed", i === slot); b.classList.toggle("tt-lit", mine);
         b.title = mine ? "켜져 있어요. 누르면 손잡이가 나와요" : "누르면 손잡이가 나와요"; const box = root.querySelectorAll(".tt-knobs2 > .tt-bar")[i]; box.hidden = i !== slot; box.querySelector("[data-off]").disabled = !Object.keys(fx[t]).some(k => ks.some(x => x[0] === k));
       });
-      eq.hidden = slot !== 0; drawEq();
+      eq.hidden = slot !== 0; drawEq(); dials.forEach(f => f());
       $(".tt-fx summary").textContent = "효과·자동화" + (used.length ? " — " + used.join(", ") + " 켜짐" : "") + (auto[t] ? " · 자동화 있음" : "");
       ["rgain", "rpan"].forEach(a => { $(`[data-a="${a}"]`).setAttribute("aria-pressed", riding === a.slice(1)); $(`[data-a="${a}"]`).disabled = on.length !== 1 || !conf.rev; });
       $('[data-a="rclear"]').hidden = !(riding && (auto[t] || {})[riding]);
@@ -545,14 +602,21 @@
     const ids = () => conf.tracks.map((t, i) => i).filter(i => chosen.has(conf.tracks[i]));
     const heads = lanes.map((l, i) => {
       const h = document.createElement("div"); h.className = "tt-head1"; h.style.cssText = `height:${l.h}px;--c:${l.c}`;
-      h.innerHTML = '<button class="tt-nm" role="checkbox"></button><div><button data-k="mute">끄기</button><button data-k="solo">이것만</button></div><i class="tt-by" hidden></i><i class="tt-top1" title="가장 큰 순간의 크기(dB). 0을 넘으면 넘칩니다"></i>';
+      h.innerHTML = '<button class="tt-nm" role="checkbox"></button><div><button data-k="mute" title="끄기">M</button><button data-k="solo" title="이것만 듣기">S</button></div><span class="tt-hv"><input type="range" data-hk="gain" min="-30" max="12" step="0.5" title="볼륨"><input type="range" data-hk="pan" min="-1" max="1" step="0.05" title="좌우"></span><i class="tt-by" hidden></i><i class="tt-top1" title="가장 큰 순간의 크기(dB). 0을 넘으면 넘칩니다"></i>';
       const [nm, mute, solo] = h.querySelectorAll("button");
       nm.textContent = l.label; nm.title = (conf.titles || {})[l.t] || l.label;
-      const toggle = () => { chosen.has(l.t) ? chosen.delete(l.t) : chosen.add(l.t); choose(); };
-      nm.onclick = toggle;
-      [mute, solo].forEach(b => { b.setAttribute("aria-label", l.label + " " + b.textContent); b.onclick = () => { knob(b.dataset.k, i)?.click(); setTimeout(refresh); }; });
+      // 마우스는 누른 트랙만 고르고(Ctrl·Shift와 함께면 더하기), 손가락은 누를 때마다 더하거나 뺀다
+      nm.onclick = e => {
+        const many = e.pointerType !== "mouse" || e.ctrlKey || e.metaKey || e.shiftKey, was = chosen.has(l.t), only = was && chosen.size === 1;
+        if (!many) chosen.clear();
+        if (many ? was : only) chosen.delete(l.t); else chosen.add(l.t); choose();
+      };
+      h.ondblclick = e => { if (!e.target.closest("button[data-k], input")) { chosen.clear(); chosen.add(l.t); choose(); setLow("notes"); } };
+      const hv = Object.fromEntries([...h.querySelectorAll("[data-hk]")].map(n => { const k = n.dataset.hk; n.setAttribute("aria-label", l.label + (k === "gain" ? " 볼륨" : " 좌우")); n.oninput = () => { const x = knob(k, i); if (x) { type(x, n.value); refresh(); } }; return [k, n]; }));
+      dial(hv.pan, 0); hv.gain.ondblclick = () => { hv.gain.value = 0; hv.gain.oninput(); };
+      [mute, solo].forEach(b => { b.setAttribute("aria-label", l.label + (b === mute ? " 끄기" : " 이것만")); b.onclick = () => { knob(b.dataset.k, i)?.click(); setTimeout(refresh); }; });
       $(".tt-heads").append(h);
-      return { h, nm, mute, solo, voice: h.querySelector(".tt-by"), top: h.querySelector(".tt-top1") };
+      return { h, nm, mute, solo, hv, voice: h.querySelector(".tt-by"), top: h.querySelector(".tt-top1") };
     });
     $(".tt-corner").style.height = HEAD + "px";
     const inputs = k => root.querySelectorAll(`.tt-adjust input[data-k="${k}"]`);
@@ -562,17 +626,18 @@
         const v = setting(i), sel = chosen.has(conf.tracks[i]);
         x.h.classList.toggle("tt-on", sel); x.h.classList.toggle("tt-off", !heard.has(conf.tracks[i]));
         x.nm.setAttribute("aria-checked", sel);
-        x.mute.setAttribute("aria-pressed", v[2]); x.solo.setAttribute("aria-pressed", v[3]);
+        x.mute.setAttribute("aria-pressed", v[2]); x.solo.setAttribute("aria-pressed", v[3]); x.hv.gain.value = v[0]; x.hv.pan.value = v[1];
       });
       $('[data-a="all"]').hidden = !soloed; $('[data-a="pickall"]').textContent = on.length === lanes.length ? "모두 풀기" : "모두 고르기";
       const name = i => (conf.titles || {})[conf.tracks[i]] || lanes[i].label;
-      $(".tt-adjust b").textContent = !on.length ? "왼쪽에서 조정할 트랙을 고르세요 (여러 개 가능)" : on.length === 1 ? name(on[0]) : `${on.map(i => lanes[i].label).join(", ")} — ${on.length}개 함께`;
-      root.querySelectorAll(".tt-adjust label, .tt-adjust button, .tt-own, .tt-fx").forEach(e => { e.hidden = !on.length; }); showFx(on); $('[data-a="merge"]').hidden = on.length < 2;
+      $(".tt-adjust b").textContent = !on.length ? "트랙을 고르면 여기서 소리를 조정해요" : on.length === 1 ? name(on[0]) : `${on.map(i => lanes[i].label).join(", ")} — ${on.length}개 함께`;
+      root.classList.toggle("tt-none", !on.length); showFx(on); $(".tt-lowname").textContent = !on.length ? "" : on.length === 1 ? name(on[0]) : on.length + "개 트랙";
+      ["copy", "trackup", "trackdown", "zero", "drop"].forEach(a => $$(`[data-a="${a}"]`).forEach(b => { b.disabled = !on.length; })); $('[data-a="merge"]').disabled = on.length < 2;
       const can = on.filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum), sel = $('[data-k="voice"]');
       $(".tt-voice").hidden = !can.length;
       if (can.length) sel.value = can.every(i => (voices[conf.tracks[i]] || "") === (voices[conf.tracks[can[0]]] || "")) ? voices[conf.tracks[can[0]]] || "" : "";
       const beat = on.filter(i => lanes[i].drum && lanes[i].ns.length), kinds = new Set(beat.flatMap(i => lanes[i].ns.filter(n => n.p !== 49).map(n => String(n.p))));  // 심벌은 소리를 바꾸지 않는다
-      $(".tt-hits").hidden = !beat.length; $('[data-a="own"]').hidden = !can.length && !beat.length;
+      $(".tt-hits").hidden = !beat.length; $$('[data-a="own"]').forEach(b => { b.disabled = !can.length && !beat.length; });
       root.querySelectorAll("[data-hit]").forEach(s => {
         const k = s.dataset.hit, got = [...new Set(beat.flatMap(i => { const h = hitsOf(conf.tracks[i]); return (k === "all" ? [...kinds] : [k]).filter(q => lanes[i].ns.some(n => String(n.p) === q)).map(q => h[q] || ""); }))];
         s.parentElement.hidden = k !== "all" && !kinds.has(k); s.options[1].hidden = got.length < 2; s.value = got.length > 1 ? "?" : got[0] || "";
@@ -585,6 +650,7 @@
       $(".tt-cover").textContent = made.length ? made.map(i => `${lanes[i].label}: 소리 나는 시간의 ${cover[i]}%에 음표가 있어요`).join(" · ") + ". 악기는 음표만 연주하고 원래 소리는 섞지 않아요. 음표가 없는 시간은 조용해요."
         : on.length && !can.length && !on.some(i => lanes[i].drum) ? "음표가 없는 트랙이라 악기로 바꿀 수 없어요." : "";
       if (on.length) Object.keys(at).forEach(k => inputs(k).forEach(n => { if (n !== document.activeElement || n.type === "range") n.value = setting(on[0])[at[k]]; }));
+      dials.forEach(f => f());
     };
     const choice = (box, v, n) => { const o = document.createElement("option"); o.value = v; o.textContent = n; box.append(o); };
     const hitsOf = t => (voices[t] || "").startsWith("hits:") ? Object.fromEntries(voices[t].slice(5).split(",").map(x => x.split("="))) : {};
@@ -609,17 +675,21 @@
     $('[data-k="voice"]').onchange = e => {
       if (e.target.value) raw = false;  // 방금 고른 악기를 바로 들려준다
       const kit = e.target.value.startsWith("kit"), mine = ids().filter(i => (lanes[i].ns.length || lanes[i].made) && !lanes[i].drum && (lanes[i].made ? e.target.value : !kit));
-      mine.filter(i => lanes[i].made && lanes[i].kit !== kit).forEach(i => { const l = lanes[i]; l.kit = kit; if (kit) { l.lo = Math.min(l.lo, 35); l.hi = Math.max(l.hi, 57); } }); unfold(); draw();
+      mine.filter(i => lanes[i].made && lanes[i].kit !== kit).forEach(i => { const l = lanes[i]; l.kit = kit; if (kit) { l.lo = Math.min(l.lo, 35); l.hi = Math.max(l.hi, 57); } }); unfold();
       mine.forEach(i => { if (e.target.value) voices[conf.tracks[i]] = e.target.value; else delete voices[conf.tracks[i]]; });
       refresh();
     };
-    // 트랙 하나만 고르면 그 줄을 크게 펼쳐 건반 한 칸씩 고칠 수 있게 한다
+    // 트랙 하나만 고르면 아래 편집 칸에 그 트랙을 편다
     const unfold = () => {
-      const on = ids(), one = on.length === 1 && (lanes[on[0]].ns.length || lanes[on[0]].made) ? on[0] : -1;
-      let same = true;
-      lanes.forEach((l, i) => { const h = i === one ? Math.max(l.low, 22 + (l.hi - l.lo + 1) * (l.drum ? 14 : small ? 9 : 10)) : l.low; const vel = i === one && l.ns.length ? VEL : 0; if (h !== l.h || vel !== (l.vel || 0)) same = false; l.h = h; l.vel = vel; heads[i].h.style.height = h + vel + "px"; heads[i].h.classList.toggle("tt-vel", !!vel); });
-      if (same) return;
-      stack(); roll.style.height = H + 16 + "px"; size();
+      const on = ids(), one = on.length === 1 && (lanes[on[0]].ns.length || lanes[on[0]].made) ? lanes[on[0]] : null, was = e1 && e1.t;
+      e1 = low === "notes" && one ? Object.assign(Object.create(one), { y: ED, h: 200, vel: one.ns.length ? VEL : 0 }) : null;
+      $(".tt-edsay").textContent = e1 ? "" : on.length > 1 ? "트랙을 하나만 고르면 음표를 여기서 크게 고칠 수 있어요." : on.length ? "이 트랙에는 음표가 없어요." : "트랙을 고르면 음표가 여기에 크게 나와요.";
+      root.classList.toggle("tt-edon", !!e1); root.classList.toggle("tt-none", !on.length); size();
+      if (e1 && e1.t !== was) {  // 지금 자리에서 가까운 음표가 가운데 오게
+        const t = at0(), near = [...e1.ns].sort((a, b) => Math.abs(a.s - t) - Math.abs(b.s - t)).slice(0, 24).map(n => n.p).sort((a, b) => a - b), mid = near.length ? near[near.length >> 1] : 60, u = (e1.h - 22) / (e1.hi - e1.lo + 1);
+        roll2.scrollTop = 18 + (e1.hi - mid + .5) * u - (roll2.clientHeight - e1.vel) / 2;
+      }
+      roll2.scrollLeft = roll.scrollLeft;
     };
     const choose = () => {
       if ($(".tt-sheet").open) sheet();
@@ -635,6 +705,7 @@
       on.forEach((i, n) => { const x = knob(k, i); if (x) type(x, String(Math.round(Math.min(Math.max(base[n][j] + d, lo), hi) * 100) / 100)); });
       refresh();
     };
+    dial($('.tt-adjust input[type=range][data-k="pan"]'), 0);
     root.querySelectorAll(".tt-adjust input[data-k]").forEach(n => {
       n.addEventListener("input", () => n.value !== "" && adjust(n.dataset.k, +n.value));
       n.addEventListener("change", () => { base = null; });
@@ -645,7 +716,7 @@
     $('[data-a="fixed"]').hidden = !fixed; buttons();
     let frame = 0;
     const run = () => {
-      if (!root.isConnected || loop.node && !root.offsetParent) { au.pause(); frame = 0; return; }
+      if (!root.isConnected || loop.node && !shown()) { au.pause(); frame = 0; return; }
       const x = au.currentTime * px, w = roll.clientWidth;
       if (scrub !== null) { draw(); now(); frame = au.paused ? 0 : requestAnimationFrame(run); return; }
       const seen = x >= roll.scrollLeft && x <= roll.scrollLeft + w * 0.8;
@@ -658,14 +729,14 @@
       if (on && e - s < 0.2) { s = Math.max(Math.min(s, D.seconds - 0.2), 0); e = Math.min(s + 0.2, D.seconds); }  // 0초짜리 구간은 되풀이할 수 없다
       const t = au.currentTime, was = !au.paused || hold; au.pause();
       Object.assign(loop, { on, s, e, buf: null, src: "", at: t >= s && t < e ? t : s }); if (on) ctx().resume(); else el.currentTime = t;
-      hold = was; $('[data-a="loop"]').setAttribute("aria-pressed", on); refresh(); draw(); now(); keep(); range();
+      hold = was; press("loop", on); refresh(); draw(); now(); keep(); range();
     };
     const near = t => D.beats.length > 1 ? D.beats.reduce((a, b) => Math.abs(b - t) < Math.abs(a - t) ? b : a) : t;
     const pickSpan = (a, b) => { let s = near(Math.min(a, b)), e = near(Math.max(a, b)); if (e - s < 0.2) { s = Math.min(a, b); e = Math.max(a, b); } if (e - s >= 0.2) cycle(true, s, Math.min(e, D.seconds)); else draw(); };
     el.onplay = began;
     el.onended = () => does.stop();
     // 다른 탭으로 가거나 다른 곡을 열면 멈춘다(그 화면에는 멈출 단추가 없다). 폰 화면을 끈 것은 해당하지 않는다
-    el.ontimeupdate = () => { if (!root.isConnected || !root.offsetParent) el.pause(); };
+    el.ontimeupdate = () => { if (!root.isConnected || !shown()) el.pause(); };
     el.onpause = face;
     const zoom = (k, at = roll.clientWidth / 2) => {  // at: 그대로 둘 화면 위치
       const t = (roll.scrollLeft + at) / px;
@@ -688,7 +759,7 @@
     const part = (kind, more = {}) => {
       if (Date.now() - busy < 1500) return;
       const how = { kind, s: loop.s, e: loop.e, tracks: where() ? ids().map(i => conf.tracks[i]) : null, ...more };
-      if (loop.on && !how.tracks && kind !== "repeat") { const t = au.currentTime; au.pause(); loop.on = false; el.currentTime = t; $('[data-a="loop"]').setAttribute("aria-pressed", false); }  // 길이가 바뀌면 반복 구간은 다른 자리를 가리킨다
+      if (loop.on && !how.tracks && kind !== "repeat") { const t = au.currentTime; au.pause(); loop.on = false; el.currentTime = t; press("loop", false); }  // 길이가 바뀌면 반복 구간은 다른 자리를 가리킨다
       lost = held; held = null; act("part", null, how);  // 거절되면 복사해 둔 것을 되살린다
     };
     const hold1 = move => { held = { s: loop.s, e: loop.e, move, tracks: where() ? ids().map(i => conf.tracks[i]) : null }; cycle(false); range(); $(".tt-hint").textContent = "붙일 자리를 누른 뒤 '재생 위치에 붙이기'를 누르세요."; };
@@ -742,11 +813,60 @@
     const chordAt = t => { const c = D.chords.find(c => c.s <= t && t < c.e); chord = c && chord && c.s === chord.s ? null : c || null; showChord(); draw(); };
     const putChord = name => { const c = chord || (loop.on ? loop : null); if (c) act("chord", null, { s: c.s, e: c.e, name }); };
     // 위 막대의 칸을 누르면 그것을 고치는 곳을 편다
-    const toFix = s => { const d = $(".tt-beats"); d.open = true; keep(); const x = $(s); x.closest(".tt-bar").scrollIntoView({ block: "center" }); x.focus({ preventScroll: true }); };
+    const toFix = s => { setSide("beats"); const x = $(s); x.closest(".tt-sec").scrollIntoView({ block: "center" }); x.focus({ preventScroll: true }); };
+    // 화면 칸: side 오른쪽 옆 칸(좁은 화면에서는 아래에서 올라오는 판), low 아래 편집 칸, insp 왼쪽 트랙 설정(PC만. 다른 기기에서는 옆 칸에 나온다)
+    const view0 = window.ttView && window.ttView.dir === conf.dir ? window.ttView : {}, fit = () => root.dataset.fit;
+    let side = view0.side || "", low = view0.low ?? (fit() === "slim" || innerHeight < 560 ? "" : "notes"), insp = (view0.insp ?? remember("tt-insp")) !== "0", tool = "parts", lowH = +remember("tt-low") || 0;
+    const FOLDS = { parts: ".tt-parts", beats: ".tt-beats" };
+    function layout() {
+      const tall = finger && fit() !== "pad" ? 104 : 84;  // 이름과 M·S를 두 줄로 두는 좁은 칸에서는 줄을 높인다
+      if (lanes.length && lanes[0].h !== tall) { lanes.forEach((l, i) => { l.h = tall; heads[i].h.style.height = tall + "px"; }); stack(); }
+      const pc = fit() === "pc"; if (pc && side === "track") side = "";
+      Object.assign(root.dataset, { side, low, insp: pc && insp ? "1" : "0", flat: flat() ? "1" : "" }); document.documentElement.dataset.ttSide = side;
+      Object.entries(FOLDS).forEach(([k, q]) => { $(q).open = side === k; }); $(".tt-shorts").hidden = side !== "keys"; $(".tt-sheet").open = low === "sheet"; $(".tt-fx").open = low === "fx";
+      [["sparts", "parts"], ["sbeats", "beats"], ["swork", "work"], ["schat", "chat"], ["keys", "keys"]].forEach(([a, k]) => press(a, side === k)); [["lownotes", "notes"], ["lowsheet", "sheet"], ["lowfx", "fx"]].forEach(([a, k]) => press(a, low === k));
+      press("insp", pc ? insp : side === "track"); press("vtracks", !side && !low); press("vnotes", !side && !!low); press("vtools", ["parts", "beats", "work", "keys"].includes(side));
+      const left = pc && insp; (left ? $(".tt-left") : $(".tt-mid"))[left ? "prepend" : "append"]($(".tt-pick")); left || side === "track" ? $(".tt-slotbox").append($(".tt-slots")) : $(".tt-fx summary").after($(".tt-slots"));
+      (fit() === "pad" || pc && innerWidth < 1380 ? $(".tt-menubar") : $(".tt-right")).append($(".tt-sides"));  // 좁으면 옆 칸 단추를 위 메뉴 막대로 올린다
+      if (side === "chat") { const b = document.querySelector("#tt-ai .label-wrap"); if (b && !b.classList.contains("open")) b.click(); }
+      if (shown()) { crease(); unfold(); frameSide(); }
+    }
+    const crease = () => {  // 반쯤 접은 폴드: 접히는 선에 칸의 경계를 맞춘다
+      const segs = (window.viewport && window.viewport.segments) || [], q = segs.length === 2 ? segs[1] : null, set = (k, v) => { if (root.style.getPropertyValue(k) !== v) root.style.setProperty(k, v); };
+      set("--side", q && q.left > 0 ? innerWidth - q.left + "px" : ""); set("--low", q && q.top > 0 ? Math.round($(".tt-mid").getBoundingClientRect().bottom - q.top) + "px" : lowH ? lowH + "px" : "");
+    };
+    const frameSide = () => {  // Gradio가 그리는 칸(AI 대화, 나누기·정보·샘플·내보내기)을 옆 칸 자리에 맞춘다
+      const a = $(".tt-side").getBoundingClientRect(), b = $(".tt-sidebar").getBoundingClientRect(), v = { x: a.left, y: b.bottom, w: a.width, h: a.bottom - b.bottom };
+      Object.entries(v).forEach(([k, n]) => document.documentElement.style.setProperty("--tt-" + k, Math.max(n, 0) + "px"));
+    };
+    const setSide = s => { side = s; if (FOLDS[s] || s === "work") tool = s; layout(); keep(); }, flip = s => setSide(side === s ? "" : s);
+    const setLow = s => { const was = low; low = s; if (fit() === "slim") side = ""; layout(); if (s === "sheet" || was === "sheet") sheet(); keep(); };
+    Object.entries(FOLDS).forEach(([k, q]) => $(q).addEventListener("toggle", () => { if ($(q).open !== (side === k)) setSide($(q).open ? k : ""); }));
+    [["sheet", ".tt-sheet"], ["fx", ".tt-fx"]].forEach(([k, q]) => $(q).addEventListener("toggle", () => { if ($(q).open !== (low === k)) setLow($(q).open ? k : "notes"); }));
+    let sizing = false;  // 아래 칸 높이를 끄는 중
+    { const bar = $(".tt-split"); let from = null;
+      bar.addEventListener("pointerdown", e => { sizing = true; from = [e.clientY, $(".tt-low").offsetHeight]; bar.setPointerCapture(e.pointerId); });
+      bar.addEventListener("pointermove", e => { if (!from) return; lowH = Math.round(Math.min(Math.max(from[1] + from[0] - e.clientY, 140), $(".tt-mid").clientHeight - 130)); root.style.setProperty("--low", lowH + "px"); });
+      ["pointerup", "pointercancel"].forEach(k => bar.addEventListener(k, () => { if (from) remember("tt-low", lowH); from = null; sizing = false; })); }
+    $(".tt-title").textContent = (conf.dir || "").split(/[\\/]/).filter(Boolean).pop()?.replace(/_\d{8}_\d{6}$/, "") || "";
+    const tabOf = t => [...document.querySelectorAll("[role=tab]")].find(b => b.textContent.trim() === t || b.textContent.trim().startsWith(t));
+    // 펼침 메뉴: 하나가 열려 있으면 옆 이름으로 옮겨 가기만 해도 바뀐다. 밖을 누르거나 고르면 닫힌다
+    const dds = [...$$(".tt-dd")], shutAll = () => { dds.forEach(d => { d.open = false; }); root.classList.remove("tt-burger"); $('[data-a="menus"]').setAttribute("aria-expanded", false); };
+    dds.forEach(d => { d.addEventListener("pointerenter", e => { if (e.pointerType === "mouse" && !root.classList.contains("tt-burger") && dds.some(o => o.open && o !== d)) { dds.forEach(o => { o.open = o === d; }); } });
+      d.addEventListener("toggle", () => { if (d.open) dds.forEach(o => { if (o !== d) o.open = false; }); });
+      d.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b) setTimeout(() => { if (!b.dataset.sure) shutAll(); }); });
+      d.addEventListener("keydown", e => { const all = [...d.querySelectorAll("div button:not(:disabled)")].filter(b => b.offsetParent), i = all.indexOf(document.activeElement), k = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (k && d.open) { e.preventDefault(); all[(i + k + all.length) % all.length]?.focus(); } else if (e.key === "Escape") { shutAll(); d.querySelector("summary").focus(); } }); });
+    root.addEventListener("pointerdown", e => { if (!e.target.closest(".tt-menus, [data-a=menus]")) shutAll(); }, true);
     Object.assign(parts, {
+      home() { au.pause(); tabOf("1.")?.click(); }, menus(b) { const on = root.classList.toggle("tt-burger"); b.setAttribute("aria-expanded", on); },
+      insp() { if (fit() === "pc") { insp = !insp; remember("tt-insp", insp ? "1" : "0"); layout(); keep(); } else flip("track"); },
+      lownotes() { setLow(low === "notes" && fit() !== "slim" ? "" : "notes"); }, lowsheet() { setLow(low === "sheet" ? "" : "sheet"); }, lowfx() { setLow(low === "fx" ? "" : "fx"); }, lowshut() { setLow(""); },
+      sparts() { flip("parts"); }, sbeats() { flip("beats"); }, swork() { flip("work"); }, schat() { flip("chat"); }, keys() { flip("keys"); }, sideshut() { setSide(""); },
+      vtracks() { side = ""; setLow(""); }, vnotes() { side = ""; setLow(low || "notes"); }, vtools() { ["parts", "beats", "work", "keys"].includes(side) ? setSide("") : setSide(tool); },
+      async export() { setSide("work"); tabOf("내보내기")?.click(); }, tocut() { toCut(); }, allnotes() { pickAll(); },
       totempo() { toFix('[data-a="bdouble"]'); }, tometer() { toFix("[data-meter]"); },
       tochord() { const t = at0(), c = D.chords.find(c => c.s <= t && t < c.e); if (c) { chord = c; showChord(); draw(); } toFix("[data-root]"); },
-      keys(b) { const x = $(".tt-shorts"); x.hidden = !x.hidden; b.setAttribute("aria-expanded", !x.hidden); },
+      
       bdouble() { beat("double"); }, bhalf() { beat("half"); }, bsteady() { beat("steady"); }, bfirst() { beat("first", { at: au.currentTime }); }, bpull() { beat("pull", { at: au.currentTime }); },
       bback() { beat("shift", { value: -0.01 }); }, bahead() { beat("shift", { value: 0.01 }); }, bfine() { beat("fine"); }, bfound() { beat("found"); },
       cset() { putChord($("[data-root]").value + $("[data-shape]").value); }, cnone() { putChord(""); }, cfit() { if (picked.size) act("fit"); else say("화음에 맞출 음표를 먼저 고르세요."); },
@@ -754,7 +874,7 @@
     const ride = kind => { riding = riding === kind ? null : kind; showFx(ids()); draw(); keep(); };
     const putRide = (l, pts) => act("auto", l.t, { kind: riding, points: pts });
     // 그리는 중인 트랙 줄에서 누른 자리: 가까운 점이 있으면 그 번호
-    const onRide = e => { if (!riding) return null; const [x, y] = spot(e), l = lanes.find(l => y >= l.y && y < l.y + l.h); if (!l || !chosen.has(l.t) || chosen.size !== 1) return null;
+    const onRide = e => { if (!riding) return null; const [x, y] = spot(e), l = rows().find(l => y >= l.y && y < l.y + l.h); if (!l || !chosen.has(l.t) || chosen.size !== 1) return null;
       const pts = ((auto[l.t] || {})[riding] || []).map(p => [...p]), far = matchMedia("(pointer: coarse)").matches ? 18 : 10; return { l, pts, x, y, i: pts.findIndex(([t, v]) => Math.hypot(t * px - x, rideY(l, riding, v) - y) < far) }; };
     Object.assign(parts, { rgain() { ride("gain"); }, rpan() { ride("pan"); }, rclear() { const l = lanes[ids()[0]]; if (l) putRide(l, []); }, fxoff() { ids().forEach(i => { fx[conf.tracks[i]] = {}; }); showFx(ids()); refresh(); } });
     // 음표 하나 듣기. 트랙 소리: 그 음이 나는 동안의 실제 소리를 WAV에서 그 부분만 받아 낸다(같이 울리는 다른 음도 들린다). 그 음만: 적힌 높이를 맑은 소리로 낸다
@@ -821,7 +941,7 @@
         cycle(true); $(".tt-hint").textContent = "위쪽 마디 줄을 끌면 반복할 구간이 바뀌어요.";
       },
       in() { zoom(1.6); }, out() { zoom(1 / 1.6); }, fit() { px = roll.clientWidth / D.seconds; size(); roll.scrollLeft = 0; },
-      box(b) { boxing = !boxing; b.setAttribute("aria-pressed", boxing); roll.classList.toggle("tt-boxing", boxing); },
+      box() { boxing = !boxing; press("box", boxing); [roll, roll2].forEach(r => r.classList.toggle("tt-boxing", boxing)); if (boxing && adding) does.add(); },
       easy(b) { easy = !easy; b.textContent = easy ? "화음: 기본" : "화음: 자세히"; draw(); now(); },
       fixed() { D.notes.forEach((n, i) => n.f && picked.add(i)); tell(); },
       maybe(b) { hints = !hints; b.setAttribute("aria-pressed", hints); draw(); },
@@ -863,7 +983,7 @@
       tfit() { act("tune", null, { fit: true }); }, tup() { act("tune", null, { cents: 10 }); }, tdown() { act("tune", null, { cents: -10 }); }, tflat() { act("tune", null, { flat: 0.5 }); },
       flex() { const v = $("[data-snap]").value; act("flex", null, { snap: parseInt(v), swing: v.endsWith("s"), pull: +$("[data-pull]").value }); },
       ...parts,
-      add(b) { adding = !adding; b.setAttribute("aria-pressed", adding); roll.classList.toggle("tt-adding", adding); $(".tt-hint").textContent = adding ? "넣을 자리를 누르세요. 그 트랙의 소리로 들어가요. 다 넣었으면 '음 넣기'를 다시 누르세요." : ""; keep(); },
+      add() { adding = !adding; press("add", adding); [roll, roll2].forEach(r => r.classList.toggle("tt-adding", adding)); if (adding && boxing) does.box(); $(".tt-hint").textContent = adding ? "넣을 자리를 누르세요. 그 트랙의 소리로 들어가요. 다 넣었으면 '음 넣기'를 다시 누르세요." : ""; keep(); },
       async span() { if (!loop.on) return say("먼저 ⟲ 반복을 켜고 구간을 고르세요."); await edge("#tt-start input", loop.s); await edge("#tt-end input", loop.e); },
       from() { edge("#tt-start input", au.currentTime); }, to() { edge("#tt-end input", au.currentTime); }, async whole() { await edge("#tt-start input", 0); await edge("#tt-end input", 0); },
       ex0() { exFrom = au.currentTime; $(".tt-ex").textContent = `${fine(exFrom)}부터 — 끝날 때 오른쪽 버튼을 누르세요`; draw(); },
@@ -879,9 +999,9 @@
     const example = async k => {
       const t = au.currentTime, n = await reach(() => field(k), "나누기"), say = s => { $(".tt-ex").textContent = s; };
       if (exFrom === null || t <= exFrom) return say("먼저 '예시 시작'을 누르고 조금 뒤에 눌러 주세요.");
-      if (!n) return say("아래 '나누기'에서 '예시를 들려주고 그 소리만 뽑기'를 고른 뒤 다시 눌러 주세요.");
+      if (!n) return say("'작업'의 '나누기'에서 '예시를 들려주고 그 소리만 뽑기'를 고른 뒤 다시 눌러 주세요.");
       type(n, (n.value.trim() ? n.value.trim() + ", " : "") + fine(exFrom) + "-" + fine(t));
-      say((k === "want" ? "뽑을 소리: " : "다른 소리: ") + fine(exFrom) + "-" + fine(t) + " — 아래 '나누기'에서 뽑으세요"); exFrom = null; draw();
+      say((k === "want" ? "뽑을 소리: " : "다른 소리: ") + fine(exFrom) + "-" + fine(t) + " — '작업'의 '나누기'에서 뽑으세요"); exFrom = null; draw();
     };
     // 오른쪽 클릭 메뉴. 단추와 같은 동작을 부른다
     const menu = $(".tt-menu"), shut = () => { clearTimeout(closing); menu.hidden = true; }; let closing = 0;
@@ -914,6 +1034,7 @@
         [() => { const names = ids().map(j => conf.tracks[j]); setTimeout(() => openMenu(at, [[() => join("delete", names), (many || `'${lanes[i].label}' `) + "지우기 (되돌릴 수 있음)"], [() => {}, "그만두기"]]), 50); }, many + "지우기…"]]);
     };
     const toCut = async () => {
+      setSide("work");
       const n = await reach(() => { const c = document.querySelector("#tt-cut"); return c && c.offsetParent ? c : null; }, "나누기");
       n?.scrollIntoView({ block: "center" }); n?.querySelector("input")?.focus({ preventScroll: true });
     };
@@ -952,7 +1073,7 @@
       el.addEventListener("touchmove", e => { if (e.touches.length !== 1 || Math.hypot(e.touches[0].clientX - x, e.touches[0].clientY - y) > 8) clearTimeout(timer); }, { passive: true });
       el.addEventListener("touchend", e => { clearTimeout(timer); if (pressed) e.preventDefault(); }); el.addEventListener("touchcancel", () => clearTimeout(timer));
     };
-    menus(roll, e => e.target === cv && find(e) ? noteMenu(e) : lineMenu(e)); heads.forEach((x, i) => menus(x.h, e => headMenu(e, x, i)));
+    menus(roll, e => e.target === cv && find(e) ? noteMenu(e) : lineMenu(e)); menus(roll2, noteMenu); heads.forEach((x, i) => menus(x.h, e => headMenu(e, x, i)));
     root.addEventListener("pointerdown", e => { if (!menu.hidden && !menu.contains(e.target)) shut(); }, true);
     menu.addEventListener("click", () => setTimeout(shut)); menu.addEventListener("focusout", e => { if (!menu.hidden && !menu.contains(e.relatedTarget)) closing = setTimeout(shut, 150); });
     menu.addEventListener("keydown", e => { const all = [...menu.children], i = all.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(i + d + all.length) % all.length].focus(); } else if (e.key === "Escape") { shut(); roll.focus({ preventScroll: true }); } });
@@ -963,36 +1084,48 @@
       [["Home"], "처음으로", () => seek(0), 0, "Home"], [["ArrowLeft"], "2초 되감기", () => seek(au.currentTime - 2), 0, "←"], [["ArrowRight"], "2초 건너뛰기", () => seek(au.currentTime + 2), 0, "→"],
       [["+", "="], "확대", does.in, 0, "+"], [["-"], "축소", does.out, 0, "−"], [["Ctrl+a"], "음표 모두 고르기", pickAll, 0, "Ctrl+A"], [["Escape"], "고르기 풀기", does.clear, 0, "Esc"],
       [["ArrowUp"], "고른 음 반음 위로", () => picked.size && does.up(), 0, "↑"], [["ArrowDown"], "고른 음 반음 아래로", () => picked.size && does.down(), 0, "↓"], [["Delete"], "고른 음 지우기", () => picked.size && does.erase(), 0, "Delete"],
-      [["Ctrl+z"], "되돌리기", does.undo, 1, "Ctrl+Z"], [["Ctrl+y", "Ctrl+Shift+z"], "다시 하기", does.redo, 0, "Ctrl+Y"]];
-    roll.addEventListener("keydown", e => {
+      [["Ctrl+z"], "되돌리기", does.undo, 1, "Ctrl+Z"], [["Ctrl+y", "Ctrl+Shift+z"], "다시 하기", does.redo, 0, "Ctrl+Y"],
+      [["i"], "트랙 설정 칸", does.insp, 0, "I"], [["e"], "음표 편집 칸", does.lownotes, 0, "E"]];
+    $$(".tt-menus [data-a]").forEach(b => { const s = SHORTS.find(s => s[2] === does[b.dataset.a]); if (s) { const k = document.createElement("small"); k.textContent = s[4]; b.append(k); } });
+    const typing = x => x && x.closest && x.closest("input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true], [role=listbox], .tt-menu, .tt-dd");
+    const keydown = e => {
+      if (!root.isConnected) return document.removeEventListener("keydown", keydown);
+      if (!shown() || e.defaultPrevented || typing(e.target)) return;
+      if ((e.key === " " || e.key === "Enter") && e.target.closest?.("button, summary, a, [role=tab]") || e.target.matches?.("input") && /^Arrow|^Home/.test(e.key)) return;  // 단추와 막대는 제 일을 한다
       const cmd = e.ctrlKey || e.metaKey, k = e.key.length === 1 ? e.key.toLowerCase() : e.key, name = cmd ? "Ctrl+" + (e.shiftKey ? "Shift+" : "") + k : e.altKey ? "" : k;
       const s = SHORTS.find(s => s[0].includes(name) || cmd && s[0].includes("Ctrl+" + k) && !s[3]);
       if (s) { e.preventDefault(); s[2](); }
-    });
+    };
+    document.addEventListener("keydown", keydown);
     const HANDS = [["누르기", "음표 고르기, 빈 곳은 그 자리로 이동"], ["길게 누르기", "메뉴 열기: 트랙 이름, 음표, 화음, 마디 줄"], ["두 손가락", "벌리면 확대, 오므리면 축소"], ["고른 음 끌기", "옮기기. 오른쪽 끝을 끌면 길이"],
-      ["마디 줄 끌기", "재생 위치 옮기기. 반복 중에는 구간 고르기"], ["끌어서 고르기", "켜고 끌면 네모 안의 음표 모두 고르기"]];
-    if (finger) { const b = $('[data-a="keys"]'); b.textContent = "?"; b.title = "손동작 보기"; b.setAttribute("aria-label", "손동작"); }
-    $(".tt-shorts").innerHTML = (finger ? "<b>손동작</b><dl class='tt-hands'>" + HANDS.map(h => `<div><dt>${h[0]}</dt><dd>${h[1]}</dd></div>`).join("") + "</dl>" : "") + "<div class='tt-kb'><b>단축키</b><small>악보를 한 번 누른 뒤에 쓸 수 있어요.</small><dl>" + SHORTS.map(s => `<div><dt>${s[4]}</dt><dd>${s[1]}</dd></div>`).join("") + "</dl></div>";
+      ["마디 줄 끌기", "재생 위치 옮기기. 반복 중에는 구간 고르기"], ["노브 끌기", "위로 크게, 아래로 작게. 두 번 누르면 처음 값"], ["끌어서 고르기", "켜고 끌면 네모 안의 음표 모두 고르기"]];
+    if (finger) { $$('[data-a="keys"]').forEach(b => { b.title = "손동작 보기"; b.setAttribute("aria-label", "손동작"); }); $('.tt-menus [data-a="keys"]').textContent = "손동작"; }
+    $(".tt-shorts").innerHTML = (finger ? "<b>손동작</b><dl class='tt-hands'>" + HANDS.map(h => `<div><dt>${h[0]}</dt><dd>${h[1]}</dd></div>`).join("") + "</dl>" : "") + "<div class='tt-kb'><b>단축키</b><dl>" + SHORTS.map(s => `<div><dt>${s[4]}</dt><dd>${s[1]}</dd></div>`).join("") + "</dl></div>";
     // 마우스는 그냥 끌면, 손가락은 '끌어서 고르기'를 켜고 끌면 네모 안의 음표가 모두 골라진다. 그냥 누르면 음표 하나 또는 재생 위치
     let down = null, dragged = false, grab = null, pressed = false;  // grab: 끌고 있는 음 {n, l, edge, x, y, dx, dy}
-    const spot = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left + roll.scrollLeft, e.clientY - r.top]; };
-    cv.addEventListener("pointerdown", e => {
+    const spot = e => {  // 누른 자리: 시간 쪽 자리와, 줄의 y와 같은 셈의 세로 자리
+      const low = e.target === cv2, r = (low ? cv2 : cv).getBoundingClientRect(), x = e.clientX - r.left + roll.scrollLeft, y = e.clientY - r.top;
+      if (!low) return [x, y < HEAD && !down && !grab ? y : y + roll.scrollTop];
+      const edge = roll2.clientHeight - (e1 ? e1.vel : 0); return [x, e1 && (force || y >= edge && !down && !grab) ? ED + e1.h + y - edge : ED + y + roll2.scrollTop];
+    };
+    const on2 = (k, f, o) => [cv, cv2].forEach(c => c.addEventListener(k, f, o)), over2 = (k, f, o) => [roll, roll2].forEach(c => c.addEventListener(k, f, o));
+    on2("pointerdown", e => {
       dragged = false; down = null;
       const q = e.isPrimary && e.button === 0 && onRide(e);
-      if (q) { if (q.i >= 0) { curve = q; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } } return; }
+      if (q) { if (q.i >= 0) { curve = q; try { e.target.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } } return; }
       const s = e.isPrimary && e.button === 0 && !adding && !boxing && onVel(e);
-      if (s) { force = { ...s, v: s.n.v, y: spot(e)[1] }; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } return; }
+      if (s) { force = { ...s, v: s.n.v, y: spot(e)[1] }; try { e.target.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } return; }
       const h = e.isPrimary && e.button === 0 && !adding && !boxing && find(e);
       // 마우스는 음을 바로 끌고, 손가락은 먼저 고른 음만 끈다(화면 넘기기와 섞이지 않게)
       if (h && (e.pointerType === "mouse" || picked.has(h.n.id))) {
         const p = spot(e), b = noteBox(h.l, h.n, 0);
         grab = { ...h, edge: !h.l.drum && p[0] > b[0] + b[2] - Math.min(8, b[2] / 3), x: p[0], y: p[1], dx: 0, dy: 0, touch: e.pointerType !== "mouse" };
-        try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ }
+        try { e.target.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ }
         return;
       }
-      if (e.isPrimary && e.button === 0 && (boxing || e.pointerType === "mouse")) { down = spot(e); try { cv.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } }
+      if (e.isPrimary && e.button === 0 && (boxing || e.pointerType === "mouse")) { down = spot(e); try { e.target.setPointerCapture(e.pointerId); } catch (_) { /* 이미 뗀 손가락 */ } }
     });
-    cv.addEventListener("pointermove", e => {
+    on2("pointermove", e => {
       if (curve) {
         const p = spot(e); if (!dragged && Math.hypot(p[0] - curve.x, p[1] - curve.y) < 4) return;
         dragged = true; const lo = curve.i ? curve.pts[curve.i - 1][0] + 0.01 : 0, hi = curve.i + 1 < curve.pts.length ? curve.pts[curve.i + 1][0] - 0.01 : D.seconds;
@@ -1013,13 +1146,13 @@
         $(".tt-picked").textContent = grab.edge ? `길이 ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초` : `${called(grab.l.t, grab.l.drum ? grab.n.p : Math.min(Math.max(grab.n.p + grab.dy, 0), 127))} · ${grab.dx >= 0 ? "+" : ""}${grab.dx.toFixed(2)}초`;
         $(".tt-pick").hidden = false; draw(); return;
       }
-      if (!down) { if (e.pointerType === "mouse") { const h = !adding && find(e), b = h && noteBox(h.l, h.n, 0); cv.style.cursor = !h ? !adding && !boxing && onVel(e) ? "ns-resize" : "" : spot(e)[0] > b[0] + b[2] - Math.min(8, b[2] / 3) ? "ew-resize" : "grab"; } return; }
+      if (!down) { if (e.pointerType === "mouse") { const h = !adding && find(e), b = h && noteBox(h.l, h.n, 0); e.target.style.cursor = !h ? !adding && !boxing && onVel(e) ? "ns-resize" : "" : spot(e)[0] > b[0] + b[2] - Math.min(8, b[2] / 3) ? "ew-resize" : "grab"; } return; }
       const p = spot(e);
       if (!dragged && Math.hypot(p[0] - down[0], p[1] - down[1]) < 6) return;
       dragged = true; rect = [Math.min(down[0], p[0]), Math.min(down[1], p[1]), Math.max(down[0], p[0]), Math.max(down[1], p[1])]; draw();
     });
     const drop = ok => {
-      if (ok && rect) lanes.forEach(l => l.ns.forEach(n => { const [x, ny, w, h] = noteBox(l, n, 0); if (x < rect[2] && x + w > rect[0] && ny < rect[3] && ny + h > rect[1]) picked.add(n.id); }));
+      if (ok && rect) rows().forEach(l => l.ns.forEach(n => { const [x, ny, w, h] = noteBox(l, n, 0); if (x < rect[2] && x + w > rect[0] && ny < rect[3] && ny + h > rect[1]) picked.add(n.id); }));
       const had = rect; down = rect = null; if (had) tell();
     };
     const put = (ok, e) => {
@@ -1036,9 +1169,9 @@
       tell();
     };
     const settle = ok => { const q = curve; curve = null; if (ok && dragged) putRide(q.l, q.pts); draw(); };
-    cv.addEventListener("pointerup", e => force ? strike(true) : curve ? settle(true) : grab ? put(true, e) : drop(true)); cv.addEventListener("pointercancel", e => force ? strike(false) : curve ? settle(false) : grab ? put(false, e) : drop(false));
+    on2("pointerup", e => force ? strike(true) : curve ? settle(true) : grab ? put(true, e) : drop(true)); on2("pointercancel", e => force ? strike(false) : curve ? settle(false) : grab ? put(false, e) : drop(false));
     // 고른 음 위에서 시작한 손가락은 화면을 넘기지 않는다
-    cv.addEventListener("touchstart", e => { const t = e.touches[0]; if (e.touches.length === 1 && ((onRide(t) || {}).i >= 0 || !boxing && !adding && onVel(t))) return e.preventDefault(); if (e.touches.length === 1 && !boxing && !adding) { const h = find(t); if (h && picked.has(h.n.id)) e.preventDefault(); } }, { passive: false });
+    on2("touchstart", e => { const t = e.touches[0]; if (e.touches.length === 1 && ((onRide(t) || {}).i >= 0 || !boxing && !adding && onVel(t))) return e.preventDefault(); if (e.touches.length === 1 && !boxing && !adding) { const h = find(t); if (h && picked.has(h.n.id)) e.preventDefault(); } }, { passive: false });
     // 재생 바나 위쪽 마디 줄을 끌면 재생 위치가 따라온다. 끌지 않고 누르기만 하면 그 자리를 누른 것과 같다
     [$(".tt-ruler"), $(".tt-line")].forEach(b => {
       let from = null, moved = false, side = 0;
@@ -1069,9 +1202,9 @@
       };
       b.addEventListener("pointerup", end(true)); b.addEventListener("pointercancel", end(false));
     });
-    cv.addEventListener("click", e => { if (dragged) { dragged = false; return; } hit(e); });
+    on2("click", e => { if (dragged) { dragged = false; return; } hit(e); });
     function find(e) {
-      const [x, cy] = spot(e), l = lanes.find(l => cy >= l.y && cy < l.y + l.h), pad = matchMedia("(pointer: coarse)").matches ? 9 : 3;
+      const [x, cy] = spot(e), l = rows().find(l => cy >= l.y && cy < l.y + l.h), pad = matchMedia("(pointer: coarse)").matches ? 9 : 3;
       let best = null, far = 1e9;
       if (l) l.ns.forEach(n => {
         const [nx, ny, nw, nh] = noteBox(l, n, 0), dx = Math.max(nx - x, 0, x - nx - nw), dy = Math.max(ny - cy, 0, cy - ny - nh);
@@ -1081,7 +1214,7 @@
     }
     // 세기 막대의 머리 가까이를 눌렀나. 겹친 막대에서는 고른 음이 먼저다
     function onVel(e) {
-      const [x, cy] = spot(e), l = lanes.find(l => l.vel && cy >= l.y + l.h && cy < l.y + l.h + l.vel), pad = matchMedia("(pointer: coarse)").matches ? 16 : 6;
+      const [x, cy] = spot(e), l = e1 && e1.vel && cy >= e1.y + e1.h && cy < e1.y + e1.h + e1.vel ? e1 : null, pad = matchMedia("(pointer: coarse)").matches ? 16 : 6;
       let best = null, far = 1e9;
       if (l) l.ns.forEach(n => { const d = Math.hypot(n.s * px + 1 - x, velY(l, n.v) - cy) - (picked.has(n.id) ? 2 : 0); if (d <= pad && d < far) { far = d; best = n; } });
       return best ? { l, n: best } : null;
@@ -1090,7 +1223,7 @@
       const [x, cy] = spot(e), q = onRide(e);
       if (q) { if (q.i >= 0) q.pts.splice(q.i, 1); else q.pts.push([x / px, rideV(q.l, riding, cy)]); return putRide(q.l, q.pts.sort((a, b) => a[0] - b[0])); }
       if (adding) {
-        const l = lanes.find(l => cy >= l.y && cy < l.y + l.h);
+        const l = rows().find(l => cy >= l.y && cy < l.y + l.h);
         if (!l || !l.ns.length && !l.made) { $(".tt-hint").textContent = "음표가 있는 트랙이나 새 악기 트랙에만 넣을 수 있어요."; return; }
         const u = (l.h - 22) / (l.hi - l.lo + 1), p = Math.min(Math.max(Math.round(l.hi - (cy - l.y - 18) / u + 0.5), l.lo), l.hi), i = D.beats.findIndex(t => t > x / px);
         const part = i > 0 ? (D.beats[i] - D.beats[i - 1]) / 4 : 0, at = part ? D.beats[i - 1] + Math.floor((x / px - D.beats[i - 1]) / part) * part : x / px;
@@ -1098,42 +1231,57 @@
       }
       const got = find(e), best = got && got.n;
       if (best) { if (picked.has(best.id)) picked.delete(best.id); else { picked.add(best.id); sound(best.id); } tell(); }
-      else { seek(x / px); if ($(".tt-beats").open && cy >= 13 && cy < HEAD - 4) chordAt(x / px); }
+      else { seek(x / px); if (side === "beats" && cy >= 13 && cy < HEAD - 4) chordAt(x / px); }
     }
     // 사용자가 직접 넘기면 재생 위치를 따라가지 않는다
-    roll.addEventListener("wheel", e => {
+    over2("wheel", e => {
       if (e.ctrlKey) { e.preventDefault(); zoom(Math.exp(-e.deltaY / 300), e.clientX - roll.getBoundingClientRect().left); }
       else if (e.deltaX || e.shiftKey) follow = false;
     }, { passive: false });
     roll.addEventListener("pointerdown", e => { if (e.target === roll) follow = false; });  // 가로 스크롤 막대
     let pinch = 0;
     const gap = e => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-    roll.addEventListener("touchstart", e => { pinch = e.touches.length === 2 ? gap(e) : 0; if (pinch) { down = rect = null; dragged = true; } }, { passive: true });
-    roll.addEventListener("touchmove", e => {
+    over2("touchstart", e => { pinch = e.touches.length === 2 ? gap(e) : 0; if (pinch) { down = rect = null; dragged = true; } }, { passive: true });
+    over2("touchmove", e => {
       if (e.touches.length !== 2 || !pinch) { if (!boxing) follow = false; return; }
       e.preventDefault();
       const d = gap(e), mid = (e.touches[0].clientX + e.touches[1].clientX) / 2 - roll.getBoundingClientRect().left;
       if (d > 0) { zoom(d / pinch, mid); pinch = d; }
     }, { passive: false });
-    roll.addEventListener("scroll", () => requestAnimationFrame(draw));
-    const eye = new ResizeObserver(() => root.isConnected ? size() : eye.disconnect()); eye.observe(roll);
+    // 위아래 칸의 시간 자리와, 트랙 이름과 줄의 세로 자리를 늘 맞춘다
+    const list = $(".tt-heads"), tie = (a, b, k) => { if (Math.abs(a[k] - b[k]) > .5) a[k] = b[k]; };
+    roll.addEventListener("scroll", () => { tie(roll2, roll, "scrollLeft"); tie(list, roll, "scrollTop"); $(".tt-ruler").style.top = roll.scrollTop + "px"; requestAnimationFrame(draw); });
+    roll2.addEventListener("scroll", () => { tie(roll, roll2, "scrollLeft"); requestAnimationFrame(draw); });
+    list.addEventListener("scroll", () => tie(roll, list, "scrollTop"));
+    let wide0 = innerWidth;
+    const eye = new ResizeObserver(() => { if (!root.isConnected) return eye.disconnect(); studio(); if (!shown()) return; if (root.dataset.fit !== fitOf() || wide0 !== innerWidth) { wide0 = innerWidth; root.dataset.fit = fitOf(); layout(); } if (!sizing) crease(); size(); frameSide(); });
+    [root, roll, roll2, $(".tt-side")].forEach(x => eye.observe(x));
+    // 접는 각도만 바뀌면 화면 크기는 그대로라 따로 듣는다
+    ["horizontal", "vertical"].forEach(k => { const m = matchMedia(`(${k}-viewport-segments: 2)`), f = () => root.isConnected ? shown() && layout() : m.removeEventListener("change", f); m.addEventListener("change", f); });
     const old = window.ttView;  // 음표를 옮겨 다시 그려도 보던 자리를 지킨다
     if (old && old.dir === conf.dir) { px = old.px; easy = old.easy; }
     $('[data-a="easy"]').textContent = easy ? "화음: 기본" : "화음: 자세히";
     el.src = conf.mix;
-    if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); $('[data-a="loop"]').setAttribute("aria-pressed", loop.on); }
-    if (old && old.dir === conf.dir) { $(".tt-parts").open = !!old.opened; $(".tt-sheet").open = !!old.sheet; $(".tt-beats").open = !!old.beating; $(".tt-fx").open = !!old.shaping; riding = old.riding || null; raw = !!old.raw; showFx(ids()); $("[data-where]").value = old.some || "all"; }
-    unfold(); size(); range(); showChord(); refresh();
+    if (old && old.dir === conf.dir && old.loop) { Object.assign(loop, old.loop, { at: old.t }); press("loop", loop.on); }
+    if (old && old.dir === conf.dir) { riding = old.riding || null; raw = !!old.raw; showFx(ids()); $("[data-where]").value = old.some || "all"; }
+    layout(); size(); range(); showChord(); refresh(); if (low === "sheet") sheet();
     if (old && old.dir === conf.dir) {
       roll.scrollLeft = old.x; au.currentTime = old.t;
       if (old.picked && old.from !== conf.rev) { old.picked.forEach(i => D.notes[i] && picked.add(i)); if (old.play) { if (mixing) hold = true; else go(); } else if (picked.size) sound([...picked].pop()); }
     }
     root.addEventListener("pointerup", () => setTimeout(keep)); roll.addEventListener("scroll", keep);
-    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, opened: $(".tt-parts").open, sheet: $(".tt-sheet").open, beating: $(".tt-beats").open, shaping: $(".tt-fx").open, slot, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
+    function keep() { const o = window.ttView, go = o && o.from === conf.rev ? { picked: o.picked, from: o.from, play: o.play, fresh: o.fresh } : {}; if (root.isConnected) window.ttView = { ...go, dir: conf.dir, px, easy, x: roll.scrollLeft, t: au.currentTime, chosen: [...chosen], adding, held, side, low, insp: insp ? "1" : "0", slot, riding, raw, some: $("[data-where]").value, loop: { on: loop.on, s: loop.s, e: loop.e } }; }
     now(); tell();
-    if (adding) { adding = false; does.add($('[data-a="add"]')); }
+    if (adding) { adding = false; does.add(); }
   }
-  const scan = () => document.querySelectorAll(".tt-score[data-conf]:not([data-on])").forEach(r => { r.dataset.on = 1; start(r); });
+  // 편집 화면이 보이는 동안에는 화면 전체를 쓴다(html.tt-studio). 어두운 바탕이므로 Gradio 칸도 어두운 색으로 맞춘다
+  let wasDark = null;
+  const studio = () => {
+    const h = document.documentElement, on = [...document.querySelectorAll(".tt-daw")].some(x => x.getClientRects().length); if (h.classList.contains("tt-studio") === on) return;
+    h.classList.toggle("tt-studio", on);
+    if (on) { wasDark = document.body.classList.contains("dark"); document.body.classList.add("dark"); scrollTo(0, 0); } else if (wasDark === false) document.body.classList.remove("dark");
+  };
+  const scan = () => { studio(); return document.querySelectorAll(".tt-score[data-conf]:not([data-on])").forEach(r => { r.dataset.on = 1; start(r); }); };
   new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
   scan();
 })();

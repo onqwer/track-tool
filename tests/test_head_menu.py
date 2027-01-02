@@ -120,7 +120,7 @@ def test_screen():
             # 고른 것 여럿 가운데 하나를 누르면 모두에 쓰고, 지우기는 한 번 더 묻는다
             pg.evaluate("[...document.querySelectorAll('.tt-nm[aria-checked=true]')].forEach(x => x.click())")
             pg.locator(".tt-head1 .tt-nm").nth(0).click()
-            pg.locator(".tt-head1 .tt-nm").nth(1).click()
+            pg.locator(".tt-head1 .tt-nm").nth(1).click(modifiers=["Control"])
             got = menu(1)
             assert "고른 트랙 2개 하나로 합치기" in got and got[-1] == "고른 트랙 2개 지우기…", got
             pick("지우기…")
@@ -134,7 +134,7 @@ def test_screen():
             until(lambda: len(order()) == 2, "지워지지 않음")
             s = S.load_score(stems(), d)
             assert s and len(stems()) == 2
-            pg.click('[data-a="undo"]')
+            pg.click('[data-a="undo"]:visible')
             until(lambda: len(order()) == 3, "되돌려지지 않음")
             assert not errors, errors
     finally:

@@ -507,7 +507,7 @@ def do_save_export(state, *fields):
 
 def do_span_hint(on: str) -> None:
     if not on:
-        gr.Info("먼저 위 악보에서 ⟲ 반복을 켜고 구간을 고르세요.")
+        gr.Info("먼저 재생 단추 옆의 ⟲ 반복을 켜고 마디 줄을 끌어 구간을 고르세요.")
 
 
 def do_restore_export(state):
@@ -1201,7 +1201,7 @@ CUT_WAYS = ["비슷한 소리끼리", "음 높낮이·길이로 (저음·멜로�
 CUT_HELP = {
     CUT_WAYS[0]: "좌우 위치·음색·연주 모양이 비슷한 소리끼리 묶어요. 신디 여러 개가 한 트랙에 뭉쳐 있을 때 써 보세요.",
     CUT_WAYS[1]: "음표를 읽어 저음·멜로디·분산화음·화음으로 나눠요. 악기를 가려내는 것이 아니라서 신디 하나가 여러 조각이 될 수 있어요.",
-    CUT_WAYS[2]: "위에서 그 트랙만 켜고 들으면서, 뽑을 소리가 **혼자** 나오는 3~10초를 찾으세요. 악보 아래 **더보기**의 "
+    CUT_WAYS[2]: "위에서 그 트랙만 켜고 들으면서, 뽑을 소리가 **혼자** 나오는 3~10초를 찾으세요. **구간** 칸의 "
                  "'예시 시작' → '여기까지 뽑을 소리'를 누르면 아래 칸이 채워져요.",
     CUT_WAYS[3]: "고른 트랙만 분리 모델이 다시 듣고, 안에 섞여 있는 다른 악기를 찾아 따로 둬요. 그래픽카드로 4분 곡에 2~3분쯤 걸려요. "
                  "곡에 따라 나아지기도 나빠지기도 하니 들어 보고, 별로면 '나뉜 조각 합치기'로 되돌리세요.",
@@ -1562,7 +1562,7 @@ def _chosen(state, ask) -> tuple[list[str], tuple[float, float] | None]:
     if not same:
         raise gr.Error("곡이 바뀌었어요. 다시 눌러 주세요.")
     if len(picked) > 1:
-        raise gr.Error("위 악보에서 트랙을 하나만 골라 주세요.")
+        raise gr.Error("트랙을 하나만 골라 주세요.")
     return picked, loop
 
 
@@ -1992,7 +1992,7 @@ def do_chat_send(msg, history, state, src_path, gen_path, *rest):
         return _say(history, msg, "먼저 곡을 분리하거나 트랙을 불러와 주세요."), {}, "", *_hide2()
     if a == "separate" and not (new_src or (state or {}).get("raw") or (state or {}).get("source")):
         if state and state.get("stems"):
-            return _say(history, msg, "지금 열린 작업은 이미 나뉜 트랙만 있어서 처음부터 다시 나눌 수 없어요. 한 트랙을 더 나누려면 편집 탭의 "
+            return _say(history, msg, "지금 열린 작업은 이미 나뉜 트랙만 있어서 처음부터 다시 나눌 수 없어요. 한 트랙을 더 나누려면 편집 화면의 "
                                       "'나누기'를 쓰거나, 원본 음원을 '곡 열기'에 올린 뒤 다시 말해 주세요."), {}, "", *_hide2()
     if a == "separate" and not (src_path or (state or {}).get("raw") or (state or {}).get("source")):
         return _say(history, msg, "분리할 음원을 먼저 올리거나 링크를 불러와 주세요."), {}, "", *_hide2()
@@ -2032,7 +2032,7 @@ def do_chat_apply(act, history, state, src_path, progress=gr.Progress()):
             if act.get("dir") and act["dir"] != Path((state or {}).get("dir") or "").name:
                 raise gr.Error("제안한 뒤에 다른 곡을 열어서 적용하지 않았어요. 이 곡에서 다시 말해 주세요.")
             ups = do_ai_apply(state, act["edit"])
-            h = history + [{"role": "assistant", "content": "✅ 적용했어요. 편집 탭에서 ▶ 재생을 누르면 볼륨이 바뀐 소리가 들려요. 구간·페이드·피치·템포는 '내보내기'를 누를 때 반영돼요."}]
+            h = history + [{"role": "assistant", "content": "✅ 적용했어요. 편집 화면에서 ▶ 재생을 누르면 볼륨이 바뀐 소리가 들려요. 구간·페이드·피치·템포는 '내보내기'를 누를 때 반영돼요."}]
             return head(h) + ups + no_plan + no_gen + [gr.Tabs(selected=1)]
         if a == "separate":
             s = act["separate"]
@@ -2174,10 +2174,10 @@ def build() -> gr.Blocks:
     with gr.Blocks(title="TrackTool", analytics_enabled=False) as demo:
         state = gr.State({})
         gr.Markdown(f"# 🎚️ TrackTool <small>v{__version__}</small>")
-        status = gr.Markdown("")
+        status = gr.Markdown("", elem_id="tt-status")
         job_bar = gr.HTML("", elem_id="tt-jobs")
         job_seen = gr.State(-1)
-        with gr.Accordion("🤖 AI에게 말로 시키기 (내 PC의 로컬 AI)", open=False):
+        with gr.Accordion("🤖 AI에게 말로 시키기 (내 PC의 로컬 AI)", open=False, elem_id="tt-ai"):
             chat_status = gr.Markdown()
             chat = gr.Chatbot(height=280, label="AI 대화", show_label=False, elem_id="tt-chat", buttons=["copy"],
                               placeholder="예: 최근 작업 열어 줘 · 보컬만 분리해 줘 · BPM이랑 키 알려 줘 · 베이스 3dB 올리고 1분까지 잘라 줘")
@@ -2262,7 +2262,7 @@ def build() -> gr.Blocks:
                             solo = gr.Checkbox(label="이것만", elem_id=f"tt-solo-{i}")
                         rows.append(g)
                         controls += [gain, pan, mute, solo]
-                with gr.Column(visible=False) as panels, gr.Tabs():
+                with gr.Column(visible=False, elem_id="tt-panels") as panels, gr.Tabs():
                     with gr.Tab("나누기", render_children=True):
                         gr.Markdown("### 어떤 악기를 따로 둘까요?")
                         no_plan = gr.Markdown("이 작업에는 원곡 분석 자료가 없어서 악기 구성을 바꿀 수 없어요. 아래 '고른 트랙만 다시 분리하기'는 됩니다.", visible=False)
@@ -2289,7 +2289,7 @@ def build() -> gr.Blocks:
                             cut_btn = gr.Button("나누기", variant="primary")
                             join_btn = gr.Button("↩ 나뉜 조각 합치기")
                     with gr.Tab("곡 정보", render_children=True):
-                        gr.Markdown("위 악보에서 고른 트랙을 봐요. 고른 것이 없으면 원곡을 봐요.", elem_classes="tt-small")
+                        gr.Markdown("고른 트랙을 봐요. 고른 것이 없으면 원곡을 봐요.", elem_classes="tt-small")
                         with_cls = gr.Checkbox(False, label="악기도 추정하기 (처음 한 번 약 350MB 모델 다운로드)")
                         an_btn = gr.Button("빠르기·조·크기·효과 알아보기", variant="primary", elem_id="tt-info-go")
                         an_ask = gr.Textbox("", show_label=False, elem_id="tt-info-ask", container=False)
@@ -2310,7 +2310,7 @@ def build() -> gr.Blocks:
                             s_role = gr.Dropdown([("모두", "")] + [(v[0], k) for k, v in ROLES.items()], value="", label="악기")
                             s_kind = gr.Radio(KINDS, value="", label="종류")
                             top_n = gr.Slider(3, 30, value=10, step=1, label="개수")
-                        gr.Markdown("위 악보에서 고른 트랙의 소리로 찾아요. 고른 것이 없으면 원곡 전체로, ⟲ 반복을 켜 두었으면 그 구간만 듣고 찾아요.", elem_classes="tt-small")
+                        gr.Markdown("고른 트랙의 소리로 찾아요. 고른 것이 없으면 원곡 전체로, ⟲ 반복을 켜 두었으면 그 구간만 듣고 찾아요.", elem_classes="tt-small")
                         with gr.Row(elem_classes="tt-stack"):
                             srch_btn = gr.Button("고른 트랙과 비슷한 샘플", variant="primary", elem_id="tt-smp-search")
                             rec_btn = gr.Button("곡에 어울리는 샘플", variant="primary", elem_id="tt-smp-recommend")

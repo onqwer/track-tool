@@ -108,7 +108,7 @@ def test_fx_panel():
             assert names() == ["●", "○", "○", "○"] and val("verb") == 0 and val("mid") == 15
             # 두 트랙을 고르고 끌면 둘 다 같은 값으로 저장된다. 건드리지 않은 값은 트랙마다 그대로다
             other = pg.evaluate("[...document.querySelectorAll('.tt-heads .tt-nm')].findIndex(b => b.textContent !== '신스')")
-            pg.click(f".tt-heads .tt-nm >> nth={other}")
+            pg.click(f".tt-heads .tt-nm >> nth={other}", modifiers=["Control"])
             pg.click(".tt-slots button:nth-child(1)")
             drag((8000, 0), (8000, 10))
             for _ in range(60):

@@ -95,7 +95,7 @@ def test_screen():
             pg.wait_for_timeout(500)
             pg.dblclick(f"{row} .tt-jtext")
             pg.wait_for_selector(".tt-score .tt-lcd", state="visible", timeout=60000)
-            pg.get_by_text("AI에게 말로 시키기").click()
+            pg.click("[data-a=schat]:visible")
             pg.locator(".tt-say").nth(1).click()  # 자주 쓰는 지시는 누르면 그대로 간다
             pg.wait_for_selector("#tt-chat table")
             cells = pg.evaluate("[...document.querySelectorAll('#tt-chat table tbody td')].map(x => x.textContent.trim())")

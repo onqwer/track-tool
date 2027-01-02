@@ -62,10 +62,22 @@ def test_screen():
                 def over():
                     return pg.evaluate("document.documentElement.scrollWidth - innerWidth")
 
-                pg.evaluate("document.querySelectorAll('.tt-score details').forEach(d => d.open = true)")
-                assert not pg.evaluate(SMALL) and over() <= 1, (name, pg.evaluate(SMALL), over())
-                pg.evaluate("document.querySelectorAll('.tt-score details').forEach(d => d.open = false)")
-                pg.evaluate("document.querySelector('.tt-score').scrollIntoView()")
+                # 옆 칸과 아래 칸을 하나씩 열어 본다. 누르는 것은 모두 48px이고 화면을 넘지 않는다
+                show = lambda a: pg.evaluate("a => [...document.querySelectorAll(`.tt-daw [data-a=${a}]`)].find(x => x.getClientRects().length).click()", a)  # noqa: E731
+                slim, slow = name in ("fold", "phone"), []
+                for a in ("insp", "vtools", "sbeats", "swork", "schat", "vtracks", "vnotes", "lowsheet", "lowfx", "menus") if slim else ("sparts", "sbeats", "swork", "schat", "keys", "insp", "lowsheet", "lowfx", "lownotes"):
+                    show(a)
+                    pg.wait_for_timeout(350)
+                    slow += [(a, x) for x in pg.evaluate(SMALL)] + ([(a, "넘침", over())] if over() > 1 else [])
+                    if shots:
+                        Path(shots).mkdir(parents=True, exist_ok=True)
+                        pg.screenshot(path=f"{shots}/19_{name}_{a}.png")
+                assert not slow, (name, slow)
+                if slim:
+                    show("menus")
+                    show("vtracks")
+                elif pg.evaluate("document.querySelector('.tt-daw').dataset.side"):
+                    show("insp")
                 pg.wait_for_timeout(200)
                 if shots:
                     Path(shots).mkdir(parents=True, exist_ok=True)
@@ -74,7 +86,7 @@ def test_screen():
                 pg.focus(".tt-roll")
                 [pg.keyboard.press("ArrowRight") for _ in range(7)]  # 2초씩
                 pg.wait_for_timeout(300)
-                lcd = pg.evaluate("() => { const r = document.querySelector('.tt-score').getBoundingClientRect(), x = [...document.querySelectorAll('.tt-lcd > *')].filter(e => e.offsetParent); return [x.map(e => e.textContent), Math.round(Math.max(...x.map(e => e.getBoundingClientRect().right)) - r.right)]; }")
+                lcd = pg.evaluate("() => { const r = document.querySelector('.tt-daw').getBoundingClientRect(), x = [...document.querySelectorAll('.tt-lcd > *')].filter(e => e.offsetParent); return [x.map(e => e.textContent), Math.round(Math.max(...x.map(e => e.getBoundingClientRect().right)) - r.right)]; }")
                 assert lcd[1] <= 0 and "F# 단조" in lcd[0], (name, lcd)
                 pg.keyboard.press("Home")
                 # 트랙 이름: 길게 누르면 메뉴. 손을 떼어도 남아 있고, 누른 것으로 치지 않는다
@@ -96,7 +108,7 @@ def test_screen():
                 press(r2["x"] + r2["width"] / 2, r2["y"] + r2["height"] / 2, ms=60)
                 assert not items() and nm.get_attribute("aria-checked") == "false", (name, items(), nm.get_attribute("aria-checked"), r, r2)
                 # 마디 줄: 메뉴가 열리고 재생 위치는 그대로. 밀면 메뉴 대신 재생 위치가 옮겨진다
-                pg.evaluate("document.querySelector('.tt-score').scrollIntoView()")
+                pg.evaluate("document.querySelector('.tt-daw').scrollIntoView()")
                 pg.wait_for_timeout(200)
                 cv = pg.locator(".tt-roll").bounding_box()
                 top = pg.evaluate("([x, y]) => document.elementFromPoint(x, y)?.className", [cv["x"] + 120, cv["y"] + 6])
@@ -125,10 +137,10 @@ def test_screen():
                     pg.wait_for_timeout(200)
                     assert not items() and pg.locator(".tt-pick").is_visible(), name
                 # 손동작 안내
-                if w > 480:
-                    pg.locator("[data-a=keys]").tap()
+                if not slim:
+                    pg.locator("[data-a=keys]:visible").tap()
                     guide = pg.locator(".tt-shorts")
-                    assert "길게 누르기" in guide.inner_text() and ("Ctrl+Z" in guide.inner_text()) == (w > 640), (name, guide.inner_text())
+                    assert "길게 누르기" in guide.inner_text() and "Ctrl+Z" in guide.inner_text(), (name, guide.inner_text())
                     if shots:
                         pg.screenshot(path=f"{shots}/12_{name}_안내.png")
                 assert over() <= 1 and not errors, (name, over(), errors)

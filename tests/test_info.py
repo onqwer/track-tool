@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_top_bar as T  # noqa: E402  곡과 임시 작업 폴더를 함께 쓴다
-from test_open_screen import _port  # noqa: E402
+from test_open_screen import _port, panel  # noqa: E402
 
 app, SONGS = T.app, T.SONGS
 
@@ -81,7 +81,7 @@ def test_screen():
             pg.wait_for_timeout(500)
             pg.dblclick(f"{row} .tt-jtext")
             pg.wait_for_selector(".tt-score .tt-lcd", state="visible", timeout=60000)
-            pg.locator("[role=tab]", has_text="곡 정보").click()
+            panel(pg, "곡 정보")
             pg.click("#tt-info-go")
             pg.locator("#tt-info", has_text="120.0 BPM").wait_for()
             assert "원곡" in pg.locator("#tt-info-title").inner_text()
@@ -97,10 +97,10 @@ def test_screen():
             pg.locator("#tt-info-title", has_text=name).wait_for()
             assert pg.locator("#tt-info", has_text="쉬는 시간").count() == 1
             # 다른 곡을 열면 앞 곡의 정보가 지워진다
-            pg.locator("[role=tab]", has_text="곡 열기").click()
+            panel(pg, "1. 곡 열기")
             pg.dblclick(f'#tt-joblist .tt-jrow[data-job="{SONGS[1]}"] .tt-jtext')
             pg.wait_for_function("() => !document.querySelector('#tt-info .tt-cards2')")
-            pg.locator("[role=tab]", has_text="곡 정보").click()
+            panel(pg, "곡 정보")
             assert pg.get_by_text("무음 비율").count() == 0
             pg.click("#tt-info-go")
             pg.locator("#tt-info", has_text="3/4").wait_for()

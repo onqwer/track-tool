@@ -260,7 +260,7 @@ def wake(folder) -> None:
 
         def back(item):
             p, (gain, at) = item
-            if p.is_file():
+            if p.is_file() or p.parent.name == "raw" and not _flac(p).is_file():  # raw는 사용자가 지워도 되는 폴더다(README)
                 return
             y, sr = _open(p, gain)
             tmp = p.with_name(p.name + ".tmp")

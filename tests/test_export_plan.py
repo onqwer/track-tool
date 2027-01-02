@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_top_bar as T  # noqa: E402  곡과 임시 작업 폴더를 함께 쓴다
-from test_open_screen import _port  # noqa: E402
+from test_open_screen import _port, panel  # noqa: E402
 
 from tracktool.audio_io import save_audio  # noqa: E402
 from tracktool.score import _save  # noqa: E402
@@ -84,7 +84,7 @@ def test_export_screen():
                 return pg
 
             pg = page(SONGS[0])
-            pg.get_by_role("tab", name="내보내기").click()
+            panel(pg, "내보내기")
             plan = lambda: pg.inner_text("#tt-expplan")  # noqa: E731
 
             def until(check, why):
@@ -100,9 +100,9 @@ def test_export_screen():
             until(lambda t: f"파일 {n - 1}개" in t and "DAW" not in t, "체크를 끄면 줄어든다")
             # 반복을 켜지 않았으면 아무것도 바꾸지 않고 알려 준다
             pg.click("#tt-span")
-            pg.wait_for_selector("text=먼저 위 악보에서", timeout=10000)
+            pg.wait_for_selector("text=먼저 재생 단추 옆의", timeout=10000)
             assert pg.input_value("#tt-end input") == "0"
-            pg.click("[data-a=loop]")
+            pg.click("[data-a=loop]:visible")
             pg.wait_for_timeout(500)
             pg.click("#tt-span")
             until(lambda t: "초만" in t, "반복 구간만")
@@ -120,10 +120,10 @@ def test_export_screen():
             until(lambda t: "페이드 2초" in t, "접힌 칸의 값")
             pg.wait_for_timeout(800)
             pg = page(SONGS[0])
-            pg.get_by_role("tab", name="내보내기").click()
+            panel(pg, "내보내기")
             until(lambda t: "페이드 2초" in t and "DAW" not in t, "설정이 남는다")
             pg = page(SONGS[1], 375, 812, True)
-            pg.get_by_role("tab", name="내보내기").click()
+            panel(pg, "내보내기")
             until(lambda t: "많아야" in t, "폰")
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert min(pg.evaluate("['#tt-span', '#tt-whole'].map(s => document.querySelector(s).offsetHeight)")) >= 38

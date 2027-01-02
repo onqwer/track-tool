@@ -29,6 +29,20 @@ VIEWS = [("PC", 1920, 1080, 0), ("아이패드_가로", 1180, 820, 44), ("아이
          ("폴드8_접힘", 555, 876, 48), ("폴드8_펼침_세로", 812, 1088, 48), ("폴드8_펼침_가로", 1088, 812, 48)]
 
 
+def panel(pg, tab: str) -> None:
+    """편집 화면의 오른쪽 '작업' 칸을 펴고 그 안의 탭을 연다. '1. 곡 열기'면 편집 화면을 나간다"""
+    if tab.startswith("1"):
+        pg.click("[data-a=home]:visible")
+        return
+    pg.wait_for_selector(".tt-daw .tt-lcd", state="visible", timeout=60000)
+    pg.wait_for_timeout(400)  # 다른 곡을 막 열었으면 화면이 새로 그려진 뒤
+    if pg.evaluate("document.querySelector('.tt-daw').dataset.side") != "work":
+        if not pg.locator("[data-a=swork]:visible").count():  # 폰·접은 폴드는 아래 탭 '도구' 안에 있다
+            pg.click("[data-a=vtools]:visible")
+        pg.click("[data-a=swork]:visible")
+    pg.get_by_role("tab", name=tab).click()
+
+
 def make_jobs():
     shutil.rmtree(TMP, ignore_errors=True)
     for i, (name, n, sec) in enumerate(JOBS):

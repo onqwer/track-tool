@@ -439,7 +439,7 @@
     const P = prep(model, opts.parts);
     const box = document.createElement("div");
     box.className = "tt-staff-view";
-    box.style.cssText = `position:relative;overflow-y:auto;overflow-x:hidden;height:${opts.height || "70vh"};background:#111827;border-radius:6px;touch-action:pan-y`;
+    box.style.cssText = `position:relative;overflow-y:auto;overflow-x:hidden;height:${opts.height || "70vh"};background:#17181b;border-radius:6px;touch-action:pan-y`;
     const space = document.createElement("div"), head = document.createElement("div");
     space.style.cssText = "position:relative;width:100%";
     head.style.cssText = "position:absolute;width:2px;background:#ef4444;pointer-events:none;display:none;z-index:2";

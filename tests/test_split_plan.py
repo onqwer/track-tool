@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_top_bar as T  # noqa: E402  곡과 임시 작업 폴더를 함께 쓴다
-from test_open_screen import _port  # noqa: E402
+from test_open_screen import _port, panel  # noqa: E402
 
 from fake_model import FakeModel  # noqa: E402
 from test_auto_fetch import make_song  # noqa: E402
@@ -138,7 +138,7 @@ def test_split_screen():
                 return pg
 
             pg = page(d.name)
-            pg.get_by_role("tab", name="나누기").click()
+            panel(pg, "나누기")
             pg.wait_for_selector("#tt-keep label", state="visible", timeout=20000)
             note = lambda: pg.inner_text("#tt-keepnote")  # noqa: E731
 
@@ -176,14 +176,14 @@ def test_split_screen():
             pg.wait_for_selector("#tt-replanyes", state="visible")
             files = sorted(f.name for f in (d2 / "stems").glob("*.wav"))
             pg.evaluate("window.scrollTo(0, 0)")
-            pg.get_by_role("tab", name="1. 곡 열기").click()
+            panel(pg, "1. 곡 열기")
             pg.dblclick(f'#tt-joblist .tt-jrow[data-job="{d2.name}"] .tt-jtext')
             pg.wait_for_selector(".tt-score .tt-lcd", state="visible", timeout=60000)  # 곡이 열리면 편집 탭으로 넘어간다
             until(lambda: "지금 구성과 같아요" in note() and not pg.is_visible("#tt-replanyes"), "새 곡에는 묻는 창이 없다")
             assert pg.locator("#tt-keep label", has_text="(bass)").locator("input").is_checked()  # 베이스를 뺀 앞 곡이 아니다
             assert sorted(f.name for f in (d2 / "stems").glob("*.wav")) == files
             pg = page(d.name, 375, 812, True)
-            pg.get_by_role("tab", name="나누기").click()
+            panel(pg, "나누기")
             pg.wait_for_selector("#tt-keep label", state="visible", timeout=20000)
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors, errors

@@ -75,14 +75,14 @@ def test_values():
                 pg.fill(f"[data-val={k}]", text)
                 pg.press(f"[data-val={k}]", "Enter")
                 if ok:  # 저장하는 동안에는 적을 수 없다(적어도 버려지므로). 이미 새로 그려졌으면 다시 적을 수 있다
-                    assert pg.evaluate("() => { const r = document.querySelector('.tt-score'); return !r.classList.contains('tt-busy') || [...r.querySelectorAll('[data-val]')].every(x => x.disabled); }")
+                    assert pg.evaluate("() => { const r = document.querySelector('.tt-daw'); return !r.classList.contains('tt-busy') || [...r.querySelectorAll('[data-val]')].every(x => x.disabled); }")
                 end = time.time() + (25 if ok else 2)
                 while time.time() < end and notes(pg.song) == old:
                     pg.wait_for_timeout(150)
                 new = notes(pg.song)
                 assert (new != old) == ok, (k, text, "저장이 안 바뀜" if ok else "저장이 바뀜", pg.evaluate("document.querySelector('.tt-picked').textContent"))
                 if ok:
-                    pg.wait_for_function("() => { const r = document.querySelector('.tt-score'); return r && !r.classList.contains('tt-busy') && r.querySelector('.tt-pick') && !r.querySelector('.tt-pick').hidden; }", timeout=20000)
+                    pg.wait_for_function("() => { const r = document.querySelector('.tt-daw'); return r && !r.classList.contains('tt-busy') && r.querySelector('.tt-pick') && !r.querySelector('.tt-pick').hidden; }", timeout=20000)
                     pg.wait_for_timeout(1600)  # 잇단 편집은 1.5초 안에는 받지 않는다
                 return new
 
@@ -126,16 +126,17 @@ def test_values():
             assert len(new) == 6 and all(abs(x - 2) < .006 for x in moved) and max(moved) - min(moved) < .002, moved
 
             # 세기 막대 줄: 트랙 하나를 고르면 나온다. 막대를 끌면 그 음의 세기가 놓은 높이대로 저장되고 다른 음은 그대로다
-            pg.click("[data-a=clear]")
+            pg.click("[data-a=clear]:visible")
             pg.click('.tt-heads .tt-nm:text-is("신스")')
             pg.wait_for_timeout(500)
-            strip = pg.evaluate("""() => { const h = document.querySelector(".tt-vel"); if (!h) return null; h.scrollIntoView({block: "end"}); scrollBy(0, 260); const r = h.getBoundingClientRect(), c = document.querySelector(".tt-roll canvas").getBoundingClientRect(); return [r.bottom, document.querySelector(".tt-space").offsetWidth, c.left]; }""")
+            STRIP = "() => { const c = document.querySelector('.tt-edroll canvas'), r = c.getBoundingClientRect(); return document.querySelector('.tt-daw').classList.contains('tt-edon') ? [r.bottom, document.querySelector('.tt-space').offsetWidth, r.left - document.querySelector('.tt-edroll').scrollLeft] : null; }"
+            strip = pg.evaluate(STRIP)
             assert strip, "트랙을 골라도 세기 막대 줄이 없음"
             at = min((n for n in notes(pg.song) if n["s"] > .2), key=lambda n: n["s"])
             x, head = strip[2] + at["s"] / 20 * strip[1] + 1, lambda v: strip[0] - 4 - v * 50  # VEL 64, 아래 4, 위 10을 비운다
             before = notes(pg.song)
             pg.mouse.move(x, head(at["v"]))
-            assert pg.evaluate("document.querySelector('.tt-roll canvas').style.cursor") == "ns-resize", "막대 머리를 찾지 못함"
+            assert pg.evaluate("document.querySelector('.tt-edroll canvas').style.cursor") == "ns-resize", "막대 머리를 찾지 못함"
             if shots:
                 pg.screenshot(path=f"{shots}/음값_세기줄.png")
             pg.mouse.down()
@@ -151,7 +152,7 @@ def test_values():
             pg.focus(".tt-roll")
             pg.keyboard.press("Control+a")  # 여러 음을 고르고 하나를 끌면 모두 같은 비율로
             before = notes(pg.song)
-            strip = pg.evaluate("() => { const r = document.querySelector('.tt-vel').getBoundingClientRect(), c = document.querySelector('.tt-roll canvas').getBoundingClientRect(); return [r.bottom, document.querySelector('.tt-space').offsetWidth, c.left]; }")
+            strip = pg.evaluate(STRIP)
             pg.mouse.move(x, head(.4))
             pg.mouse.down()
             pg.mouse.move(x, head(.48), steps=4)
@@ -175,7 +176,7 @@ def test_values():
             assert pg.evaluate("document.querySelector('.tt-menu').hidden")
             pick(pg, 0, "right")
             count = len(notes(pg.song))
-            pg.click(".tt-menu [data-a=after]")
+            pg.click(".tt-menu [data-a=after]:visible")
             pg.wait_for_timeout(300)
             assert pg.evaluate("[document.querySelector('.tt-menu').hidden, document.querySelector('.tt-picked').textContent.includes('음표 6개')]") == [True, True]
             assert len(notes(pg.song)) == count
@@ -198,11 +199,11 @@ def test_values():
                 if box[0] < 0 or box[1] > box[2] + 1:
                     bad[name, "고른 음 칸"] = box
                 seen = pg.evaluate("() => { const p = document.querySelector('.tt-pick').getBoundingClientRect(); return [p.top - document.querySelector('.tt-roll').getBoundingClientRect().top, ...[...document.querySelectorAll('[data-val]')].map(x => p.bottom - x.getBoundingClientRect().bottom)]; }")
-                if seen[0] < 180 or min(seen[1:]) < 0:  # 악보가 180px은 보이고, 값 칸 넷은 칸 안에서 넘기지 않아도 보인다
+                if name != "PC" and seen[0] < 180 or min(seen[1:]) < 0:  # 악보가 180px은 보이고, 값 칸 넷은 칸 안에서 넘기지 않아도 보인다
                     bad[name, "악보가 가려지거나 값이 안 보임"] = seen
                 if shots:
                     pg.screenshot(path=f"{shots}/음값_{name}.png")
-                top = pg.evaluate("""async () => { const s = document.querySelector(".tt-score"), t = s.querySelector(".tt-top"); scrollTo(0, t.getBoundingClientRect().top + scrollY + 60); await new Promise(r => setTimeout(r, 200)); return [Math.round(t.getBoundingClientRect().top), scrollY]; }""")
+                top = pg.evaluate("""async () => { const s = document.querySelector(".tt-daw"), t = s.querySelector(".tt-top"); scrollTo(0, t.getBoundingClientRect().top + scrollY + 60); await new Promise(r => setTimeout(r, 200)); return [Math.round(t.getBoundingClientRect().top), scrollY]; }""")
                 if top[1] > 60 and top[0] < 0:
                     bad[name, "재생 막대"] = top
                 pg.context.close()

@@ -44,7 +44,7 @@ def make_songs() -> None:
 
 # 화면에 보이는 것만: 칸마다 글자, 오른쪽 넘침, 가려짐(그 자리를 눌렀을 때 다른 것이 잡히면 가려진 것)
 LOOK = """() => {
-  const r0 = document.querySelector(".tt-score"), top = r0.querySelector(".tt-top"), out = { text: {}, bad: [], small: [] };
+  const r0 = document.querySelector(".tt-daw"), top = r0.querySelector(".tt-top"), out = { text: {}, bad: [], small: [] };
   for (const s of [".tt-pos", ".tt-now", "[data-a=totempo]", "[data-a=tometer]", ".tt-key", "[data-a=tochord]"]) {
     const x = r0.querySelector(s), r = x.getBoundingClientRect(); if (x.hidden) { out.text[s] = null; continue; }
     out.text[s] = x.textContent;
@@ -53,7 +53,7 @@ LOOK = """() => {
     if (x.scrollWidth > x.clientWidth + 1) out.bad.push(s + " 글자 잘림");
   }
   for (const b of top.querySelectorAll("button, select")) { const r = b.getBoundingClientRect(); if (r.width && (r.right > innerWidth + 1 || r.width < MIN - .5 || r.height < MIN - .5)) out.small.push((b.ariaLabel || b.textContent) + ` ${Math.round(r.width)}x${Math.round(r.height)}`); }
-  const rows = new Set([...top.querySelectorAll(".tt-bar button, .tt-bar select, .tt-bar .tt-now")].filter(x => x.getBoundingClientRect().width).map(x => { const r = x.getBoundingClientRect(); return Math.round((r.top + r.height / 2) / 20); }));
+  const rows = new Set([...top.querySelectorAll("button, select, .tt-now")].filter(x => x.getBoundingClientRect().width).map(x => { const r = x.getBoundingClientRect(); return Math.round((r.top + r.height / 2) / 24); }));
   out.rows = rows.size; out.height = Math.round(top.getBoundingClientRect().height); out.page = document.documentElement.scrollWidth - innerWidth;
   return out; }"""
 # 글자와 막대 바탕의 밝기 대비(WCAG). 4.5보다 작으면 읽기 어렵다
@@ -137,19 +137,19 @@ def test_bar():
             assert text(pg)[".tt-now"] == "0:12 / 0:20"
 
             # 화음 칸: 고치는 곳이 펴지고 그 화음이 골라져 있으며, 실제로 보인다
-            pg.click("[data-a=tochord]")
+            pg.click("[data-a=tochord]:visible")
             pg.wait_for_timeout(300)
             there = pg.evaluate("""() => { const d = document.querySelector(".tt-beats"), r = document.querySelector("[data-root]"), q = r.getBoundingClientRect(), h = document.elementFromPoint(q.left + 5, q.top + 5);
                 return [d.open, document.activeElement === r, r.value, document.querySelector("[data-shape]").value, h === r]; }""")
             assert there == [True, True, "F#", "m7b5", True], there
             for a, want in (("totempo", "bdouble"), ("tometer", None)):
-                pg.evaluate("document.querySelector('.tt-beats').open = false")
-                pg.click(f"[data-a={a}]")
+                pg.evaluate("document.querySelector('[data-a=sideshut]').click()")
+                pg.click(f"[data-a={a}]:visible")
                 got = pg.evaluate("[document.querySelector('.tt-beats').open, document.activeElement.dataset.a || null, 'meter' in document.activeElement.dataset]")
                 assert got == [True, want, want is None], (a, got)
 
             # 안내에 적힌 키를 모두 눌러 본다. 적힌 일이 되는지는 바뀐 상태로 본다
-            pg.click("[data-a=keys]")
+            pg.click("[data-a=keys]:visible")
             listed = pg.evaluate("[...document.querySelectorAll('.tt-shorts dt')].map(x => x.textContent)")
             picked = "document.querySelector('.tt-pick').hidden ? '' : document.querySelector('.tt-picked').textContent"
             pg.focus(".tt-roll")
@@ -165,7 +165,7 @@ def test_bar():
             now = "document.querySelector('.tt-now').textContent.split(' /')[0]"
             wide = "document.querySelector('.tt-space').offsetWidth"
             loops = "document.querySelector('[data-a=loop]').getAttribute('aria-pressed')"
-            plays = "document.querySelector('[data-a=play]').textContent"
+            plays = "document.querySelector('[data-a=play]').ariaLabel"
             press("Home", "Home", now, now, lambda a, c: c == "0:00")
             press("→", "ArrowRight", now, now, lambda a, c: (a, c) == ("0:00", "0:02"))
             press("←", "ArrowLeft", now, now, lambda a, c: (a, c) == ("0:02", "0:00"))
@@ -175,10 +175,15 @@ def test_bar():
             pg.keyboard.press("c")
             press("Ctrl+A", "Control+a", picked, picked, lambda a, c: a != c and "6" in c)
             press("Esc", "Escape", picked, picked, lambda a, c: a and not c)
+            insp, low = "document.querySelector('.tt-daw').dataset.insp", "document.querySelector('.tt-daw').dataset.low"
+            press("I", "i", insp, insp, lambda a, c: (a, c) == ("1", "0"))
+            press("E", "e", low, low, lambda a, c: (a, c) == ("notes", ""))
+            pg.keyboard.press("i")
+            pg.keyboard.press("e")
             press("Space", " ", plays, plays, lambda a, c: a != c)
             pg.keyboard.press(" ")
             # 서버를 부르는 것과 들리는 것만 바꾸는 것은 표의 짝이 맞는지만 본다
-            assert set(listed) - set(tried) == {"A", "↑", "↓", "Delete", "Ctrl+Z", "Ctrl+Y"}, listed
+            assert set(listed) - set(tried) == {"A", "↑", "↓", "Delete", "Ctrl+Z", "Ctrl+Y"}  # I와 E는 위에서 눌러 봤다, listed
             sent = []
             pg.route("**/queue/join*", lambda r: (sent.append(json.dumps(r.request.post_data_json["data"], ensure_ascii=False)), r.abort()))
             pg.keyboard.press("Control+a")

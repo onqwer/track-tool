@@ -56,7 +56,10 @@ def test_span_menu():
             pg.song = SONGS[0]
 
             def head_menu(t, y):
-                r = pg.evaluate("() => { const c = document.querySelector('.tt-roll'), r = c.getBoundingClientRect(); return [r.left - c.scrollLeft, r.top, document.querySelector('.tt-space').offsetWidth]; }")
+                if pg.evaluate("document.querySelector('.tt-daw').dataset.side"):  # 옆 칸이 열려 있으면 뒤쪽 시간이 가려진다
+                    pg.click("[data-a=sideshut]:visible")
+                    pg.wait_for_timeout(200)
+                r = pg.evaluate("t => { const c = document.querySelector('.tt-roll'); c.scrollLeft = t / 20 * document.querySelector('.tt-space').offsetWidth - c.clientWidth / 2; const r = c.getBoundingClientRect(); return [r.left - c.scrollLeft, r.top, document.querySelector('.tt-space').offsetWidth]; }", t)
                 pg.mouse.click(r[0] + t / 20 * r[2], r[1] + y, button="right")
                 pg.wait_for_timeout(200)
                 return pg.evaluate("document.querySelector('.tt-menu').hidden ? null : [...document.querySelector('.tt-menu').children].map(x => x.textContent)")
@@ -69,7 +72,7 @@ def test_span_menu():
                 while time.time() < end and not ok(saved()):
                     pg.wait_for_timeout(150)
                 assert ok(saved()), what
-                pg.wait_for_function("() => { const r = document.querySelector('.tt-score'); return r && r.querySelector('.tt-lcd') && !r.classList.contains('tt-busy'); }", timeout=20000)
+                pg.wait_for_function("() => { const r = document.querySelector('.tt-daw'); return r && r.querySelector('.tt-lcd') && !r.classList.contains('tt-busy'); }", timeout=20000)
                 pg.wait_for_timeout(500)
             got = head_menu(6, 26)
             assert got == ["Am 화음 고치기", "화음 없음으로", "이 화음 반복해 듣기"], got
@@ -83,7 +86,7 @@ def test_span_menu():
             assert pg.evaluate("[document.querySelector('[data-a=loop]').getAttribute('aria-pressed'), document.querySelector('.tt-range').textContent.split(' (')[0]]") == ["true", "0:04.0 ~ 0:10.0"]
             got = head_menu(6, 7)
             assert got == ["빼고 당겨 붙이기 (곡 전체)", "바로 뒤에 한 번 더 (곡 전체)", "복사 (곡 전체)", "오려 두기 (곡 전체)", "이 구간만 내보내기로 정하기", "반복 끄기C"], got  # C는 단축키
-            pg.click(".tt-menu [data-a=loop]")
+            pg.click(".tt-menu [data-a=loop]:visible")
             pg.wait_for_timeout(300)
             assert pg.evaluate("document.querySelector('[data-a=loop]').getAttribute('aria-pressed')") == "false"
             # 한 칸에 진짜 화음이 하나면 그 화음(F#m7b5)을 고른다
@@ -104,7 +107,7 @@ def test_span_menu():
             pg.click(".tt-menu button:last-child")
             until(lambda s: not s.get("marks"), "표시가 지워지지 않음")
             if pg.evaluate("document.querySelector('[data-a=loop]').getAttribute('aria-pressed')") == "true":
-                pg.click("[data-a=loop]")
+                pg.click("[data-a=loop]:visible")
             got = head_menu(8.6, 7)
             assert got == ["여기부터 재생", "이 마디부터 네 마디 반복", "여기에 표시 달기"], got
             pg.click(".tt-menu button:nth-child(3)")
@@ -114,7 +117,7 @@ def test_span_menu():
             pg.click(".tt-menu button:last-child")
             until(lambda s: not s.get("marks"), "표시가 지워지지 않음")
             head_menu(6, 26)
-            pg.click(".tt-menu [data-a=cnone]")
+            pg.click(".tt-menu [data-a=cnone]:visible")
             until(lambda s: not any(4 <= c["s"] < 10 for c in s["chords"]), "화음이 지워지지 않음")
             pg.context.close()
             assert not errors, errors

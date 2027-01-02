@@ -72,6 +72,24 @@ def test_round_trip():
     same(one, shot(d))
 
 
+def test_raw_deleted():
+    """줄여 둔 작업에서 stems/raw를 지워도(README가 지워도 된다고 안내) 열린다. 트랙이 없어진 것은 그냥 넘기지 않는다"""
+    d, _ = job("raw")
+    was = {k: v for k, v in shot(d).items() if "/raw/" not in k}
+    assert pack.pack(d, 0) > 0
+    shutil.rmtree(d / "stems" / "raw")
+    pack.wake(d)
+    same(was, shot(d))
+    assert not pack.is_packed(d)
+    pack.pack(d, 0)
+    (d / "stems" / "bass.wav.flac").unlink()
+    try:
+        pack.wake(d)
+    except Exception:  # noqa: BLE001
+        return
+    raise AssertionError("트랙이 없어졌는데 알리지 않음")
+
+
 def test_idle_and_broken():
     d, st = job("b")
     pack.wake(d)
